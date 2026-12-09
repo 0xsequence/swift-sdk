@@ -284,6 +284,46 @@ private func syntheticAttestationDocument(
     #expect(fixture.transport.requestCount(for: WaasAPI.CompleteAuth.urlPath) == 0)
 }
 
+@Test func TestCompleteEmailAuthEndsTheAttemptWhenItsAttestationFails() async throws {
+    let signer = MockCredentialSigner()
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [Version1AttestationURLProtocol.self]
+    let transport = AttestedSignedWaasTransport(
+        publishableKey: "test-publishable-key",
+        scope: "test-project-id",
+        signer: signer,
+        trustedPcr0s: Set([Version1AttestationURLProtocol.pcr0.map { String(format: "%02x", $0) }.joined()]),
+        session: URLSession(configuration: configuration)
+    )
+    let fixture = makeMockWalletClient(
+        signer: signer,
+        authClient: WaasClient(baseURL: "https://wallet-auth.test", transport: transport)
+    )
+    fixture.client.verifier = "verifier"
+    fixture.client.challenge = "challenge"
+    fixture.client.pendingEmailAuth = PendingEmailAuth(
+        email: "user@example.com",
+        sessionLifetimeSeconds: WalletClient.defaultSessionLifetimeSeconds
+    )
+
+    do {
+        try await fixture.client.completeEmailAuth(code: "123456")
+        Issue.record("Expected CompleteAuth to reject a version 1 attestation")
+    } catch let error as OMSWalletError {
+        #expect(error.code == .attestationVerificationFailed)
+        #expect(error.operation == .walletCompleteEmailAuth)
+    }
+    #expect(fixture.client.pendingEmailAuth == nil)
+    #expect(fixture.client.verifier.isEmpty)
+
+    do {
+        try await fixture.client.completeEmailAuth(code: "123456")
+        Issue.record("Expected the ended attempt to require a new sign-in")
+    } catch let error as OMSWalletError {
+        #expect(error.code == .sessionMissing)
+    }
+}
+
 private final class Version1AttestationURLProtocol: URLProtocol, @unchecked Sendable {
     static let pcr0 = Data(repeating: 0xaa, count: 48)
 

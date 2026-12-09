@@ -59,10 +59,21 @@ extension WalletClient {
                 throw OMSWalletError.sessionMissing()
             }
             let authRevision = sessionRevisionSnapshot()
-            let (response, expiryBounds) = try await confirmEmailSignIn(
-                code: code,
-                sessionLifetimeSeconds: pendingEmailAuth.sessionLifetimeSeconds
-            )
+            let response: CompleteAuthResponse
+            let expiryBounds: SessionExpiryBounds?
+            do {
+                (response, expiryBounds) = try await confirmEmailSignIn(
+                    code: code,
+                    sessionLifetimeSeconds: pendingEmailAuth.sessionLifetimeSeconds
+                )
+            } catch {
+                // The answer may already be used when the response cannot be verified, so a retry
+                // must restart sign-in. A wrong code keeps the attempt.
+                if toOMSWalletError(error, operation: .walletCompleteEmailAuth).code == .attestationVerificationFailed {
+                    clearSessionIfStillCurrent(authRevision)
+                }
+                throw error
+            }
             return try await completeWalletAuth(
                 response,
                 expiryBounds: expiryBounds,
