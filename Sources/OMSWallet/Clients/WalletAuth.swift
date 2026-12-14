@@ -176,7 +176,8 @@ extension WalletClient {
                 loginHint: loginHint,
                 authorizeParams: authorizeParams,
                 walletSelection: walletSelection,
-                sessionLifetimeSeconds: sessionLifetimeSeconds
+                sessionLifetimeSeconds: sessionLifetimeSeconds,
+                linkWalletIds: nil
             )
         }
     }
@@ -205,12 +206,15 @@ extension WalletClient {
                 loginHint: loginHint,
                 authorizeParams: [:],
                 walletSelection: walletSelection,
-                sessionLifetimeSeconds: sessionLifetimeSeconds
+                sessionLifetimeSeconds: sessionLifetimeSeconds,
+                linkWalletIds: nil
             )
         }
     }
 
-    private func startOIDCRedirectAuth(
+    /// Starts a redirect sign-in, or with `linkWalletIds` a redirect that links the provider
+    /// account to those wallets, keeping the session.
+    func startOIDCRedirectAuth(
         provider: ResolvedOIDCProviderConfiguration,
         providerRedirectURI: String,
         expectedCallbackURI: String,
@@ -219,11 +223,15 @@ extension WalletClient {
         loginHint: String?,
         authorizeParams: [String: String],
         walletSelection: WalletSelectionBehavior?,
-        sessionLifetimeSeconds: UInt32?
+        sessionLifetimeSeconds: UInt32?,
+        linkWalletIds: [String]?
     ) async throws -> StartOIDCRedirectAuthResult {
         let requestedSessionLifetimeSeconds = try sessionLifetimeSeconds.map(requireWaasSessionLifetimeSeconds)
-        let previousSessionEmail = reauthenticationSessionEmail()
-        try clearSession(clearOidcRedirectAuth: true)
+        let isLink = linkWalletIds != nil
+        let previousSessionEmail = isLink ? nil : reauthenticationSessionEmail()
+        if !isLink {
+            try clearSession(clearOidcRedirectAuth: true)
+        }
         let authRevision = sessionRevisionSnapshot()
         var pendingAuth: PendingOIDCRedirectAuth?
 
@@ -232,13 +240,14 @@ extension WalletClient {
             let authMode = provider.authMode
             let response = try await authClient.commitVerifier(
                 CommitVerifierRequest(
-                    identityType: .oidc,
+                    identityType: provider.providerType.waasValue,
                     authMode: authMode.waasAuthMode,
                     metadata: [
                         "iss": provider.issuer,
                         "aud": provider.clientID,
                         "redirect_uri": providerRedirectURI
-                    ]
+                    ],
+                    purpose: isLink ? .link : nil
                 )
             )
             let nonce = try oidcNonceGenerator()
@@ -248,9 +257,11 @@ extension WalletClient {
                 redirectUri: stateRedirectURI
             )
 
-            verifier = response.verifier
-            challenge = response.challenge
-            let pending = PendingOIDCRedirectAuth(
+            if !isLink {
+                verifier = response.verifier
+                challenge = response.challenge
+            }
+            var pending = PendingOIDCRedirectAuth(
                 verifier: response.verifier,
                 challenge: response.challenge,
                 nonce: nonce,
@@ -266,6 +277,8 @@ extension WalletClient {
                 signerCredentialId: signerCredentialId,
                 signerKeyType: credentialSession.signer.alg
             )
+            pending.identityType = provider.providerType == .oauth2 ? .oauth2 : nil
+            pending.linkWalletIds = linkWalletIds
             pendingAuth = pending
             do {
                 try saveNewPendingOIDCRedirectAuth(
@@ -302,10 +315,12 @@ extension WalletClient {
             if let pendingAuth {
                 clearPendingOIDCRedirectAuthBestEffort(pendingAuth)
             }
-            _ = try? clearSession(
-                clearOidcRedirectAuth: false,
-                requiredSessionRevision: authRevision
-            )
+            if !isLink {
+                _ = try? clearSession(
+                    clearOidcRedirectAuth: false,
+                    requiredSessionRevision: authRevision
+                )
+            }
             throw error
         }
     }
@@ -357,6 +372,10 @@ extension WalletClient {
                   (try? OIDCRedirectAuth.validateState(state, pending: pending)) != nil else {
                 return .notOIDCRedirectCallback
             }
+            // A link redirect is finished by `handleOIDCRedirectLinkCallback(_:)`.
+            guard pending.linkWalletIds == nil else {
+                return .notOIDCRedirectCallback
+            }
             let consumed: Bool
             do {
                 consumed = try consumeOIDCRedirectAuth(pending)
@@ -393,7 +412,7 @@ extension WalletClient {
                 )
                 let (response, expiryBounds) = try await sendCompleteAuth(
                     CompleteAuthRequest(
-                        identityType: .oidc,
+                        identityType: pending.waasIdentityType,
                         authMode: pending.authMode.waasAuthMode,
                         verifier: pending.verifier,
                         answer: code,
@@ -465,11 +484,11 @@ extension WalletClient {
         provider.issuer == "https://accounts.google.com" ? loginHint : nil
     }
 
-    private func derivedRelayRedirectURI(for relayProvider: String) -> String {
+    func derivedRelayRedirectURI(for relayProvider: String) -> String {
         return "\(environment.walletApiUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/auth/waas/callback/\(relayProvider)"
     }
 
-    private func oidcIdTokenSessionAuth(
+    func oidcIdTokenSessionAuth(
         issuer: String,
         provider: String?,
         providerLabel: String?,
@@ -487,11 +506,21 @@ extension WalletClient {
         )
     }
 
-    private func oidcRedirectSessionAuth(
+    func oidcRedirectSessionAuth(
         pending: PendingOIDCRedirectAuth,
         response: CompleteAuthResponse
     ) -> OMSWalletSessionAuth {
         let resolvedIssuer = nonEmpty(response.identity.iss) ?? pending.issuer
+        if pending.identityType == .oauth2 {
+            return .oauth2(
+                OMSWalletOAuth2SessionAuth(
+                    issuer: resolvedIssuer,
+                    provider: pending.provider ?? builtInOidcProvider(for: resolvedIssuer),
+                    providerLabel: pending.providerLabel ?? builtInOidcProviderLabel(for: resolvedIssuer),
+                    email: response.email
+                )
+            )
+        }
         return .oidc(
             OMSWalletOidcSessionAuth(
                 flow: .redirect,
@@ -509,6 +538,8 @@ extension WalletClient {
             return "google"
         case "https://appleid.apple.com":
             return "apple"
+        case CustomOIDCProviderConfiguration.xIssuer:
+            return "x"
         default:
             return nil
         }
@@ -520,6 +551,8 @@ extension WalletClient {
             return "Google"
         case "https://appleid.apple.com":
             return "Apple"
+        case CustomOIDCProviderConfiguration.xIssuer:
+            return "X"
         default:
             return nil
         }
@@ -533,7 +566,7 @@ extension WalletClient {
         return value
     }
 
-    private func confirmEmailSignIn(
+    func confirmEmailSignIn(
         code: String,
         sessionLifetimeSeconds: UInt32
     ) async throws -> (CompleteAuthResponse, SessionExpiryBounds?) {
@@ -572,7 +605,7 @@ extension WalletClient {
 
     /// Sends `CompleteAuth` and derives the session's expiry bounds from the exchange (`nil` when
     /// the response's expiry is unreadable or not after the send).
-    private func sendCompleteAuth(
+    func sendCompleteAuth(
         _ request: CompleteAuthRequest
     ) async throws -> (CompleteAuthResponse, SessionExpiryBounds?) {
         // Taken before the request waits for in-flight signed requests, so it is never later than
@@ -813,7 +846,7 @@ extension WalletClient {
 
     /// Clears the session after a failed auth attempt, unless a newer sign-in or sign-out has
     /// already replaced the session this attempt started from.
-    private func clearSessionIfStillCurrent(_ requiredSessionRevision: UInt64) {
+    func clearSessionIfStillCurrent(_ requiredSessionRevision: UInt64) {
         _ = try? clearSession(clearOidcRedirectAuth: true, requiredSessionRevision: requiredSessionRevision)
     }
 
@@ -893,7 +926,7 @@ extension WalletClient {
         }
     }
 
-    private func createWallet(
+    func createWallet(
         walletType: WalletType,
         reference: String? = nil,
         sessionMetadata: SessionMetadata,
@@ -905,7 +938,12 @@ extension WalletClient {
             reference: reference
         )
 
-        let response = try await signedClient.createWallet(params)
+        let response: CreateWalletResponse
+        do {
+            response = try await signedClient.createWallet(params)
+        } catch {
+            throw WalletOutcomeUnconfirmedError.wrapping(error, action: "created")
+        }
         let wallet = try response.wallet.sdkValue
         try createSequenceWallet(
             wallet: wallet,
@@ -924,7 +962,7 @@ extension WalletClient {
     /// a wallet on their account.
     ///
     /// - Parameter walletId: The ID of the wallet to load.
-    private func useWallet(
+    func useWallet(
         walletId: String,
         sessionMetadata: SessionMetadata,
         requiredSessionRevision: UInt64,
@@ -954,7 +992,12 @@ extension WalletClient {
         requiredSessionRevision: UInt64,
         oidcRedirectAuthOwnership: PendingOIDCRedirectAuth? = nil
     ) async throws -> WalletActivationResult {
-        let response = try await signedClient.claimWallet(ClaimWalletRequest(walletId: walletId))
+        let response: ClaimWalletResponse
+        do {
+            response = try await signedClient.claimWallet(ClaimWalletRequest(walletId: walletId))
+        } catch {
+            throw WalletOutcomeUnconfirmedError.wrapping(error, action: "claimed")
+        }
         let wallet = try response.wallet.sdkValue
         try createSequenceWallet(
             wallet: wallet,
@@ -970,7 +1013,7 @@ extension WalletClient {
         try (response.claimable ?? []).map { try $0.sdkValue }
     }
 
-    private func walletsFromAuthResponse(_ response: CompleteAuthResponse) async throws -> [Wallet] {
+    func walletsFromAuthResponse(_ response: CompleteAuthResponse) async throws -> [Wallet] {
         var wallets = try response.wallets.map { try $0.sdkValue }
         if let cursor = nonEmptyCursor(response.page?.cursor) {
             wallets += try await listWallets(startingAt: cursor)
@@ -978,7 +1021,7 @@ extension WalletClient {
         return wallets
     }
 
-    private func listWallets(startingAt initialCursor: String?) async throws -> [Wallet] {
+    func listWallets(startingAt initialCursor: String?) async throws -> [Wallet] {
         var wallets: [Wallet] = []
         var cursor = initialCursor
 
@@ -995,7 +1038,7 @@ extension WalletClient {
         return wallets
     }
 
-    private func nonEmptyCursor(_ cursor: String?) -> String? {
+    func nonEmptyCursor(_ cursor: String?) -> String? {
         guard let cursor = cursor?.trimmingCharacters(in: .whitespacesAndNewlines), !cursor.isEmpty else {
             return nil
         }

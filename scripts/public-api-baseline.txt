@@ -16,6 +16,8 @@ conformance	AuthorizedRemoteAccess	Swift.Equatable
 conformance	AuthorizedRemoteAccess	Swift.Sendable
 conformance	BalancesResult	Swift.Sendable
 conformance	CompleteAuthResult	Swift.Sendable
+conformance	ContractCallParamConstraint	Swift.Equatable
+conformance	ContractCallParamConstraint	Swift.Sendable
 conformance	ContractTokenBalance	Swift.Decodable
 conformance	ContractTokenBalance	Swift.Encodable
 conformance	ContractTokenBalance	Swift.Sendable
@@ -57,6 +59,8 @@ conformance	JSONValue	Swift.Decodable
 conformance	JSONValue	Swift.Encodable
 conformance	JSONValue	Swift.Equatable
 conformance	JSONValue	Swift.Sendable
+conformance	LinkedAccount	Swift.Equatable
+conformance	LinkedAccount	Swift.Sendable
 conformance	ListAccessPages	_Concurrency.AsyncSequence
 conformance	ListAccessPages.AsyncIterator	_Concurrency.AsyncIteratorProtocol
 conformance	MetadataOptions	Swift.Decodable
@@ -71,6 +75,12 @@ conformance	Network	Swift.Equatable
 conformance	Network	Swift.Hashable
 conformance	Network	Swift.RawRepresentable
 conformance	Network	Swift.Sendable
+conformance	OAuthProviderType	Swift.Decodable
+conformance	OAuthProviderType	Swift.Encodable
+conformance	OAuthProviderType	Swift.Equatable
+conformance	OAuthProviderType	Swift.Hashable
+conformance	OAuthProviderType	Swift.RawRepresentable
+conformance	OAuthProviderType	Swift.Sendable
 conformance	OIDCAuthMode	Swift.Decodable
 conformance	OIDCAuthMode	Swift.Encodable
 conformance	OIDCAuthMode	Swift.Equatable
@@ -95,6 +105,15 @@ conformance	OMSWalletErrorCode	Swift.RawRepresentable
 conformance	OMSWalletErrorCode	Swift.Sendable
 conformance	OMSWalletExpiredSession	Swift.Equatable
 conformance	OMSWalletExpiredSession	Swift.Sendable
+conformance	OMSWalletIdentity	Swift.Decodable
+conformance	OMSWalletIdentity	Swift.Encodable
+conformance	OMSWalletIdentity	Swift.Equatable
+conformance	OMSWalletIdentity	Swift.Hashable
+conformance	OMSWalletIdentity	Swift.Sendable
+conformance	OMSWalletOAuth2SessionAuth	Swift.Decodable
+conformance	OMSWalletOAuth2SessionAuth	Swift.Encodable
+conformance	OMSWalletOAuth2SessionAuth	Swift.Equatable
+conformance	OMSWalletOAuth2SessionAuth	Swift.Sendable
 conformance	OMSWalletOidcSessionAuth	Swift.Decodable
 conformance	OMSWalletOidcSessionAuth	Swift.Encodable
 conformance	OMSWalletOidcSessionAuth	Swift.Equatable
@@ -146,6 +165,13 @@ conformance	SmartSessionGrant	Swift.Equatable
 conformance	SmartSessionGrant	Swift.Sendable
 conformance	SmartSessionGrantUsage	Swift.Equatable
 conformance	SmartSessionGrantUsage	Swift.Sendable
+conformance	SmartSessionRuleOperation	Swift.Equatable
+conformance	SmartSessionRuleOperation	Swift.Hashable
+conformance	SmartSessionRuleOperation	Swift.Sendable
+conformance	SmartSessionUsageWindow	Swift.Equatable
+conformance	SmartSessionUsageWindow	Swift.Sendable
+conformance	SmartSessionWindowUsage	Swift.Equatable
+conformance	SmartSessionWindowUsage	Swift.Sendable
 conformance	SolanaBalance	Swift.Decodable
 conformance	SolanaBalance	Swift.Sendable
 conformance	SolanaBalancesResult	Swift.Sendable
@@ -271,6 +297,12 @@ conformance	TronVerificationStatus	Swift.Equatable
 conformance	TronVerificationStatus	Swift.Hashable
 conformance	TronVerificationStatus	Swift.RawRepresentable
 conformance	TronVerificationStatus	Swift.Sendable
+conformance	TypedDataDomainPin	Swift.Equatable
+conformance	TypedDataDomainPin	Swift.Sendable
+conformance	TypedDataFieldConstraint	Swift.Equatable
+conformance	TypedDataFieldConstraint	Swift.Sendable
+conformance	TypedDataSignGrant	Swift.Equatable
+conformance	TypedDataSignGrant	Swift.Sendable
 conformance	UnitConversionError	Swift.Equatable
 conformance	UnitConversionError	Swift.Error
 conformance	UnitConversionError	Swift.Sendable
@@ -323,6 +355,7 @@ symbol	swift.enum	ContractVerificationStatus	enum ContractVerificationStatus
 symbol	swift.enum	IndexerNetworkType	enum IndexerNetworkType
 symbol	swift.enum	JSONValue	enum JSONValue
 symbol	swift.enum	Network	enum Network
+symbol	swift.enum	OAuthProviderType	enum OAuthProviderType
 symbol	swift.enum	OIDCAuthMode	enum OIDCAuthMode
 symbol	swift.enum	OIDCRedirectAuthResult	enum OIDCRedirectAuthResult
 symbol	swift.enum	OMSRelayOIDCProviders	enum OMSRelayOIDCProviders
@@ -333,6 +366,7 @@ symbol	swift.enum	OMSWalletSessionAuth	enum OMSWalletSessionAuth
 symbol	swift.enum	OMSWalletSessionChangeEvent	enum OMSWalletSessionChangeEvent
 symbol	swift.enum	OMSWalletUpstreamService	enum OMSWalletUpstreamService
 symbol	swift.enum	SmartSessionGrant	enum SmartSessionGrant
+symbol	swift.enum	SmartSessionRuleOperation	enum SmartSessionRuleOperation
 symbol	swift.enum	SolanaBalance	enum SolanaBalance
 symbol	swift.enum	SolanaNetwork	enum SolanaNetwork
 symbol	swift.enum	SolanaNetworks	enum SolanaNetworks
@@ -391,6 +425,8 @@ symbol	swift.enum.case	Network.optimism	case optimism
 symbol	swift.enum.case	Network.optimismSepolia	case optimismSepolia
 symbol	swift.enum.case	Network.polygon	case polygon
 symbol	swift.enum.case	Network.sepolia	case sepolia
+symbol	swift.enum.case	OAuthProviderType.oauth2	case oauth2
+symbol	swift.enum.case	OAuthProviderType.oidc	case oidc
 symbol	swift.enum.case	OIDCAuthMode.authCode	case authCode
 symbol	swift.enum.case	OIDCAuthMode.authCodePKCE	case authCodePKCE
 symbol	swift.enum.case	OIDCRedirectAuthResult.completed(_:)	case completed(CompleteAuthResult)
@@ -398,16 +434,21 @@ symbol	swift.enum.case	OIDCRedirectAuthResult.noPendingAuth	case noPendingAuth
 symbol	swift.enum.case	OIDCRedirectAuthResult.notOIDCRedirectCallback	case notOIDCRedirectCallback
 symbol	swift.enum.case	OMSWalletErrorCode.attestationVerificationFailed	case attestationVerificationFailed
 symbol	swift.enum.case	OMSWalletErrorCode.authCommitmentConsumed	case authCommitmentConsumed
+symbol	swift.enum.case	OMSWalletErrorCode.guardRejected	case guardRejected
+symbol	swift.enum.case	OMSWalletErrorCode.guardUnavailable	case guardUnavailable
+symbol	swift.enum.case	OMSWalletErrorCode.guestWalletUnreachable	case guestWalletUnreachable
 symbol	swift.enum.case	OMSWalletErrorCode.httpError	case httpError
 symbol	swift.enum.case	OMSWalletErrorCode.invalidResponse	case invalidResponse
 symbol	swift.enum.case	OMSWalletErrorCode.requestFailed	case requestFailed
 symbol	swift.enum.case	OMSWalletErrorCode.sessionExpired	case sessionExpired
 symbol	swift.enum.case	OMSWalletErrorCode.sessionMissing	case sessionMissing
+symbol	swift.enum.case	OMSWalletErrorCode.stepUpRequired	case stepUpRequired
 symbol	swift.enum.case	OMSWalletErrorCode.storageError	case storageError
 symbol	swift.enum.case	OMSWalletErrorCode.transactionExecutionUnconfirmed	case transactionExecutionUnconfirmed
 symbol	swift.enum.case	OMSWalletErrorCode.transactionStatusLookupFailed	case transactionStatusLookupFailed
 symbol	swift.enum.case	OMSWalletErrorCode.validationError	case validationError
 symbol	swift.enum.case	OMSWalletErrorCode.walletAddressAlreadyImported	case walletAddressAlreadyImported
+symbol	swift.enum.case	OMSWalletErrorCode.walletOutcomeUnconfirmed	case walletOutcomeUnconfirmed
 symbol	swift.enum.case	OMSWalletErrorCode.walletSelectionInFlight	case walletSelectionInFlight
 symbol	swift.enum.case	OMSWalletErrorCode.walletSelectionStale	case walletSelectionStale
 symbol	swift.enum.case	OMSWalletErrorCode.walletSelectionUnavailable	case walletSelectionUnavailable
@@ -426,7 +467,9 @@ symbol	swift.enum.case	OMSWalletOperation.walletCallContract	case walletCallCont
 symbol	swift.enum.case	OMSWalletOperation.walletCallTronContract	case walletCallTronContract
 symbol	swift.enum.case	OMSWalletOperation.walletClaimWallet	case walletClaimWallet
 symbol	swift.enum.case	OMSWalletOperation.walletCompleteEmailAuth	case walletCompleteEmailAuth
+symbol	swift.enum.case	OMSWalletOperation.walletCompleteEmailLink	case walletCompleteEmailLink
 symbol	swift.enum.case	OMSWalletOperation.walletCreateWallet	case walletCreateWallet
+symbol	swift.enum.case	OMSWalletOperation.walletDeleteGuestAccount	case walletDeleteGuestAccount
 symbol	swift.enum.case	OMSWalletOperation.walletExecute	case walletExecute
 symbol	swift.enum.case	OMSWalletOperation.walletGetIdToken	case walletGetIdToken
 symbol	swift.enum.case	OMSWalletOperation.walletGetImportRecipientKey	case walletGetImportRecipientKey
@@ -434,6 +477,7 @@ symbol	swift.enum.case	OMSWalletOperation.walletGetRemoteAccessSession	case wall
 symbol	swift.enum.case	OMSWalletOperation.walletGetRemoteAccessSessionUsage	case walletGetRemoteAccessSessionUsage
 symbol	swift.enum.case	OMSWalletOperation.walletGetTransactionStatus	case walletGetTransactionStatus
 symbol	swift.enum.case	OMSWalletOperation.walletHandleOIDCRedirectCallback	case walletHandleOIDCRedirectCallback
+symbol	swift.enum.case	OMSWalletOperation.walletHandleOIDCRedirectLinkCallback	case walletHandleOIDCRedirectLinkCallback
 symbol	swift.enum.case	OMSWalletOperation.walletImportEncryptedWallet	case walletImportEncryptedWallet
 symbol	swift.enum.case	OMSWalletOperation.walletImportWallet	case walletImportWallet
 symbol	swift.enum.case	OMSWalletOperation.walletInspectRemoteCredential	case walletInspectRemoteCredential
@@ -442,14 +486,17 @@ symbol	swift.enum.case	OMSWalletOperation.walletIsValidSolanaMessageSignature	ca
 symbol	swift.enum.case	OMSWalletOperation.walletIsValidTronMessageSignature	case walletIsValidTronMessageSignature
 symbol	swift.enum.case	OMSWalletOperation.walletIsValidTronTypedDataSignature	case walletIsValidTronTypedDataSignature
 symbol	swift.enum.case	OMSWalletOperation.walletIsValidTypedDataSignature	case walletIsValidTypedDataSignature
+symbol	swift.enum.case	OMSWalletOperation.walletLinkOidcIdToken	case walletLinkOidcIdToken
 symbol	swift.enum.case	OMSWalletOperation.walletListAccess	case walletListAccess
 symbol	swift.enum.case	OMSWalletOperation.walletListAccessPage	case walletListAccessPage
 symbol	swift.enum.case	OMSWalletOperation.walletListAccessPages	case walletListAccessPages
+symbol	swift.enum.case	OMSWalletOperation.walletListAccounts	case walletListAccounts
 symbol	swift.enum.case	OMSWalletOperation.walletListWallets	case walletListWallets
 symbol	swift.enum.case	OMSWalletOperation.walletRevokeAccess	case walletRevokeAccess
 symbol	swift.enum.case	OMSWalletOperation.walletSendSolanaTransfer	case walletSendSolanaTransfer
 symbol	swift.enum.case	OMSWalletOperation.walletSendTransaction	case walletSendTransaction
 symbol	swift.enum.case	OMSWalletOperation.walletSendTronTransaction	case walletSendTronTransaction
+symbol	swift.enum.case	OMSWalletOperation.walletSignInAsGuest	case walletSignInAsGuest
 symbol	swift.enum.case	OMSWalletOperation.walletSignInWithOidcIdToken	case walletSignInWithOidcIdToken
 symbol	swift.enum.case	OMSWalletOperation.walletSignMessage	case walletSignMessage
 symbol	swift.enum.case	OMSWalletOperation.walletSignOut	case walletSignOut
@@ -458,10 +505,15 @@ symbol	swift.enum.case	OMSWalletOperation.walletSignTronMessage	case walletSignT
 symbol	swift.enum.case	OMSWalletOperation.walletSignTronTypedData	case walletSignTronTypedData
 symbol	swift.enum.case	OMSWalletOperation.walletSignTypedData	case walletSignTypedData
 symbol	swift.enum.case	OMSWalletOperation.walletStartEmailAuth	case walletStartEmailAuth
+symbol	swift.enum.case	OMSWalletOperation.walletStartEmailLink	case walletStartEmailLink
 symbol	swift.enum.case	OMSWalletOperation.walletStartOIDCRedirectAuth	case walletStartOIDCRedirectAuth
+symbol	swift.enum.case	OMSWalletOperation.walletStartOIDCRedirectLink	case walletStartOIDCRedirectLink
 symbol	swift.enum.case	OMSWalletOperation.walletTransactionStatus	case walletTransactionStatus
+symbol	swift.enum.case	OMSWalletOperation.walletUnlinkAccount	case walletUnlinkAccount
 symbol	swift.enum.case	OMSWalletOperation.walletUseWallet	case walletUseWallet
 symbol	swift.enum.case	OMSWalletSessionAuth.email(_:)	case email(OMSWalletEmailSessionAuth)
+symbol	swift.enum.case	OMSWalletSessionAuth.guest	case guest
+symbol	swift.enum.case	OMSWalletSessionAuth.oauth2(_:)	case oauth2(OMSWalletOAuth2SessionAuth)
 symbol	swift.enum.case	OMSWalletSessionAuth.oidc(_:)	case oidc(OMSWalletOidcSessionAuth)
 symbol	swift.enum.case	OMSWalletSessionChangeEvent.expired(_:)	case expired(OMSWalletExpiredSession)
 symbol	swift.enum.case	OMSWalletSessionChangeEvent.expiryUpdated(wallet:session:)	case expiryUpdated(wallet: Wallet, session: OMSWalletSession)
@@ -471,8 +523,16 @@ symbol	swift.enum.case	OMSWalletSessionChangeEvent.signedOut	case signedOut
 symbol	swift.enum.case	OMSWalletSessionChangeEvent.walletChanged(wallet:session:)	case walletChanged(wallet: Wallet, session: OMSWalletSession)
 symbol	swift.enum.case	OMSWalletUpstreamService.indexer	case indexer
 symbol	swift.enum.case	OMSWalletUpstreamService.waas	case waas
+symbol	swift.enum.case	SmartSessionGrant.contractCall(to:signature:params:)	case contractCall(to: String, signature: String, params: [ContractCallParamConstraint]? = nil)
 symbol	swift.enum.case	SmartSessionGrant.erc20Transfer(token:to:limit:cumulative:)	case erc20Transfer(token: String, to: String? = nil, limit: String, cumulative: Bool? = nil)
-symbol	swift.enum.case	SmartSessionGrant.nativeTransfer(to:limit:)	case nativeTransfer(to: String, limit: String)
+symbol	swift.enum.case	SmartSessionGrant.nativeTransfer(to:limit:)	case nativeTransfer(to: [String]?, limit: String)
+symbol	swift.enum.case	SmartSessionGrant.typedDataSign(_:)	case typedDataSign(TypedDataSignGrant)
+symbol	swift.enum.case	SmartSessionGrant.unknown(kind:)	case unknown(kind: String)
+symbol	swift.enum.case	SmartSessionRuleOperation.equal	case equal
+symbol	swift.enum.case	SmartSessionRuleOperation.gte	case gte
+symbol	swift.enum.case	SmartSessionRuleOperation.lte	case lte
+symbol	swift.enum.case	SmartSessionRuleOperation.notEqual	case notEqual
+symbol	swift.enum.case	SmartSessionRuleOperation.unknown(_:)	case unknown(String)
 symbol	swift.enum.case	SolanaBalance.fungibleToken(_:)	case fungibleToken(SolanaFungibleTokenBalance)
 symbol	swift.enum.case	SolanaBalance.native(_:)	case native(SolanaNativeBalance)
 symbol	swift.enum.case	SolanaNetwork.devnet	case devnet
@@ -511,6 +571,8 @@ symbol	swift.enum.case	TronVerificationStatus.verified	case verified
 symbol	swift.enum.case	UnitConversionError.fractionalComponentExceedsDecimals(value:decimals:)	case fractionalComponentExceedsDecimals(value: String, decimals: Int)
 symbol	swift.enum.case	UnitConversionError.invalidDecimals(_:)	case invalidDecimals(Int)
 symbol	swift.enum.case	UnitConversionError.invalidValue(_:)	case invalidValue(String)
+symbol	swift.enum.case	WalletImportCipherSuite.mlkem768X25519Sha256Aes256Gcm	case mlkem768X25519Sha256Aes256Gcm
+symbol	swift.enum.case	WalletImportCipherSuite.mlkem768X25519Sha256ChaCha20Poly1305	case mlkem768X25519Sha256ChaCha20Poly1305
 symbol	swift.enum.case	WalletImportCipherSuite.p256Sha256Aes256Gcm	case p256Sha256Aes256Gcm
 symbol	swift.enum.case	WalletImportCipherSuite.p256Sha256ChaCha20Poly1305	case p256Sha256ChaCha20Poly1305
 symbol	swift.enum.case	WalletImportCipherSuite.x25519Sha256Aes256Gcm	case x25519Sha256Aes256Gcm
@@ -537,10 +599,11 @@ symbol	swift.init	AbiArg.init(type:value:)	init(type: String, value: JSONValue)
 symbol	swift.init	AccessGrantPage.init(grants:page:)	init(grants: [AccessGrant], page: Page? = nil)
 symbol	swift.init	AccessGrantType.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	BalancesResult.init(status:page:nativeBalances:balances:)	init(status: Int, page: TokenBalancesPage?, nativeBalances: [NativeTokenBalance], balances: [ContractTokenBalance])
+symbol	swift.init	ContractCallParamConstraint.init(name:type:operation:value:cumulative:)	init(name: String, type: String, operation: SmartSessionRuleOperation, value: String, cumulative: Bool? = nil)
 symbol	swift.init	ContractTokenBalance.init(contractType:contractAddress:accountAddress:tokenId:balance:blockHash:blockNumber:chainId:balanceUSD:priceUSD:priceUpdatedAt:uniqueCollectibles:isSummary:contractInfo:tokenMetadata:)	init(contractType: String, contractAddress: String, accountAddress: String, tokenId: String, balance: String, blockHash: String, blockNumber: Int64, chainId: Int64, balanceUSD: String? = nil, priceUSD: String? = nil, priceUpdatedAt: String? = nil, uniqueCollectibles: String? = nil, isSummary: Bool? = nil, contractInfo: TokenContractInfo? = nil, tokenMetadata: TokenMetadata? = nil)
 symbol	swift.init	ContractTokenBalance.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	ContractVerificationStatus.init(rawValue:)	init?(rawValue: String)
-symbol	swift.init	CustomOIDCProviderConfiguration.init(issuer:clientID:authorizationURL:providerRedirectURI:provider:providerLabel:scopes:authorizeParams:authMode:)	init(issuer: String, clientID: String, authorizationURL: String, providerRedirectURI: String, provider: String? = nil, providerLabel: String? = nil, scopes: [String] = [], authorizeParams: [String : String] = [:], authMode: OIDCAuthMode = .authCodePKCE)
+symbol	swift.init	CustomOIDCProviderConfiguration.init(issuer:clientID:authorizationURL:providerRedirectURI:provider:providerLabel:scopes:authorizeParams:authMode:providerType:)	init(issuer: String, clientID: String, authorizationURL: String, providerRedirectURI: String, provider: String? = nil, providerLabel: String? = nil, scopes: [String] = [], authorizeParams: [String : String] = [:], authMode: OIDCAuthMode = .authCodePKCE, providerType: OAuthProviderType = .oidc)
 symbol	swift.init	EncryptedWalletImportKeyMaterial.init(keyId:cipherSuite:encapsulatedKey:ciphertext:)	init(keyId: String, cipherSuite: WalletImportCipherSuite, encapsulatedKey: String, ciphertext: String)
 symbol	swift.init	FeeOption.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	FeeOption.init(token:value:displayValue:)	init(token: FeeToken, value: String, displayValue: String)
@@ -557,17 +620,23 @@ symbol	swift.init	GetTransactionHistoryParams.init(walletAddress:networks:networ
 symbol	swift.init	GetTronBalancesParams.init(walletAddress:networks:includeMetadata:omitNativeBalances:contractAddresses:excludedContractAddresses:)	init(walletAddress: String, networks: [TronNetwork] = [.mainnet, .nile], includeMetadata: Bool = true, omitNativeBalances: Bool? = nil, contractAddresses: [String] = [], excludedContractAddresses: [String] = [])
 symbol	swift.init	IndexerNetworkType.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	JSONValue.init(from:)	init(from decoder: Decoder) throws
+symbol	swift.init	LinkedAccount.init(identity:walletId:email:linkedAt:isCaller:)	init(identity: OMSWalletIdentity, walletId: String, email: String? = nil, linkedAt: String, isCaller: Bool)
 symbol	swift.init	MetadataOptions.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	MetadataOptions.init(verifiedOnly:unverifiedOnly:includeContracts:)	init(verifiedOnly: Bool? = nil, unverifiedOnly: Bool? = nil, includeContracts: [String]? = nil)
 symbol	swift.init	NativeTokenBalance.init(accountAddress:name:symbol:balance:chainId:balanceUSD:priceUSD:priceUpdatedAt:)	init(accountAddress: String, name: String, symbol: String, balance: String, chainId: Int64, balanceUSD: String? = nil, priceUSD: String? = nil, priceUpdatedAt: String? = nil)
 symbol	swift.init	NativeTokenBalance.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	Network.init(rawValue:)	init?(rawValue: String)
+symbol	swift.init	OAuthProviderType.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	OIDCAuthMode.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	OMSWallet.init(publishableKey:)	convenience init(publishableKey: String) throws
 symbol	swift.init	OMSWalletEmailSessionAuth.init(email:)	init(email: String)
 symbol	swift.init	OMSWalletEmailSessionAuth.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	OMSWalletErrorCode.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	OMSWalletExpiredSession.init(wallet:session:expiredAt:)	init(wallet: Wallet?, session: OMSWalletSession, expiredAt: String)
+symbol	swift.init	OMSWalletIdentity.init(from:)	init(from decoder: any Decoder) throws
+symbol	swift.init	OMSWalletIdentity.init(type:issuer:subject:)	init(type: String, issuer: String? = nil, subject: String)
+symbol	swift.init	OMSWalletOAuth2SessionAuth.init(from:)	init(from decoder: Decoder) throws
+symbol	swift.init	OMSWalletOAuth2SessionAuth.init(issuer:provider:providerLabel:email:)	init(issuer: String, provider: String? = nil, providerLabel: String? = nil, email: String? = nil)
 symbol	swift.init	OMSWalletOidcSessionAuth.init(flow:issuer:provider:providerLabel:email:)	init(flow: OMSWalletOidcSessionAuthFlow, issuer: String, provider: String? = nil, providerLabel: String? = nil, email: String? = nil)
 symbol	swift.init	OMSWalletOidcSessionAuth.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	OMSWalletOidcSessionAuthFlow.init(rawValue:)	init?(rawValue: String)
@@ -583,6 +652,10 @@ symbol	swift.init	RemoteCredentialMetadata.init(from:)	init(from decoder: any De
 symbol	swift.init	SendTransactionRequest.init(to:value:data:mode:)	init(to: String, value: String, data: String? = nil, mode: TransactionMode = .relayer)
 symbol	swift.init	SendTransactionResponse.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	SendTransactionResponse.init(txnId:status:txnHash:statusResolution:)	init(txnId: String, status: TransactionStatus, txnHash: String? = nil, statusResolution: TransactionStatusResolution)
+symbol	swift.init	SmartSessionGrantUsage.init(grant:used:uses:window:)	init(grant: SmartSessionGrant, used: String? = nil, uses: UInt32? = nil, window: SmartSessionWindowUsage? = nil)
+symbol	swift.init	SmartSessionRuleOperation.init(wireValue:)	init(wireValue: String)
+symbol	swift.init	SmartSessionUsageWindow.init(start:duration:maxUses:)	init(start: String, duration: UInt32, maxUses: UInt32)
+symbol	swift.init	SmartSessionWindowUsage.init(index:uses:used:)	init(index: UInt64, uses: UInt32, used: String? = nil)
 symbol	swift.init	SolanaBalance.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	SolanaFungibleTokenBalance.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	SolanaNativeBalance.init(from:)	init(from decoder: any Decoder) throws
@@ -625,10 +698,13 @@ symbol	swift.init	TronNetwork.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	TronNetworkError.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	TronTokenStandard.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	TronVerificationStatus.init(rawValue:)	init?(rawValue: String)
+symbol	swift.init	TypedDataDomainPin.init(name:version:chainId:verifyingContract:salt:)	init(name: String? = nil, version: String? = nil, chainId: UInt64, verifyingContract: String? = nil, salt: String? = nil)
+symbol	swift.init	TypedDataFieldConstraint.init(path:operation:value:cumulative:)	init(path: String, operation: SmartSessionRuleOperation, value: String, cumulative: Bool? = nil)
+symbol	swift.init	TypedDataSignGrant.init(domain:types:primaryType:fields:maxUses:window:)	init(domain: TypedDataDomainPin, types: JSONValue, primaryType: String, fields: [TypedDataFieldConstraint]? = nil, maxUses: UInt32? = nil, window: SmartSessionUsageWindow? = nil)
 symbol	swift.init	Wallet.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	Wallet.init(id:type:address:reference:keyOrigin:)	init(id: String, type: WalletType, address: String, reference: String? = nil, keyOrigin: WalletKeyOrigin)
 symbol	swift.init	WalletActivationResult.init(wallet:)	init(wallet: Wallet)
-symbol	swift.init	WalletCredential.init(credentialId:expiresAt:isCaller:)	init(credentialId: String, expiresAt: String, isCaller: Bool)
+symbol	swift.init	WalletCredential.init(credentialId:expiresAt:isCaller:identity:)	init(credentialId: String, expiresAt: String, isCaller: Bool, identity: OMSWalletIdentity? = nil)
 symbol	swift.init	WalletCredential.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	WalletImportCipherSuite.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	WalletImportRecipientKey.init(keyId:cipherSuite:publicKey:)	init(keyId: String, cipherSuite: WalletImportCipherSuite, publicKey: String)
@@ -649,6 +725,7 @@ symbol	swift.method	ListAccessPages.AsyncIterator.next()	mutating func next() as
 symbol	swift.method	ListAccessPages.makeAsyncIterator()	func makeAsyncIterator() -> AsyncIterator
 symbol	swift.method	NativeTokenBalance.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	OMSWalletEmailSessionAuth.encode(to:)	func encode(to encoder: Encoder) throws
+symbol	swift.method	OMSWalletOAuth2SessionAuth.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	OMSWalletOidcSessionAuth.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	OMSWalletSessionAuth.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	OMSWalletSessionChangeObservation.cancel()	func cancel()
@@ -664,16 +741,19 @@ symbol	swift.method	TransactionTransfer.encode(to:)	func encode(to encoder: Enco
 symbol	swift.method	WalletClient.addSessionChangeObserver(_:)	func addSessionChangeObserver(_ observer: @escaping @MainActor @Sendable (OMSWalletSessionChangeEvent) -> Void) -> OMSWalletSessionChangeObservation
 symbol	swift.method	WalletClient.authorizeRemoteAccess(credentialId:network:grants:expiresAt:sessionId:)	func authorizeRemoteAccess(credentialId: String, network: Network, grants: [SmartSessionGrant], expiresAt: String, sessionId: String? = nil) async throws -> AuthorizedRemoteAccess
 symbol	swift.method	WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:)	func callContract(network: Network, contractAddress: String, method: String, args: [AbiArg]? = nil, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
-symbol	swift.method	WalletClient.callTronContract(network:contractAddress:method:args:selectFeeOption:waitForStatus:statusPolling:)	func callTronContract(network: TronNetwork, contractAddress: String, method: String, args: [AbiArg]? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+symbol	swift.method	WalletClient.callTronContract(network:contractAddress:method:args:maxBurn:selectFeeOption:waitForStatus:statusPolling:)	func callTronContract(network: TronNetwork, contractAddress: String, method: String, args: [AbiArg]? = nil, maxBurn: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
 symbol	swift.method	WalletClient.claimWallet(walletId:)	@discardableResult func claimWallet(walletId: String) async throws -> WalletActivationResult
 symbol	swift.method	WalletClient.completeEmailAuth(code:walletSelection:walletType:)	@discardableResult func completeEmailAuth(code: String, walletSelection: WalletSelectionBehavior = .automatic, walletType: WalletType = WalletType.ethereum) async throws -> CompleteAuthResult
+symbol	swift.method	WalletClient.completeEmailLink(code:)	func completeEmailLink(code: String) async throws
 symbol	swift.method	WalletClient.createWallet(walletType:reference:)	@discardableResult func createWallet(walletType: WalletType = WalletType.ethereum, reference: String? = nil) async throws -> WalletActivationResult
+symbol	swift.method	WalletClient.deleteGuestAccount()	func deleteGuestAccount() throws
 symbol	swift.method	WalletClient.getIdToken(ttlSeconds:customClaims:)	func getIdToken(ttlSeconds: UInt32? = nil, customClaims: [String : JSONValue]? = nil) async throws -> String
 symbol	swift.method	WalletClient.getRemoteAccessSession(sessionId:)	func getRemoteAccessSession(sessionId: String) async throws -> RemoteAccessSession
 symbol	swift.method	WalletClient.getRemoteAccessSessionUsage(sessionId:network:)	func getRemoteAccessSessionUsage(sessionId: String, network: Network) async throws -> [SmartSessionGrantUsage]
 symbol	swift.method	WalletClient.getTransactionStatus(txnId:)	func getTransactionStatus(txnId: String) async throws -> TransactionStatusResponse
 symbol	swift.method	WalletClient.getWalletImportRecipientKey(cipherSuite:)	func getWalletImportRecipientKey(cipherSuite: WalletImportCipherSuite) async throws -> WalletImportRecipientKey
 symbol	swift.method	WalletClient.handleOIDCRedirectCallback(_:walletSelection:sessionLifetimeSeconds:)	func handleOIDCRedirectCallback(_ callbackURL: String?, walletSelection: WalletSelectionBehavior? = nil, sessionLifetimeSeconds: UInt32? = nil) async throws -> OIDCRedirectAuthResult
+symbol	swift.method	WalletClient.handleOIDCRedirectLinkCallback(_:)	@discardableResult func handleOIDCRedirectLinkCallback(_ callbackURL: String?) async throws -> Bool
 symbol	swift.method	WalletClient.importEncryptedWallet(walletType:keyMaterial:reference:)	@discardableResult func importEncryptedWallet(walletType: WalletType, keyMaterial: EncryptedWalletImportKeyMaterial, reference: String? = nil) async throws -> WalletActivationResult
 symbol	swift.method	WalletClient.importWallet(privateKey:reference:)	@discardableResult func importWallet(privateKey: WalletImportPrivateKey, reference: String? = nil) async throws -> WalletActivationResult
 symbol	swift.method	WalletClient.inspectRemoteCredential(credentialId:)	func inspectRemoteCredential(credentialId: String) async throws -> RemoteCredentialMetadata
@@ -682,15 +762,18 @@ symbol	swift.method	WalletClient.isValidSolanaMessageSignature(walletAddress:mes
 symbol	swift.method	WalletClient.isValidTronMessageSignature(walletAddress:message:signature:)	func isValidTronMessageSignature(walletAddress: String? = nil, message: String, signature: String) async throws -> Bool
 symbol	swift.method	WalletClient.isValidTronTypedDataSignature(walletAddress:typedData:signature:)	func isValidTronTypedDataSignature(walletAddress: String? = nil, typedData: JSONValue, signature: String) async throws -> Bool
 symbol	swift.method	WalletClient.isValidTypedDataSignature(network:walletAddress:typedData:signature:)	func isValidTypedDataSignature(network: Network, walletAddress: String? = nil, typedData: JSONValue, signature: String) async throws -> Bool
+symbol	swift.method	WalletClient.linkOidcIdToken(idToken:issuer:audience:provider:providerLabel:)	func linkOidcIdToken(idToken: String, issuer: String, audience: String, provider: String? = nil, providerLabel: String? = nil) async throws
 symbol	swift.method	WalletClient.listAccess(pageSize:type:)	func listAccess(pageSize: UInt32? = nil, type: AccessGrantType? = nil) async throws -> [AccessGrant]
 symbol	swift.method	WalletClient.listAccessPage(pageSize:cursor:type:)	func listAccessPage(pageSize: UInt32? = nil, cursor: String? = nil, type: AccessGrantType? = nil) async throws -> AccessGrantPage
 symbol	swift.method	WalletClient.listAccessPages(pageSize:type:)	func listAccessPages(pageSize: UInt32? = nil, type: AccessGrantType? = nil) -> ListAccessPages
+symbol	swift.method	WalletClient.listAccounts()	func listAccounts() async throws -> [LinkedAccount]
 symbol	swift.method	WalletClient.listWallets()	func listWallets() async throws -> [Wallet]
 symbol	swift.method	WalletClient.revokeAccess(credentialId:sessionId:)	func revokeAccess(credentialId: String, sessionId: String? = nil) async throws
 symbol	swift.method	WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:)	func sendSolanaTransfer(network: SolanaNetwork, asset: String, to: String, amount: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
 symbol	swift.method	WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:)	func sendTransaction(network: Network, request: SendTransactionRequest, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
 symbol	swift.method	WalletClient.sendTransaction(network:to:value:selectFeeOption:mode:waitForStatus:statusPolling:)	func sendTransaction(network: Network, to: String, value: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
-symbol	swift.method	WalletClient.sendTronTransaction(network:to:value:data:selectFeeOption:waitForStatus:statusPolling:)	func sendTronTransaction(network: TronNetwork, to: String, value: String = "0", data: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+symbol	swift.method	WalletClient.sendTronTransaction(network:to:value:data:maxBurn:selectFeeOption:waitForStatus:statusPolling:)	func sendTronTransaction(network: TronNetwork, to: String, value: String = "0", data: String? = nil, maxBurn: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+symbol	swift.method	WalletClient.signInAsGuest(walletType:)	@discardableResult func signInAsGuest(walletType: WalletType = WalletType.ethereum) async throws -> WalletActivationResult
 symbol	swift.method	WalletClient.signInWithOidcIdToken(idToken:issuer:audience:walletType:walletSelection:sessionLifetimeSeconds:provider:providerLabel:)	@discardableResult func signInWithOidcIdToken(idToken: String, issuer: String, audience: String, walletType: WalletType = WalletType.ethereum, walletSelection: WalletSelectionBehavior = .automatic, sessionLifetimeSeconds: UInt32 = WalletClient.defaultSessionLifetimeSeconds, provider: String? = nil, providerLabel: String? = nil) async throws -> CompleteAuthResult
 symbol	swift.method	WalletClient.signMessage(network:message:)	func signMessage(network: Network, message: String) async throws -> String
 symbol	swift.method	WalletClient.signOut()	func signOut() throws
@@ -699,8 +782,12 @@ symbol	swift.method	WalletClient.signTronMessage(message:)	func signTronMessage(
 symbol	swift.method	WalletClient.signTronTypedData(typedData:)	func signTronTypedData(typedData: JSONValue) async throws -> String
 symbol	swift.method	WalletClient.signTypedData(network:typedData:)	func signTypedData(network: Network, typedData: JSONValue) async throws -> String
 symbol	swift.method	WalletClient.startEmailAuth(email:sessionLifetimeSeconds:)	func startEmailAuth(email: String, sessionLifetimeSeconds: UInt32 = WalletClient.defaultSessionLifetimeSeconds) async throws
+symbol	swift.method	WalletClient.startEmailLink(email:)	func startEmailLink(email: String) async throws
 symbol	swift.method	WalletClient.startOIDCRedirectAuth(provider:omsRelayReturnURI:walletType:walletSelection:sessionLifetimeSeconds:loginHint:)	func startOIDCRedirectAuth(provider: OMSRelayOIDCProvider, omsRelayReturnURI: String, walletType: WalletType = WalletType.ethereum, walletSelection: WalletSelectionBehavior? = nil, sessionLifetimeSeconds: UInt32? = nil, loginHint: String? = nil) async throws -> StartOIDCRedirectAuthResult
 symbol	swift.method	WalletClient.startOIDCRedirectAuth(provider:walletType:walletSelection:sessionLifetimeSeconds:loginHint:authorizeParams:)	func startOIDCRedirectAuth(provider: CustomOIDCProviderConfiguration, walletType: WalletType = WalletType.ethereum, walletSelection: WalletSelectionBehavior? = nil, sessionLifetimeSeconds: UInt32? = nil, loginHint: String? = nil, authorizeParams: [String : String] = [:]) async throws -> StartOIDCRedirectAuthResult
+symbol	swift.method	WalletClient.startOIDCRedirectLink(provider:loginHint:authorizeParams:)	func startOIDCRedirectLink(provider: CustomOIDCProviderConfiguration, loginHint: String? = nil, authorizeParams: [String : String] = [:]) async throws -> StartOIDCRedirectAuthResult
+symbol	swift.method	WalletClient.startOIDCRedirectLink(provider:omsRelayReturnURI:loginHint:)	func startOIDCRedirectLink(provider: OMSRelayOIDCProvider, omsRelayReturnURI: String, loginHint: String? = nil) async throws -> StartOIDCRedirectAuthResult
+symbol	swift.method	WalletClient.unlinkAccount(identity:)	func unlinkAccount(identity: OMSWalletIdentity) async throws
 symbol	swift.method	WalletClient.useWallet(walletId:)	@discardableResult func useWallet(walletId: String) async throws -> WalletActivationResult
 symbol	swift.method	WalletKeyOrigin.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	WalletType.encode(to:)	func encode(to encoder: Encoder) throws
@@ -719,6 +806,11 @@ symbol	swift.property	BalancesResult.status	let status: Int
 symbol	swift.property	CompleteAuthResult.claimableWallets	var claimableWallets: [Wallet] { get }
 symbol	swift.property	CompleteAuthResult.credential	var credential: WalletCredential { get }
 symbol	swift.property	CompleteAuthResult.wallet	var wallet: Wallet? { get }
+symbol	swift.property	ContractCallParamConstraint.cumulative	let cumulative: Bool?
+symbol	swift.property	ContractCallParamConstraint.name	let name: String
+symbol	swift.property	ContractCallParamConstraint.operation	let operation: SmartSessionRuleOperation
+symbol	swift.property	ContractCallParamConstraint.type	let type: String
+symbol	swift.property	ContractCallParamConstraint.value	let value: String
 symbol	swift.property	ContractTokenBalance.accountAddress	let accountAddress: String
 symbol	swift.property	ContractTokenBalance.balance	let balance: String
 symbol	swift.property	ContractTokenBalance.balanceUSD	let balanceUSD: String?
@@ -742,6 +834,7 @@ symbol	swift.property	CustomOIDCProviderConfiguration.issuer	let issuer: String
 symbol	swift.property	CustomOIDCProviderConfiguration.provider	let provider: String?
 symbol	swift.property	CustomOIDCProviderConfiguration.providerLabel	let providerLabel: String?
 symbol	swift.property	CustomOIDCProviderConfiguration.providerRedirectURI	let providerRedirectURI: String
+symbol	swift.property	CustomOIDCProviderConfiguration.providerType	let providerType: OAuthProviderType
 symbol	swift.property	CustomOIDCProviderConfiguration.scopes	let scopes: [String]
 symbol	swift.property	EncryptedWalletImportKeyMaterial.cipherSuite	let cipherSuite: WalletImportCipherSuite
 symbol	swift.property	EncryptedWalletImportKeyMaterial.ciphertext	let ciphertext: String
@@ -800,6 +893,11 @@ symbol	swift.property	GetTronBalancesParams.includeMetadata	let includeMetadata:
 symbol	swift.property	GetTronBalancesParams.networks	let networks: [TronNetwork]
 symbol	swift.property	GetTronBalancesParams.omitNativeBalances	let omitNativeBalances: Bool?
 symbol	swift.property	GetTronBalancesParams.walletAddress	let walletAddress: String
+symbol	swift.property	LinkedAccount.email	let email: String?
+symbol	swift.property	LinkedAccount.identity	let identity: OMSWalletIdentity
+symbol	swift.property	LinkedAccount.isCaller	let isCaller: Bool
+symbol	swift.property	LinkedAccount.linkedAt	let linkedAt: String
+symbol	swift.property	LinkedAccount.walletId	let walletId: String
 symbol	swift.property	MetadataOptions.includeContracts	let includeContracts: [String]?
 symbol	swift.property	MetadataOptions.unverifiedOnly	let unverifiedOnly: Bool?
 symbol	swift.property	MetadataOptions.verifiedOnly	let verifiedOnly: Bool?
@@ -833,6 +931,13 @@ symbol	swift.property	OMSWalletError.upstreamError	let upstreamError: OMSWalletU
 symbol	swift.property	OMSWalletExpiredSession.expiredAt	let expiredAt: String
 symbol	swift.property	OMSWalletExpiredSession.session	let session: OMSWalletSession
 symbol	swift.property	OMSWalletExpiredSession.wallet	let wallet: Wallet?
+symbol	swift.property	OMSWalletIdentity.issuer	let issuer: String?
+symbol	swift.property	OMSWalletIdentity.subject	let subject: String
+symbol	swift.property	OMSWalletIdentity.type	let type: String
+symbol	swift.property	OMSWalletOAuth2SessionAuth.email	let email: String?
+symbol	swift.property	OMSWalletOAuth2SessionAuth.issuer	let issuer: String
+symbol	swift.property	OMSWalletOAuth2SessionAuth.provider	let provider: String?
+symbol	swift.property	OMSWalletOAuth2SessionAuth.providerLabel	let providerLabel: String?
 symbol	swift.property	OMSWalletOidcSessionAuth.email	let email: String?
 symbol	swift.property	OMSWalletOidcSessionAuth.flow	let flow: OMSWalletOidcSessionAuthFlow
 symbol	swift.property	OMSWalletOidcSessionAuth.issuer	let issuer: String
@@ -841,6 +946,7 @@ symbol	swift.property	OMSWalletOidcSessionAuth.providerLabel	let providerLabel: 
 symbol	swift.property	OMSWalletSession.auth	let auth: OMSWalletSessionAuth
 symbol	swift.property	OMSWalletSession.expiresAt	let expiresAt: String
 symbol	swift.property	OMSWalletSessionAuth.email	var email: String? { get }
+symbol	swift.property	OMSWalletSessionAuth.isGuest	var isGuest: Bool { get }
 symbol	swift.property	OMSWalletSessionChangeEvent.activeWallet	var activeWallet: Wallet? { get }
 symbol	swift.property	OMSWalletSessionChangeEvent.session	var session: OMSWalletSession? { get }
 symbol	swift.property	OMSWalletUpstreamError.cause	let cause: String?
@@ -879,6 +985,15 @@ symbol	swift.property	SendTransactionResponse.txnHash	let txnHash: String?
 symbol	swift.property	SendTransactionResponse.txnId	let txnId: String
 symbol	swift.property	SmartSessionGrantUsage.grant	let grant: SmartSessionGrant
 symbol	swift.property	SmartSessionGrantUsage.used	let used: String?
+symbol	swift.property	SmartSessionGrantUsage.uses	let uses: UInt32?
+symbol	swift.property	SmartSessionGrantUsage.window	let window: SmartSessionWindowUsage?
+symbol	swift.property	SmartSessionRuleOperation.wireValue	var wireValue: String { get }
+symbol	swift.property	SmartSessionUsageWindow.duration	let duration: UInt32
+symbol	swift.property	SmartSessionUsageWindow.maxUses	let maxUses: UInt32
+symbol	swift.property	SmartSessionUsageWindow.start	let start: String
+symbol	swift.property	SmartSessionWindowUsage.index	let index: UInt64
+symbol	swift.property	SmartSessionWindowUsage.used	let used: String?
+symbol	swift.property	SmartSessionWindowUsage.uses	let uses: UInt32
 symbol	swift.property	SolanaBalance.accountAddress	var accountAddress: String { get }
 symbol	swift.property	SolanaBalance.balance	var balance: String { get }
 symbol	swift.property	SolanaBalance.balanceUSD	var balanceUSD: String? { get }
@@ -1072,6 +1187,21 @@ symbol	swift.property	TronNativeBalance.verificationStatus	let verificationStatu
 symbol	swift.property	TronNetwork.description	var description: String { get }
 symbol	swift.property	TronNetworkError.network	let network: TronNetwork
 symbol	swift.property	TronNetworkError.reason	let reason: String
+symbol	swift.property	TypedDataDomainPin.chainId	let chainId: UInt64
+symbol	swift.property	TypedDataDomainPin.name	let name: String?
+symbol	swift.property	TypedDataDomainPin.salt	let salt: String?
+symbol	swift.property	TypedDataDomainPin.verifyingContract	let verifyingContract: String?
+symbol	swift.property	TypedDataDomainPin.version	let version: String?
+symbol	swift.property	TypedDataFieldConstraint.cumulative	let cumulative: Bool?
+symbol	swift.property	TypedDataFieldConstraint.operation	let operation: SmartSessionRuleOperation
+symbol	swift.property	TypedDataFieldConstraint.path	let path: String
+symbol	swift.property	TypedDataFieldConstraint.value	let value: String
+symbol	swift.property	TypedDataSignGrant.domain	let domain: TypedDataDomainPin
+symbol	swift.property	TypedDataSignGrant.fields	let fields: [TypedDataFieldConstraint]?
+symbol	swift.property	TypedDataSignGrant.maxUses	let maxUses: UInt32?
+symbol	swift.property	TypedDataSignGrant.primaryType	let primaryType: String
+symbol	swift.property	TypedDataSignGrant.types	let types: JSONValue
+symbol	swift.property	TypedDataSignGrant.window	let window: SmartSessionUsageWindow?
 symbol	swift.property	Wallet.address	let address: String
 symbol	swift.property	Wallet.id	let id: String
 symbol	swift.property	Wallet.keyOrigin	let keyOrigin: WalletKeyOrigin
@@ -1082,6 +1212,7 @@ symbol	swift.property	WalletClient.activeWallet	var activeWallet: Wallet? { get 
 symbol	swift.property	WalletClient.session	var session: OMSWalletSession? { get }
 symbol	swift.property	WalletCredential.credentialId	let credentialId: String
 symbol	swift.property	WalletCredential.expiresAt	let expiresAt: String
+symbol	swift.property	WalletCredential.identity	let identity: OMSWalletIdentity?
 symbol	swift.property	WalletCredential.isCaller	let isCaller: Bool
 symbol	swift.property	WalletImportPrivateKey.customMirror	var customMirror: Mirror { get }
 symbol	swift.property	WalletImportPrivateKey.debugDescription	var debugDescription: String { get }
@@ -1096,6 +1227,7 @@ symbol	swift.struct	AbiArg	struct AbiArg
 symbol	swift.struct	AccessGrantPage	struct AccessGrantPage
 symbol	swift.struct	AuthorizedRemoteAccess	struct AuthorizedRemoteAccess
 symbol	swift.struct	BalancesResult	struct BalancesResult
+symbol	swift.struct	ContractCallParamConstraint	struct ContractCallParamConstraint
 symbol	swift.struct	ContractTokenBalance	struct ContractTokenBalance
 symbol	swift.struct	CustomOIDCProviderConfiguration	struct CustomOIDCProviderConfiguration
 symbol	swift.struct	EncryptedWalletImportKeyMaterial	struct EncryptedWalletImportKeyMaterial
@@ -1108,6 +1240,7 @@ symbol	swift.struct	GetBalancesParams	struct GetBalancesParams
 symbol	swift.struct	GetSolanaBalancesParams	struct GetSolanaBalancesParams
 symbol	swift.struct	GetTransactionHistoryParams	struct GetTransactionHistoryParams
 symbol	swift.struct	GetTronBalancesParams	struct GetTronBalancesParams
+symbol	swift.struct	LinkedAccount	struct LinkedAccount
 symbol	swift.struct	ListAccessPages	struct ListAccessPages
 symbol	swift.struct	ListAccessPages.AsyncIterator	struct AsyncIterator
 symbol	swift.struct	MetadataOptions	struct MetadataOptions
@@ -1116,6 +1249,8 @@ symbol	swift.struct	OMSRelayOIDCProvider	struct OMSRelayOIDCProvider
 symbol	swift.struct	OMSWalletEmailSessionAuth	struct OMSWalletEmailSessionAuth
 symbol	swift.struct	OMSWalletError	struct OMSWalletError
 symbol	swift.struct	OMSWalletExpiredSession	struct OMSWalletExpiredSession
+symbol	swift.struct	OMSWalletIdentity	struct OMSWalletIdentity
+symbol	swift.struct	OMSWalletOAuth2SessionAuth	struct OMSWalletOAuth2SessionAuth
 symbol	swift.struct	OMSWalletOidcSessionAuth	struct OMSWalletOidcSessionAuth
 symbol	swift.struct	OMSWalletSession	struct OMSWalletSession
 symbol	swift.struct	OMSWalletUpstreamError	struct OMSWalletUpstreamError
@@ -1126,6 +1261,8 @@ symbol	swift.struct	RemoteCredentialMetadata	struct RemoteCredentialMetadata
 symbol	swift.struct	SendTransactionRequest	struct SendTransactionRequest
 symbol	swift.struct	SendTransactionResponse	struct SendTransactionResponse
 symbol	swift.struct	SmartSessionGrantUsage	struct SmartSessionGrantUsage
+symbol	swift.struct	SmartSessionUsageWindow	struct SmartSessionUsageWindow
+symbol	swift.struct	SmartSessionWindowUsage	struct SmartSessionWindowUsage
 symbol	swift.struct	SolanaBalancesResult	struct SolanaBalancesResult
 symbol	swift.struct	SolanaFungibleTokenBalance	struct SolanaFungibleTokenBalance
 symbol	swift.struct	SolanaNativeBalance	struct SolanaNativeBalance
@@ -1146,13 +1283,19 @@ symbol	swift.struct	TronBalancesResult	struct TronBalancesResult
 symbol	swift.struct	TronFungibleTokenBalance	struct TronFungibleTokenBalance
 symbol	swift.struct	TronNativeBalance	struct TronNativeBalance
 symbol	swift.struct	TronNetworkError	struct TronNetworkError
+symbol	swift.struct	TypedDataDomainPin	struct TypedDataDomainPin
+symbol	swift.struct	TypedDataFieldConstraint	struct TypedDataFieldConstraint
+symbol	swift.struct	TypedDataSignGrant	struct TypedDataSignGrant
 symbol	swift.struct	Wallet	struct Wallet
 symbol	swift.struct	WalletActivationResult	struct WalletActivationResult
 symbol	swift.struct	WalletCredential	struct WalletCredential
 symbol	swift.struct	WalletImportRecipientKey	struct WalletImportRecipientKey
+symbol	swift.type.method	CustomOIDCProviderConfiguration.x(clientID:providerRedirectURI:)	static func x(clientID: String, providerRedirectURI: String) -> CustomOIDCProviderConfiguration
 symbol	swift.type.method	FeeOptionSelector.custom(_:)	static func custom(_ pick: @escaping Select) -> FeeOptionSelector
 symbol	swift.type.method	Network.findById(_:)	static func findById(_ chainId: Int) -> Network?
 symbol	swift.type.method	Network.findByName(_:)	static func findByName(_ name: String) -> Network?
+symbol	swift.type.method	SmartSessionGrant.nativeTransfer(to:limit:)	static func nativeTransfer(to recipient: String, limit: String) -> SmartSessionGrant
+symbol	swift.type.property	CustomOIDCProviderConfiguration.xIssuer	static let xIssuer: String
 symbol	swift.type.property	FeeOptionSelector.firstAvailable	static let firstAvailable: FeeOptionSelector
 symbol	swift.type.property	Network.supportedNetworks	static var supportedNetworks: [Network] { get }
 symbol	swift.type.property	OMSRelayOIDCProviders.apple	static let apple: OMSRelayOIDCProvider

@@ -1,0 +1,460 @@
+import CryptoKit
+import Foundation
+@testable import OMSWallet
+
+/// An in-memory WaaS that enforces the server rules the SDK relies on, for tests that assert
+/// outcomes instead of request transcripts: email answers are `sha256(challenge + code)`
+/// base64url, a device sign-in answers `""` and is the key's own identity, a wallet answers only
+/// identities linked to it and credentials bound to it, linking needs a sign-in less than 10
+/// minutes old (`StepUpRequired`, which uses up no attempt), a guest links with
+/// `LinkAndSwitchAccount`, and an expired or revoked credential gets `KeyExpired` / `KeyNotFound`.
+///
+/// The caller is the credential ID of the key the client signs with now (`caller`), since the
+/// test transport carries no signature.
+final class FakeWaas: WebRPCTransport, @unchecked Sendable {
+    static let emailCode = "123456"
+    static let lifetime: TimeInterval = 15_552_000
+
+    struct Commitment {
+        let identityType: WaasGenerated.IdentityType
+        let authMode: WaasGenerated.AuthMode
+        let handle: String?
+        let challenge: String
+        let purpose: WaasGenerated.AuthPurpose?
+        let credentialKey: String
+        var consumed = false
+    }
+
+    struct Credential {
+        var identity: WaasGenerated.Identity?
+        var expiresAt: Date
+        var signedInAt: Date
+        var boundWallets: Set<String> = []
+        var revoked = false
+    }
+
+    private let lock = NSRecursiveLock()
+    let caller: @Sendable () -> String?
+    let now: @Sendable () -> Date
+    private var commitments: [String: Commitment] = [:]
+    private(set) var credentials: [String: Credential] = [:]
+    /// Linked identities per wallet ID.
+    private(set) var accounts: [String: [WaasGenerated.Identity]] = [:]
+    private var wallets: [String: WaasGenerated.Wallet] = [:]
+    private var walletOrder: [String] = []
+    private var counter = 0
+    private(set) var requests: [(path: String, body: Data)] = []
+    /// Answers queued per path ahead of the rules, as `(status, body)`.
+    private var injected: [String: [(Int, Data)]] = [:]
+
+    init(caller: @escaping @Sendable () -> String?, now: @escaping @Sendable () -> Date = Date.init) {
+        self.caller = caller
+        self.now = now
+    }
+
+    // MARK: Test controls
+
+    func inject(_ status: Int, name: String, code: Int, for path: String) {
+        withLock {
+            injected[path, default: []].append(
+                (status, Data(#"{"error":"\#(name)","code":\#(code),"msg":"\#(name)","status":\#(status)}"#.utf8))
+            )
+        }
+    }
+
+    func expireCredential(_ key: String) {
+        withLock { credentials[key]?.expiresAt = now().addingTimeInterval(-1) }
+    }
+
+    func revokeCredential(_ key: String) {
+        withLock { credentials[key]?.revoked = true }
+    }
+
+    /// Makes `key`'s sign-in older than the 10-minute step-up window.
+    func ageSignIn(_ key: String) {
+        withLock { credentials[key]?.signedInAt = now().addingTimeInterval(-11 * 60) }
+    }
+
+    func requestCount(_ path: String) -> Int {
+        withLock { requests.filter { $0.path == path }.count }
+    }
+
+    func requestBodies(_ path: String) -> [[String: Any]] {
+        withLock {
+            requests.filter { $0.path == path }.compactMap {
+                try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any]
+            }
+        }
+    }
+
+    func linkedIdentities(_ walletId: String) -> [WaasGenerated.Identity] {
+        withLock { accounts[walletId] ?? [] }
+    }
+
+    func walletCount() -> Int {
+        withLock { wallets.count }
+    }
+
+    static func deviceIdentity(_ key: String) -> WaasGenerated.Identity {
+        WaasGenerated.Identity(type: .device, sub: "device:\(key)")
+    }
+
+    static func emailAnswer(challenge: String, code: String) -> String {
+        Data(SHA256.hash(data: Data((challenge + code).utf8))).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    // MARK: Transport
+
+    func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
+        try withLock {
+            requests.append((path, body))
+            if var queue = injected[path], !queue.isEmpty {
+                let (status, data) = queue.removeFirst()
+                injected[path] = queue
+                return WebRPCHTTPResponse(statusCode: status, body: data)
+            }
+            do {
+                return WebRPCHTTPResponse(statusCode: 200, body: try handle(path: path, body: body))
+            } catch let failure as Failure {
+                return WebRPCHTTPResponse(
+                    statusCode: failure.status,
+                    body: Data(#"{"error":"\#(failure.name)","code":\#(failure.code),"msg":"\#(failure.name)","status":\#(failure.status)}"#.utf8)
+                )
+            }
+        }
+    }
+
+    private struct Failure: Error {
+        let status: Int
+        let name: String
+        let code: Int
+
+        static let invalidRequest = Failure(status: 400, name: "InvalidRequest", code: 7200)
+        static let keyNotFound = Failure(status: 404, name: "KeyNotFound", code: 7202)
+        static let keyExpired = Failure(status: 400, name: "KeyExpired", code: 7203)
+        static let unauthorized = Failure(status: 401, name: "Unauthorized", code: 7207)
+        static let stepUpRequired = Failure(status: 403, name: "StepUpRequired", code: 7209)
+        static let answerIncorrect = Failure(status: 400, name: "AnswerIncorrect", code: 7003)
+        static let commitmentConsumed = Failure(status: 400, name: "CommitmentConsumed", code: 7008)
+        static let accountNotFound = Failure(status: 404, name: "AccountNotFound", code: 7301)
+        static let accountAlreadyExists = Failure(status: 409, name: "AccountAlreadyExists", code: 7302)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ body: Data) throws -> T {
+        try WebRPCJSON.makeDecoder().decode(type, from: body)
+    }
+
+    private func encode<T: Encodable>(_ value: T) throws -> Data {
+        try WebRPCJSON.makeEncoder().encode(value)
+    }
+
+    private func callerKey() throws -> String {
+        guard let key = caller() else {
+            throw Failure.keyNotFound
+        }
+        return key
+    }
+
+    /// The caller's live credential.
+    private func liveCredential() throws -> (String, Credential) {
+        let key = try callerKey()
+        guard let credential = credentials[key], !credential.revoked else {
+            throw Failure.keyNotFound
+        }
+        guard credential.expiresAt > now() else {
+            throw Failure.keyExpired
+        }
+        return (key, credential)
+    }
+
+    private func requireBound(_ walletId: String) throws -> (String, Credential) {
+        let (key, credential) = try liveCredential()
+        guard credential.boundWallets.contains(walletId) else {
+            throw Failure.unauthorized
+        }
+        return (key, credential)
+    }
+
+    private func credentialInfo(_ key: String, _ credential: Credential) -> WaasGenerated.CredentialInfo {
+        WaasGenerated.CredentialInfo(
+            credentialId: key,
+            type: .direct,
+            expiresAt: ISO8601DateFormatter().string(from: credential.expiresAt),
+            isCaller: true,
+            identity: credential.identity
+        )
+    }
+
+    private func walletsOf(_ identity: WaasGenerated.Identity) -> [WaasGenerated.Wallet] {
+        walletOrder.filter { accounts[$0]?.contains(where: { same($0, identity) }) == true }.compactMap { wallets[$0] }
+    }
+
+    private func same(_ a: WaasGenerated.Identity, _ b: WaasGenerated.Identity) -> Bool {
+        a.type.wireValue == b.type.wireValue && (a.iss ?? "") == (b.iss ?? "") && a.sub == b.sub
+    }
+
+    /// Checks `answer` for the commitment `verifier` of the caller's key and returns the identity
+    /// it proves. A wrong answer keeps the commitment.
+    private func verify(
+        verifier: String,
+        identityType: WaasGenerated.IdentityType,
+        answer: String,
+        key: String,
+        purpose: WaasGenerated.AuthPurpose?
+    ) throws -> (WaasGenerated.Identity, String?) {
+        guard var commitment = commitments[verifier], commitment.credentialKey == key,
+              commitment.identityType.wireValue == identityType.wireValue,
+              commitment.purpose?.wireValue == purpose?.wireValue else {
+            throw Failure.invalidRequest
+        }
+        guard !commitment.consumed else {
+            throw Failure.commitmentConsumed
+        }
+        let identity: WaasGenerated.Identity
+        var email: String?
+        switch commitment.identityType {
+        case .email:
+            guard answer == Self.emailAnswer(challenge: commitment.challenge, code: Self.emailCode) else {
+                throw Failure.answerIncorrect
+            }
+            identity = WaasGenerated.Identity(type: .email, sub: commitment.handle ?? "")
+            email = commitment.handle
+        case .device:
+            guard answer.isEmpty else {
+                throw Failure.answerIncorrect
+            }
+            identity = Self.deviceIdentity(key)
+        case .oidc:
+            guard answer.hasPrefix("id-token:") || answer == "code-ok" else {
+                throw Failure.answerIncorrect
+            }
+            identity = WaasGenerated.Identity(type: .oidc, iss: "https://issuer.example", sub: "oidc-user")
+        case .oauth2:
+            guard answer == "code-ok" else {
+                throw Failure.answerIncorrect
+            }
+            identity = WaasGenerated.Identity(type: .oauth2, iss: "https://x.com", sub: "x-user")
+            email = "x-user@example.com"
+        default:
+            throw Failure.invalidRequest
+        }
+        commitment.consumed = true
+        commitments[verifier] = commitment
+        return (identity, email)
+    }
+
+    private func nextWallet(_ family: WaasGenerated.NetworkFamily) -> WaasGenerated.Wallet {
+        counter += 1
+        let wallet = WaasGenerated.Wallet(
+            id: "wallet-\(counter)",
+            networkFamily: family,
+            keyOrigin: .enclave,
+            address: "0x" + String(format: "%040x", counter)
+        )
+        wallets[wallet.id] = wallet
+        walletOrder.append(wallet.id)
+        return wallet
+    }
+
+    private func handle(path: String, body: Data) throws -> Data {
+        switch path {
+        case WaasAPI.CommitVerifier.urlPath:
+            let request = try decode(WaasGenerated.CommitVerifierRequest.self, body)
+            let key = try callerKey()
+            if request.purpose == .link {
+                _ = try liveCredential()
+            }
+            counter += 1
+            let verifier = "verifier-\(counter)"
+            let challenge = request.identityType == .device ? "" : "challenge-\(counter)"
+            commitments[verifier] = Commitment(
+                identityType: request.identityType,
+                authMode: request.authMode,
+                handle: request.handle,
+                challenge: challenge,
+                purpose: request.purpose,
+                credentialKey: key
+            )
+            return try encode(WaasGenerated.CommitVerifierResponse(verifier: verifier, challenge: challenge))
+
+        case WaasAPI.CompleteAuth.urlPath:
+            let request = try decode(WaasGenerated.CompleteAuthRequest.self, body)
+            let key = try callerKey()
+            let (identity, email) = try verify(
+                verifier: request.verifier,
+                identityType: request.identityType,
+                answer: request.answer,
+                key: key,
+                purpose: nil
+            )
+            // A new sign-in starts with no wallet bound.
+            let credential = Credential(
+                identity: identity,
+                expiresAt: now().addingTimeInterval(TimeInterval(request.lifetime ?? UInt32(Self.lifetime))),
+                signedInAt: now()
+            )
+            credentials[key] = credential
+            return try encode(
+                WaasGenerated.CompleteAuthResponse(
+                    identity: identity,
+                    wallets: walletsOf(identity),
+                    email: email,
+                    credential: credentialInfo(key, credential)
+                )
+            )
+
+        case WaasAPI.CreateWallet.urlPath:
+            let request = try decode(WaasGenerated.CreateWalletRequest.self, body)
+            let (key, credential) = try liveCredential()
+            guard let identity = credential.identity else {
+                throw Failure.unauthorized
+            }
+            let wallet = nextWallet(request.networkFamily ?? .evm)
+            accounts[wallet.id] = [identity]
+            credentials[key]?.boundWallets.insert(wallet.id)
+            return try encode(WaasGenerated.CreateWalletResponse(wallet: wallet))
+
+        case WaasAPI.UseWallet.urlPath:
+            let request = try decode(WaasGenerated.UseWalletRequest.self, body)
+            let (key, credential) = try liveCredential()
+            guard let identity = credential.identity, let wallet = wallets[request.walletId],
+                  accounts[wallet.id]?.contains(where: { same($0, identity) }) == true else {
+                throw Failure.accountNotFound
+            }
+            credentials[key]?.boundWallets.insert(wallet.id)
+            return try encode(WaasGenerated.UseWalletResponse(wallet: wallet))
+
+        case WaasAPI.ListWallets.urlPath:
+            let (_, credential) = try liveCredential()
+            return try encode(WaasGenerated.ListWalletsResponse(wallets: credential.identity.map(walletsOf) ?? []))
+
+        case WaasAPI.GetCredential.urlPath:
+            let (key, credential) = try liveCredential()
+            return try encode(WaasAPI.GetCredential.Response(credential: credentialInfo(key, credential)))
+
+        case WaasAPI.SignMessage.urlPath:
+            let request = try decode(WaasGenerated.SignMessageRequest.self, body)
+            _ = try requireBound(request.walletId)
+            return try encode(WaasGenerated.SignMessageResponse(signature: "0xsigned"))
+
+        case WaasAPI.RevokeAccess.urlPath:
+            let request = try decode(WaasGenerated.RevokeAccessRequest.self, body)
+            _ = try requireBound(request.walletId)
+            credentials[request.targetCredentialId]?.revoked = true
+            return try encode(WaasGenerated.RevokeAccessResponse(ok: true))
+
+        case WaasAPI.ListAccounts.urlPath:
+            let request = try decode(WaasGenerated.ListAccountsRequest.self, body)
+            let (_, credential) = try requireBound(request.walletId)
+            let linked = (accounts[request.walletId] ?? []).map { identity in
+                WaasGenerated.Account(
+                    identity: identity,
+                    walletId: request.walletId,
+                    email: identity.type == .email ? identity.sub : nil,
+                    linkedAt: "2026-01-01T00:00:00Z",
+                    isCaller: credential.identity.map { same($0, identity) } ?? false
+                )
+            }
+            return try encode(WaasGenerated.ListAccountsResponse(accounts: linked))
+
+        case WaasAPI.LinkAccount.urlPath:
+            let request = try decode(WaasGenerated.LinkAccountRequest.self, body)
+            let (key, credential) = try liveCredential()
+            guard let callerIdentity = credential.identity, callerIdentity.type != .device else {
+                // A guest links with LinkAndSwitchAccount.
+                throw Failure.unauthorized
+            }
+            guard now().timeIntervalSince(credential.signedInAt) < 10 * 60 else {
+                throw Failure.stepUpRequired
+            }
+            for walletId in request.walletIds where !credential.boundWallets.contains(walletId) {
+                _ = walletId
+                throw Failure.unauthorized
+            }
+            let (identity, _) = try verify(
+                verifier: request.verifier,
+                identityType: request.identityType,
+                answer: request.answer,
+                key: key,
+                purpose: .link
+            )
+            guard walletsOf(identity).isEmpty else {
+                throw Failure.accountAlreadyExists
+            }
+            for walletId in request.walletIds {
+                accounts[walletId, default: []].append(identity)
+            }
+            return try encode(WaasGenerated.LinkAccountResponse(ok: true))
+
+        case WaasAPI.LinkAndSwitchAccount.urlPath:
+            let request = try decode(WaasGenerated.LinkAndSwitchAccountRequest.self, body)
+            let (key, credential) = try liveCredential()
+            guard let callerIdentity = credential.identity, callerIdentity.type == .device else {
+                throw Failure.unauthorized
+            }
+            guard now().timeIntervalSince(credential.signedInAt) < 10 * 60 else {
+                throw Failure.stepUpRequired
+            }
+            for walletId in request.walletIds where !credential.boundWallets.contains(walletId) {
+                _ = walletId
+                throw Failure.unauthorized
+            }
+            let (identity, email) = try verify(
+                verifier: request.verifier,
+                identityType: request.identityType,
+                answer: request.answer,
+                key: key,
+                purpose: .link
+            )
+            // The account replaces the guest on its wallets and becomes the credential's identity;
+            // the wallet bindings go dormant until UseWallet.
+            for walletId in request.walletIds {
+                var linked = accounts[walletId] ?? []
+                linked.removeAll { same($0, callerIdentity) }
+                linked.append(identity)
+                accounts[walletId] = linked
+            }
+            let switched = Credential(
+                identity: identity,
+                expiresAt: now().addingTimeInterval(TimeInterval(request.lifetime ?? UInt32(Self.lifetime))),
+                signedInAt: now()
+            )
+            credentials[key] = switched
+            return try encode(
+                WaasGenerated.CompleteAuthResponse(
+                    identity: identity,
+                    wallets: walletsOf(identity),
+                    email: email,
+                    credential: credentialInfo(key, switched)
+                )
+            )
+
+        case WaasAPI.UnlinkAccount.urlPath:
+            let request = try decode(WaasGenerated.UnlinkAccountRequest.self, body)
+            let (_, credential) = try requireBound(request.walletId)
+            guard let callerIdentity = credential.identity, callerIdentity.type != .device else {
+                throw Failure.unauthorized
+            }
+            guard !same(callerIdentity, request.identity) else {
+                throw Failure.invalidRequest
+            }
+            guard accounts[request.walletId]?.contains(where: { same($0, request.identity) }) == true else {
+                throw Failure.accountNotFound
+            }
+            accounts[request.walletId]?.removeAll { same($0, request.identity) }
+            return try encode(WaasGenerated.UnlinkAccountResponse(ok: true))
+
+        default:
+            throw Failure(status: 404, name: "WebrpcBadRoute", code: -2)
+        }
+    }
+
+    private func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+}

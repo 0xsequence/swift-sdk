@@ -104,7 +104,8 @@ Only completed wallet session metadata is restored automatically, including the 
 
 ## Authentication Flow
 
-OMS supports email-based OTP, OIDC ID-token auth, and OIDC redirect auth. The email two-step flow is:
+OMS supports email-based OTP, OIDC ID-token auth, OIDC redirect auth, X (OAuth 2.0) redirect auth,
+and [guest sign-in](#guest-mode). The SDK requires WaaS v1.3.0 or later. The email two-step flow is:
 
 1. **`startEmailAuth(email:sessionLifetimeSeconds:)`** validates the requested session lifetime and sends a one-time code to the user's inbox.
 2. **`completeEmailAuth(code:walletSelection:walletType:)`** verifies the code using the session lifetime chosen when the flow started. In the default `.automatic` mode it selects the first matching wallet, claims a [claimable wallet](#claimable-wallets) of the requested type, or creates one. The active wallet and signer metadata are saved to the device keychain.
@@ -162,8 +163,8 @@ was revoked), the SDK ends the session exactly as on local expiry: it notifies s
 observers with `.expired` once and throws `.sessionExpired`. A wallet call that WaaS answers with `Unauthorized`
 (7207) itself fails with `.requestFailed`; the SDK then checks the credential with `GetCredential`
 in the background, which ends the session as above only if the credential was revoked. If the device is offline when the expiry passes, the session is kept and
-rechecked later; operations meanwhile throw the network error. Wallet API versions without expiry
-refresh keep the local expiry. Refresh requests never overlap your own wallet calls, so request
+rechecked later; operations meanwhile throw the network error. A [guest session](#guest-mode)
+signs in again with its device key instead of ending. Refresh requests never overlap your own wallet calls, so request
 nonces stay in order; a request the wallet API rejects for a stale nonce (`PreconditionFailed`
 7206) is signed again with a fresh nonce and resent, at most twice.
 
@@ -412,6 +413,73 @@ On iOS, prefer `signInWithOidcIdToken` over defining a custom Google or Apple
 redirect configuration when the native provider SDK can supply an ID token.
 Use custom redirect auth for caller-owned or browser-only provider flows.
 
+#### Sign in with X
+
+X issues no ID token, so WaaS verifies X sign-ins through X's OAuth 2.0 user endpoint.
+`CustomOIDCProviderConfiguration.x(clientID:providerRedirectURI:)` configures it: register
+`providerRedirectURI` as your X app's callback URL and configure the app's client ID and secret for
+your project. X expires the authorization code 30 seconds after the redirect, so pass the callback
+to `handleOIDCRedirectCallback` as soon as it arrives. The session auth is
+`.oauth2(OMSWalletOAuth2SessionAuth)`; X reports an email only for accounts with a confirmed one.
+
+```swift
+let started = try await omsWallet.wallet.startOIDCRedirectAuth(
+    provider: .x(clientID: "your-x-client-id", providerRedirectURI: "myapp://auth/x")
+)
+```
+
+### Guest Mode
+
+`signInAsGuest(walletType:)` signs in without an account, with a key kept on the device. The first
+guest sign-in creates the guest wallet; later sign-ins with the same key reach the same wallet. The
+guest key and wallet IDs survive `signOut()`, and the session signs in again with the key in the
+background when its credential ends, so a guest session does not expire while the key exists.
+
+```swift
+let guest = try await omsWallet.wallet.signInAsGuest()
+print(guest.wallet.address, omsWallet.wallet.session?.auth.isGuest == true)
+
+// Later: discard the guest key and wallet IDs.
+try omsWallet.wallet.deleteGuestAccount()
+```
+
+Linking an account while signed in as a guest upgrades the guest: the account takes over every
+guest wallet and becomes the session's identity. A guest cannot revoke its own access
+(`revokeAccess(credentialId:)` without a `sessionId` throws `.validationError`), since that would
+lose the guest wallet. When a guest wallet saved on the device no longer accepts the guest key (for
+example after an upgrade), `signInAsGuest` throws `.guestWalletUnreachable` instead of creating
+another wallet: sign in with the linked account, or call `deleteGuestAccount()` to start a new
+guest.
+
+### Link Accounts
+
+Link another email or OIDC/X identity to the active wallet. Every linked identity has full owner
+rights on the wallet. Linking needs a sign-in less than 10 minutes old; otherwise WaaS answers
+`.stepUpRequired`: sign in again, then link (a guest signs in again by itself).
+
+```swift
+try await omsWallet.wallet.startEmailLink(email: "second@example.com")
+try await omsWallet.wallet.completeEmailLink(code: "123456")
+
+try await omsWallet.wallet.linkOidcIdToken(idToken: idToken, issuer: issuer, audience: audience)
+
+let link = try await omsWallet.wallet.startOIDCRedirectLink(
+    provider: .x(clientID: "your-x-client-id", providerRedirectURI: "myapp://auth/x")
+)
+// Open link.authorizationURL; on the callback:
+let linked = try await omsWallet.wallet.handleOIDCRedirectLinkCallback(callbackURL)
+
+let accounts = try await omsWallet.wallet.listAccounts()
+if let other = accounts.first(where: { !$0.isCaller }) {
+    try await omsWallet.wallet.unlinkAccount(identity: other.identity)
+}
+```
+
+`handleOIDCRedirectCallback` ignores a link redirect, and `handleOIDCRedirectLinkCallback` returns
+`false` for any URL that is not the pending link's callback. The signed-in identity cannot unlink
+itself, and a guest cannot unlink anyone; sign-ins of an unlinked identity already under way keep
+their access until they end.
+
 On subsequent launches, a completed session that may still be active is restored from secure storage automatically. To end the session:
 
 ```swift
@@ -434,6 +502,11 @@ let imported = try await omsWallet.wallet.importWallet(
 )
 print(imported.wallet.keyOrigin == .imported)
 ```
+
+On iOS 26 and macOS 26 or later, `importWallet` seals the key with post-quantum HPKE X-Wing
+(`mlkem768-x25519-sha256-aes256gcm`, CryptoKit). Earlier OS versions, which have no X-Wing in
+CryptoKit, use P-256 (`p256-sha256-aes256gcm`). The suite depends only on the OS, never on a server
+answer.
 
 Ethereum and Tron imports (both secp256k1) accept a 32-byte raw scalar or 64 hexadecimal digits,
 optionally prefixed with `0x`, through `.ethereum`/`.ethereumBytes` or `.tron`/`.tronBytes`. Solana imports accept a 32-byte seed or 64-byte keypair as raw bytes, or the base58 encoding
@@ -771,6 +844,10 @@ makes the transaction a contract call: `"0x"` calls the recipient contract's pay
 Tron transactions report `.pending` with a `txnHash` until the block is solidified (about a
 minute), so status polling returns as soon as the hash is available.
 
+Pass `maxBurn` (sun, decimal) to `sendTronTransaction` or `callTronContract` to cap the TRX the
+transaction may burn for energy and bandwidth. WaaS quotes the worst-case burn; the SDK sends
+nothing when the quote exceeds the cap or does not confirm it, and throws `.invalidResponse`.
+
 Every Tron account gets a daily free bandwidth allowance (600 points, about two TRX transfers), so
 prepared Tron transactions are often sponsored even without a relayer. When the allowance is spent,
 WaaS quotes the TRX to burn as a single native fee option, which a fee selector receives like any
@@ -896,6 +973,10 @@ whether the transaction was submitted; do not blindly resend the same write.
 An execute that the wallet API rejects because the transaction would revert
 (`upstreamError.code == "7314"`, `TransactionSimulationFailed`) was never sent and
 throws `.requestFailed` instead.
+The SDK sends an execute again with the same `txnId` when it got no answer, a 5xx, or
+`TransactionBroadcastFailed` (7311), up to three times; WaaS does not run a transaction twice.
+`.walletOutcomeUnconfirmed` means `createWallet`, `claimWallet` or `importWallet` failed after
+WaaS may have committed it; call `listWallets()` before trying again.
 `.transactionStatusLookupFailed` means the transaction was submitted, but status
 polling failed, so retry status lookup with the returned `txnId`.
 `.walletSelectionInFlight` means another action on the same `PendingWalletSelection`
@@ -978,7 +1059,10 @@ if let grant = grants.first(where: { !$0.credential.isCaller }) {
 ```
 
 For an owner-approved smart session, inspect the remote credential before showing consent, then
-authorize bounded EVM transfer grants. The returned wallet and session IDs can be shared with the
+authorize bounded grants: `.nativeTransfer` (optionally limited to recipients), `.erc20Transfer`,
+`.contractCall` (one contract function, with optional parameter constraints), and
+`.typedDataSign` (one EIP-712 primary type, with domain pins, field constraints and usage windows).
+A grant kind this SDK version does not know reads as `.unknown(kind:)`. The returned wallet and session IDs can be shared with the
 remote backend; backend credential registration and execution stay outside this SDK surface. WaaS
 caps the requested session expiry at the remote credential's expiry.
 

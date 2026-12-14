@@ -340,7 +340,8 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
             environment: testEnvironment,
             projectId: projectId,
             keychain: InMemoryKeychain(),
-            signerFactory: { _, _, _ in signer }
+            signerFactory: { _, _, _ in signer },
+            guestSignerFactory: { _, _, _ in MockCredentialSigner() }
         ),
         signedClient: WaasClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
         publicClient: WaasPublicClient(baseURL: "https://\(host)", transport: MockWaasTransport())

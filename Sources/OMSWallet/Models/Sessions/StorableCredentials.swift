@@ -17,6 +17,13 @@ struct StorableCredentials: Codable {
     /// `SessionExpiryBounds.ceiling`, in seconds since 1970. Optional only so that a session whose
     /// cap is unknown can still be written; such a record is discarded on restore.
     let expiryCeilingEpochSeconds: Double?
+    /// `"guest"` when the guest key signs the session: a guest's, or one upgraded from a guest.
+    /// Absent for the main key, so records stay readable by SDK versions without guests.
+    let signerSlot: String?
+
+    var slot: WalletCredentialSession.SignerSlot {
+        signerSlot == WalletCredentialSession.SignerSlot.guest.rawValue ? .guest : .main
+    }
 
     init(
         wallet: Wallet,
@@ -24,7 +31,8 @@ struct StorableCredentials: Codable {
         alg: SigningAlgorithm,
         expiresAt: String,
         auth: OMSWalletSessionAuth,
-        expiryBounds: SessionExpiryBounds? = nil
+        expiryBounds: SessionExpiryBounds? = nil,
+        signerSlot: WalletCredentialSession.SignerSlot = .main
     ) {
         self.version = Self.currentVersion
         self.wallet = wallet
@@ -33,6 +41,7 @@ struct StorableCredentials: Codable {
         self.expiresAt = expiresAt
         self.auth = auth
         self.expiryCeilingEpochSeconds = expiryBounds?.ceilingEpochSeconds
+        self.signerSlot = signerSlot == .guest ? signerSlot.rawValue : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -69,6 +78,15 @@ struct StorableCredentials: Codable {
             )
         }
         self.expiryCeilingEpochSeconds = expiryBounds.ceilingEpochSeconds
+        let signerSlot = try container.decodeIfPresent(String.self, forKey: .signerSlot)
+        guard signerSlot == nil || signerSlot == WalletCredentialSession.SignerSlot.guest.rawValue else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .signerSlot,
+                in: container,
+                debugDescription: "Stored session has an unknown signer slot"
+            )
+        }
+        self.signerSlot = signerSlot
     }
 
     /// This record with its expiry replaced by `expiresAt`.
@@ -79,7 +97,8 @@ struct StorableCredentials: Codable {
             alg: alg,
             expiresAt: expiresAt,
             auth: auth,
-            expiryBounds: expiryBounds
+            expiryBounds: expiryBounds,
+            signerSlot: slot
         )
     }
 

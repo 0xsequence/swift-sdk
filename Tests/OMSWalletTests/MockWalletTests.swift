@@ -394,8 +394,12 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
         canceledChanges.append(event)
     }
     canceledObservation.cancel()
-    // A server without GetCredential keeps local expiry authoritative.
-    fixture.transport.enqueueWebRPCBadRoute(for: WaasAPI.GetCredential.urlPath)
+    // WaaS confirms the credential expired.
+    fixture.transport.enqueueRawHTTPError(
+        statusCode: 400,
+        body: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8),
+        for: WaasAPI.GetCredential.urlPath
+    )
 
     now = Date(timeIntervalSince1970: 1_767_225_601)
     do {
@@ -488,7 +492,8 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
         environment: environment,
         projectId: projectId,
         keychain: keychain,
-        signerFactory: { _, _, _ in signer }
+        signerFactory: { _, _, _ in signer },
+        guestSignerFactory: { _, _, _ in MockCredentialSigner() }
     )
 
     guard case .discarded = session.restore() else {
@@ -577,7 +582,11 @@ private func waitForExpiredSession(
         UseWalletResponse(wallet: wallet),
         for: WaasAPI.UseWallet.urlPath
     )
-    fixture.transport.enqueueWebRPCBadRoute(for: WaasAPI.GetCredential.urlPath)
+    fixture.transport.enqueueRawHTTPError(
+        statusCode: 400,
+        body: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8),
+        for: WaasAPI.GetCredential.urlPath
+    )
 
     var changes: [OMSWalletSessionChangeEvent] = []
     let observation = fixture.client.addSessionChangeObserver { event in
@@ -2106,7 +2115,7 @@ private func expectRealOidcCallbackStillCompletes(
     let transfer = WaasGenerated.Grant(
         kind: .nativeTransfer,
         nativeTransfer: WaasGenerated.NativeTransferGrant(
-            to: "0x2222222222222222222222222222222222222222",
+            to: ["0x2222222222222222222222222222222222222222"],
             limit: "100"
         )
     )
@@ -3133,6 +3142,7 @@ struct MockWalletClientFixture {
     let client: WalletClient
     let transport: MockWaasTransport
     let signer: MockCredentialSigner
+    let guestSigner: MockCredentialSigner
     let keychain: InMemoryKeychain
     let environment: OMSWalletEnvironment
     let projectId: String
@@ -3223,6 +3233,7 @@ func makeMockWalletClient(
     projectId: String = "proj_\(UUID().uuidString)",
     keychain: InMemoryKeychain = InMemoryKeychain(),
     signer: MockCredentialSigner = MockCredentialSigner(),
+    guestSigner: MockCredentialSigner = MockCredentialSigner(),
     oidcRedirectAuthStoreOverride: (any OIDCRedirectAuthStore)? = nil,
     oidcNonceGenerator: @escaping () throws -> String = OIDCRedirectAuth.generateNonce,
     currentDate: @escaping () -> Date = Date.init,
@@ -3259,7 +3270,8 @@ func makeMockWalletClient(
         environment: environment,
         projectId: projectId,
         keychain: keychain,
-        signerFactory: { _, _, _ in signer }
+        signerFactory: { _, _, _ in signer },
+        guestSignerFactory: { _, _, _ in guestSigner }
     )
     let signedClient = WaasClient(
         baseURL: environment.walletApiUrl,
@@ -3286,6 +3298,7 @@ func makeMockWalletClient(
         walletImportClient: walletImportClient,
         authClient: authClient
     )
+    client.executeResendDelay = { _ in }
     client.verifier = "verifier"
     client.challenge = "challenge"
     client.pendingEmailAuth = PendingEmailAuth(
@@ -3297,6 +3310,7 @@ func makeMockWalletClient(
         client: client,
         transport: transport,
         signer: signer,
+        guestSigner: guestSigner,
         keychain: keychain,
         environment: environment,
         projectId: projectId,

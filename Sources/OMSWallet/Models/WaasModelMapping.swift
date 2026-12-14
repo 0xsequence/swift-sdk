@@ -87,6 +87,8 @@ extension WalletImportCipherSuite {
         case .x25519Sha256ChaCha20Poly1305: .x25519Sha256ChaCha20Poly1305
         case .p256Sha256Aes256Gcm: .p256Sha256Aes256Gcm
         case .p256Sha256ChaCha20Poly1305: .p256Sha256ChaCha20Poly1305
+        case .mlkem768X25519Sha256Aes256Gcm: .mlkem768X25519Sha256Aes256Gcm
+        case .mlkem768X25519Sha256ChaCha20Poly1305: .mlkem768X25519Sha256ChaCha20Poly1305
         }
     }
 }
@@ -237,8 +239,15 @@ extension WaasGenerated.CredentialMetadata {
     }
 }
 
+extension SmartSessionRuleOperation {
+    var waasValue: WaasGenerated.RuleOperation {
+        WaasGenerated.RuleOperation(wireValue: wireValue)
+    }
+}
+
 extension SmartSessionGrant {
-    var waasValue: WaasGenerated.Grant {
+    /// `nil` for `.unknown`, which cannot be sent.
+    var waasValue: WaasGenerated.Grant? {
         switch self {
         case .nativeTransfer(let to, let limit):
             return WaasGenerated.Grant(
@@ -255,17 +264,64 @@ extension SmartSessionGrant {
                     cumulative: cumulative
                 )
             )
+        case .contractCall(let to, let signature, let params):
+            return WaasGenerated.Grant(
+                kind: .contractCall,
+                contractCall: WaasGenerated.ContractCallGrant(
+                    to: to,
+                    signature: signature,
+                    params: params?.map {
+                        WaasGenerated.ParamConstraint(
+                            name: $0.name,
+                            type: $0.type,
+                            operation: $0.operation.waasValue,
+                            value: $0.value,
+                            cumulative: $0.cumulative
+                        )
+                    }
+                )
+            )
+        case .typedDataSign(let grant):
+            return WaasGenerated.Grant(
+                kind: .typedDataSign,
+                typedDataSign: WaasGenerated.TypedDataSignGrant(
+                    domain: WaasGenerated.TypedDataDomainPin(
+                        name: grant.domain.name,
+                        version: grant.domain.version,
+                        chainId: String(grant.domain.chainId),
+                        verifyingContract: grant.domain.verifyingContract,
+                        salt: grant.domain.salt
+                    ),
+                    types: grant.types.waasValue,
+                    primaryType: grant.primaryType,
+                    fields: grant.fields?.map {
+                        WaasGenerated.TypedDataFieldConstraint(
+                            path: $0.path,
+                            operation: $0.operation.waasValue,
+                            value: $0.value,
+                            cumulative: $0.cumulative
+                        )
+                    },
+                    maxUses: grant.maxUses,
+                    window: grant.window.map {
+                        WaasGenerated.UsageWindow(start: $0.start, duration: $0.duration, maxUses: $0.maxUses)
+                    }
+                )
+            )
+        case .unknown:
+            return nil
         }
     }
 }
 
 extension WaasGenerated.Grant {
+    /// The grant as read from WaaS: a kind this SDK does not know is `.unknown`; a known kind
+    /// without its body is `nil` (an invalid response). Only the shape is checked; WaaS enforces
+    /// the rules.
     var sdkValue: SmartSessionGrant? {
         switch kind {
         case .nativeTransfer:
-            guard let nativeTransfer,
-                  isEthereumAddressValue(nativeTransfer.to),
-                  isCanonicalUnsignedDecimal(nativeTransfer.limit) else {
+            guard let nativeTransfer, isCanonicalUnsignedDecimal(nativeTransfer.limit) else {
                 return nil
             }
             return .nativeTransfer(to: nativeTransfer.to, limit: nativeTransfer.limit)
@@ -282,8 +338,57 @@ extension WaasGenerated.Grant {
                 limit: erc20transfer.limit,
                 cumulative: erc20transfer.cumulative
             )
-        case .unknown:
-            return nil
+        case .contractCall:
+            guard let contractCall else {
+                return nil
+            }
+            return .contractCall(
+                to: contractCall.to,
+                signature: contractCall.signature,
+                params: contractCall.params?.map {
+                    ContractCallParamConstraint(
+                        name: $0.name,
+                        type: $0.type,
+                        operation: SmartSessionRuleOperation(wireValue: $0.operation.wireValue),
+                        value: $0.value,
+                        cumulative: $0.cumulative
+                    )
+                }
+            )
+        case .typedDataSign:
+            guard let typedDataSign,
+                  let chainId = UInt64(typedDataSign.domain.chainId),
+                  String(chainId) == typedDataSign.domain.chainId else {
+                return nil
+            }
+            let domain = typedDataSign.domain
+            return .typedDataSign(
+                TypedDataSignGrant(
+                    domain: TypedDataDomainPin(
+                        name: domain.name,
+                        version: domain.version,
+                        chainId: chainId,
+                        verifyingContract: domain.verifyingContract,
+                        salt: domain.salt
+                    ),
+                    types: typedDataSign.types.sdkValue,
+                    primaryType: typedDataSign.primaryType,
+                    fields: typedDataSign.fields?.map {
+                        TypedDataFieldConstraint(
+                            path: $0.path,
+                            operation: SmartSessionRuleOperation(wireValue: $0.operation.wireValue),
+                            value: $0.value,
+                            cumulative: $0.cumulative
+                        )
+                    },
+                    maxUses: typedDataSign.maxUses,
+                    window: typedDataSign.window.map {
+                        SmartSessionUsageWindow(start: $0.start, duration: $0.duration, maxUses: $0.maxUses)
+                    }
+                )
+            )
+        case .unknown(let value):
+            return .unknown(kind: value)
         }
     }
 }
@@ -293,7 +398,8 @@ extension WaasGenerated.CredentialInfo {
         WalletCredential(
             credentialId: credentialId,
             expiresAt: expiresAt,
-            isCaller: isCaller
+            isCaller: isCaller,
+            identity: identity?.sdkValue
         )
     }
 
