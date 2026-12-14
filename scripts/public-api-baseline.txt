@@ -92,6 +92,11 @@ conformance	OMSRelayOIDCProvider	Swift.Equatable
 conformance	OMSRelayOIDCProvider	Swift.Hashable
 conformance	OMSRelayOIDCProvider	Swift.Sendable
 conformance	OMSWallet	Swift.Sendable
+conformance	OMSWalletAttestationPolicy	Swift.CaseIterable
+conformance	OMSWalletAttestationPolicy	Swift.Equatable
+conformance	OMSWalletAttestationPolicy	Swift.Hashable
+conformance	OMSWalletAttestationPolicy	Swift.RawRepresentable
+conformance	OMSWalletAttestationPolicy	Swift.Sendable
 conformance	OMSWalletEmailSessionAuth	Swift.Decodable
 conformance	OMSWalletEmailSessionAuth	Swift.Encodable
 conformance	OMSWalletEmailSessionAuth	Swift.Equatable
@@ -359,6 +364,7 @@ symbol	swift.enum	OAuthProviderType	enum OAuthProviderType
 symbol	swift.enum	OIDCAuthMode	enum OIDCAuthMode
 symbol	swift.enum	OIDCRedirectAuthResult	enum OIDCRedirectAuthResult
 symbol	swift.enum	OMSRelayOIDCProviders	enum OMSRelayOIDCProviders
+symbol	swift.enum	OMSWalletAttestationPolicy	enum OMSWalletAttestationPolicy
 symbol	swift.enum	OMSWalletErrorCode	enum OMSWalletErrorCode
 symbol	swift.enum	OMSWalletOidcSessionAuthFlow	enum OMSWalletOidcSessionAuthFlow
 symbol	swift.enum	OMSWalletOperation	enum OMSWalletOperation
@@ -432,6 +438,9 @@ symbol	swift.enum.case	OIDCAuthMode.authCodePKCE	case authCodePKCE
 symbol	swift.enum.case	OIDCRedirectAuthResult.completed(_:)	case completed(CompleteAuthResult)
 symbol	swift.enum.case	OIDCRedirectAuthResult.noPendingAuth	case noPendingAuth
 symbol	swift.enum.case	OIDCRedirectAuthResult.notOIDCRedirectCallback	case notOIDCRedirectCallback
+symbol	swift.enum.case	OMSWalletAttestationPolicy.both	case both
+symbol	swift.enum.case	OMSWalletAttestationPolicy.council	case council
+symbol	swift.enum.case	OMSWalletAttestationPolicy.pinned	case pinned
 symbol	swift.enum.case	OMSWalletErrorCode.attestationVerificationFailed	case attestationVerificationFailed
 symbol	swift.enum.case	OMSWalletErrorCode.authCommitmentConsumed	case authCommitmentConsumed
 symbol	swift.enum.case	OMSWalletErrorCode.guardRejected	case guardRejected
@@ -628,7 +637,8 @@ symbol	swift.init	NativeTokenBalance.init(from:)	init(from decoder: Decoder) thr
 symbol	swift.init	Network.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	OAuthProviderType.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	OIDCAuthMode.init(rawValue:)	init?(rawValue: String)
-symbol	swift.init	OMSWallet.init(publishableKey:)	convenience init(publishableKey: String) throws
+symbol	swift.init	OMSWallet.init(publishableKey:attestationPolicy:)	convenience init(publishableKey: String, attestationPolicy: OMSWalletAttestationPolicy = .pinned) throws
+symbol	swift.init	OMSWalletAttestationPolicy.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	OMSWalletEmailSessionAuth.init(email:)	init(email: String)
 symbol	swift.init	OMSWalletEmailSessionAuth.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	OMSWalletErrorCode.init(rawValue:)	init?(rawValue: String)

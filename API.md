@@ -15,9 +15,28 @@ public final class OMSWallet: Sendable {
     /// so instances cannot drift apart. A publishable key with another key ID for the same project
     /// (a rotated key) keeps that session and is used for later requests. Another project or
     /// environment is a separate session.
-    public convenience init(publishableKey: String) throws
+    public convenience init(publishableKey: String, attestationPolicy: OMSWalletAttestationPolicy = .pinned) throws
 }
 ```
+
+### `OMSWalletAttestationPolicy`
+
+```swift
+public enum OMSWalletAttestationPolicy: String, Sendable, CaseIterable {
+    /// The PCR0 must be one of the measurements this SDK version ships. The default.
+    case pinned
+    /// Enough of the trusted third parties whose keys this SDK version ships must have signed the
+    /// PCR0 for a release; the PCR0 need not be pinned. WaaS sends the signatures in the
+    /// `X-Attestation-Endorsement` response header.
+    case council
+    /// Each of `pinned` and `council`.
+    case both
+    public init?(rawValue: String)
+}
+```
+
+What must accept the enclave measurement (PCR0) of an attested WaaS response, during sign-in,
+account linking, guest sign-in and wallet import.
 
 ### `WalletClient`
 

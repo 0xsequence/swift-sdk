@@ -55,9 +55,9 @@ private func uniqueProjectKey(prefix: String = "pk_dev_sdbx_", keyId: String = "
     let fixture = makeMockWalletClient()
     activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     let scope = "test-scope"
-    _ = registry.client(scope: scope, publishableKey: "pk_dev_sdbx_project_key1") { fixture.client }
+    _ = try registry.client(scope: scope, publishableKey: "pk_dev_sdbx_project_key1") { fixture.client }
 
-    let shared = registry.client(scope: scope, publishableKey: "pk_dev_sdbx_project_key2") {
+    let shared = try registry.client(scope: scope, publishableKey: "pk_dev_sdbx_project_key2") {
         Issue.record("The scope already has a client")
         return fixture.client
     }

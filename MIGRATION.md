@@ -17,6 +17,14 @@ This release targets WaaS v1.3.0 and does not work with earlier WaaS deployments
 
 Release apps on this version only after WaaS v1.3.0 runs in the environments they use.
 
+### Attestation policy
+
+`OMSWallet(publishableKey:)` gains `attestationPolicy: OMSWalletAttestationPolicy = .pinned`. The
+default keeps today's PCR0 pinning. `.council` (trusted third party endorsements in the
+`X-Attestation-Endorsement` header) and `.both` throw `.validationError` in every environment until
+a release ships trusted third party keys; they never fall back to `.pinned`. No change is needed
+for code that does not pass the argument.
+
 ### New enum cases
 
 Add cases to exhaustive `switch` statements over these public enums:

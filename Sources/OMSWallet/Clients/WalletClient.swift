@@ -93,6 +93,8 @@ public final class WalletClient: @unchecked Sendable {
     let publishableKeyHolder: PublishableKeyHolder
     
     let projectId: String
+    /// What must accept the enclave measurement of attested responses; see `OMSWallet`.
+    let attestationPolicy: OMSWalletAttestationPolicy
     let environment: OMSWalletEnvironment
     let credentialSession: WalletCredentialSession
     let oidcRedirectAuthStore: any OIDCRedirectAuthStore
@@ -309,9 +311,12 @@ public final class WalletClient: @unchecked Sendable {
         publishableKey: String,
         projectId: String,
         environment: OMSWalletEnvironment,
-        walletImportTrustedPcr0s: Set<String>
+        walletImportTrustedPcr0s: Set<String>,
+        attestationPolicy: OMSWalletAttestationPolicy = .pinned,
+        endorsement: EndorsementConfig? = nil
     ) {
         self.projectId = projectId
+        self.attestationPolicy = attestationPolicy
         self.environment = environment
         let publishableKeyHolder = PublishableKeyHolder(publishableKey)
         self.publishableKeyHolder = publishableKeyHolder
@@ -340,7 +345,9 @@ public final class WalletClient: @unchecked Sendable {
                 projectId: projectId,
                 environment: environment,
                 signer: signer,
-                trustedPcr0s: walletImportTrustedPcr0s
+                trustedPcr0s: walletImportTrustedPcr0s,
+                attestationPolicy: attestationPolicy,
+                endorsement: endorsement
             )
         }
         self.authClientFactory = makeAttestedClient
@@ -387,6 +394,7 @@ public final class WalletClient: @unchecked Sendable {
         authClient: WaasClient? = nil
     ) {
         self.projectId = projectId
+        self.attestationPolicy = .pinned
         self.environment = environment
         let publishableKeyHolder = PublishableKeyHolder(publishableKey)
         self.publishableKeyHolder = publishableKeyHolder
@@ -734,7 +742,9 @@ public final class WalletClient: @unchecked Sendable {
         projectId: String,
         environment: OMSWalletEnvironment,
         signer: any CredentialSigner,
-        trustedPcr0s: Set<String>
+        trustedPcr0s: Set<String>,
+        attestationPolicy: OMSWalletAttestationPolicy,
+        endorsement: EndorsementConfig?
     ) -> WaasClient {
         WaasClient(
             baseURL: environment.walletApiUrl,
@@ -742,7 +752,9 @@ public final class WalletClient: @unchecked Sendable {
                 publishableKey: publishableKey,
                 scope: projectId,
                 signer: signer,
-                trustedPcr0s: trustedPcr0s
+                trustedPcr0s: trustedPcr0s,
+                attestationPolicy: attestationPolicy,
+                endorsement: endorsement
             ),
             headers: { [:] }
         )

@@ -6,6 +6,9 @@
         "path": "OMSWallet"
       },
       {
+        "path": "OMSWalletAttestationPolicy"
+      },
+      {
         "path": "WalletClient"
       }
     ]

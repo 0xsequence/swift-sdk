@@ -7,6 +7,9 @@ struct ParsedPublishableKey: Equatable, Sendable {
     let solanaIndexerGatewayUrl: String
     let tronIndexerGatewayUrl: String
     let walletImportTrustedPcr0s: Set<String>
+    /// How an enclave release is endorsed for this stage; `nil` where none is, and the `council`
+    /// and `both` attestation policies are refused there.
+    let endorsement: EndorsementConfig?
 
     func environment() -> OMSWalletEnvironment {
         OMSWalletEnvironment(
@@ -22,6 +25,7 @@ private struct PublishableKeyRoute {
     let prefix: String
     let apiUrl: String
     let walletImportTrustedPcr0s: Set<String>
+    let endorsement: EndorsementConfig?
 }
 
 // Measurements are pinned to the deployed WaaS builds. Production measurements are published in
@@ -39,36 +43,51 @@ private let productionWalletImportPcr0s: Set<String> = [
     "c2f51e0dfe9032b98e6d8ce242aeafde599bb10b3814a1b399c50c30700cd09632da5f9f097f2c4626f8a1a2f66905a9"
 ]
 
+// Trusted third parties sign the PCR0 of each release, and the `council` and `both` attestation
+// policies check those signatures. Production needs two of them and names releases
+// `vMAJOR.MINOR.PATCH`; Staging needs one and names releases `vMAJOR.MINOR.PATCH+next`, so neither
+// accepts the other's endorsement whoever signed it. Development and local run debug enclaves and
+// have no endorsement. No trusted third party keys ship yet, so `council` and `both` are refused in
+// every environment until a release adds them.
+private let stagingEndorsement = EndorsementConfig(ttps: [], threshold: 1, releaseSuffix: "+next")
+private let productionEndorsement = EndorsementConfig(ttps: [], threshold: 2, releaseSuffix: "")
+
 private let publishableKeyRoutes = [
     PublishableKeyRoute(
         prefix: "pk_dev_sdbx_",
         apiUrl: "https://sandbox-api.dev.polygon-dev.technology",
-        walletImportTrustedPcr0s: debugWalletImportPcr0s
+        walletImportTrustedPcr0s: debugWalletImportPcr0s,
+        endorsement: nil
     ),
     PublishableKeyRoute(
         prefix: "pk_dev_live_",
         apiUrl: "https://api.dev.polygon-dev.technology",
-        walletImportTrustedPcr0s: debugWalletImportPcr0s
+        walletImportTrustedPcr0s: debugWalletImportPcr0s,
+        endorsement: nil
     ),
     PublishableKeyRoute(
         prefix: "pk_stg_sdbx_",
         apiUrl: "https://sandbox-api.stg.polygon-dev.technology",
-        walletImportTrustedPcr0s: stagingWalletImportPcr0s
+        walletImportTrustedPcr0s: stagingWalletImportPcr0s,
+        endorsement: stagingEndorsement
     ),
     PublishableKeyRoute(
         prefix: "pk_stg_live_",
         apiUrl: "https://api.stg.polygon-dev.technology",
-        walletImportTrustedPcr0s: stagingWalletImportPcr0s
+        walletImportTrustedPcr0s: stagingWalletImportPcr0s,
+        endorsement: stagingEndorsement
     ),
     PublishableKeyRoute(
         prefix: "pk_sdbx_",
         apiUrl: "https://sandbox-api.polygon.technology",
-        walletImportTrustedPcr0s: productionWalletImportPcr0s
+        walletImportTrustedPcr0s: productionWalletImportPcr0s,
+        endorsement: productionEndorsement
     ),
     PublishableKeyRoute(
         prefix: "pk_live_",
         apiUrl: "https://api.polygon.technology",
-        walletImportTrustedPcr0s: productionWalletImportPcr0s
+        walletImportTrustedPcr0s: productionWalletImportPcr0s,
+        endorsement: productionEndorsement
     )
 ]
 
@@ -90,7 +109,8 @@ func parsePublishableKey(_ publishableKey: String) throws -> ParsedPublishableKe
         indexerGatewayUrl: "\(route.apiUrl)/v1/IndexerGateway/",
         solanaIndexerGatewayUrl: "\(route.apiUrl)/v1/SolanaIndexerGateway/",
         tronIndexerGatewayUrl: "\(route.apiUrl)/v1/TronIndexerGateway/",
-        walletImportTrustedPcr0s: route.walletImportTrustedPcr0s
+        walletImportTrustedPcr0s: route.walletImportTrustedPcr0s,
+        endorsement: route.endorsement
     )
 }
 
