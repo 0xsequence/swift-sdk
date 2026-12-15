@@ -20,9 +20,9 @@ session logic and `PublicErrorContractsTests.swift` for public error contracts.
 
 `FakeWaas.swift` is an in-memory WaaS that enforces the server rules the SDK depends on (email
 answer hashing, device sign-in, wallet ownership and bindings, link and unlink rules, step-up,
-expired and revoked credentials). Prefer it, through `makeFakeWaasClient()`, for flows that span
-several requests, and assert outcomes rather than request transcripts; `WaasV130Tests.swift` uses
-it for guest mode and linked accounts. `MockWaasTransport` with queued responses remains the tool
+expired and revoked credentials). Prefer it, through `makeFakeWaasClient()` (defined in
+`WaasV130Tests.swift`), for flows that span several requests, and assert outcomes rather than
+request transcripts; `WaasV130Tests.swift` uses it for guest mode and linked accounts. `MockWaasTransport` with queued responses remains the tool
 for single-request and error-shape tests.
 
 ## Device tests

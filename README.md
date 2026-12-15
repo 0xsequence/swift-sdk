@@ -180,7 +180,8 @@ in the background, which ends the session as above only if the credential was re
 rechecked later; operations meanwhile throw the network error. A [guest session](#guest-mode)
 signs in again with its device key instead of ending. Refresh requests never overlap your own wallet calls, so request
 nonces stay in order; a request the wallet API rejects for a stale nonce (`PreconditionFailed`
-7206) is signed again with a fresh nonce and resent, at most twice.
+7206) is signed again with a fresh nonce and resent, at most twice. `createWallet`, `claimWallet` and
+wallet import are not resent: they throw `.walletOutcomeUnconfirmed`.
 
 ### Keep your UI in sync
 
@@ -1008,6 +1009,10 @@ When the service explains the error, `upstreamError.cause` holds its reason, for
 generic message `"The request was invalid"`.
 Wallet import reports an address that is already managed as `.walletAddressAlreadyImported`
 (status `409`, `retryable == false`); select the existing wallet or use a different key.
+`.stepUpRequired` means a link or unlink needs a sign-in less than 10 minutes old; sign in again,
+then retry. On a wallet with a guard co-signer, `.guardRejected` (`retryable == false`) means the
+guard refused the request, and `.guardUnavailable` (`retryable == true`) means it could not be
+reached; in both cases nothing was signed or sent.
 
 ```swift
 let value = try parseUnits(value: "0.001", decimals: 18)
@@ -1032,6 +1037,10 @@ do {
         print("Execution unconfirmed:", error.txnId ?? "unknown")
     case .transactionStatusLookupFailed:
         print("Transaction status lookup failed:", error.txnId ?? "unknown")
+    case .guardUnavailable:
+        print("Guard unreachable, retry later")
+    case .guardRejected:
+        print("Guard refused:", error.localizedDescription)
     default:
         print("OMS Wallet error:", error.localizedDescription, error.upstreamError as Any)
     }
@@ -1076,6 +1085,10 @@ if let grant = grants.first(where: { !$0.credential.isCaller }) {
 }
 ```
 
+`WalletCredential.identity` names the identity accountable for a grant: for a direct credential
+the identity that obtained it, for a remote session the owner that authorized it (`nil` on older
+entries).
+
 For an owner-approved smart session, inspect the remote credential before showing consent, then
 authorize bounded grants: `.nativeTransfer` (optionally limited to recipients), `.erc20Transfer`,
 `.contractCall` (one contract function, with optional parameter constraints), and
@@ -1118,6 +1131,8 @@ let usage = try await omsWallet.wallet.getRemoteAccessSessionUsage(
     sessionId: session.sessionId,
     network: .polygon
 )
+// Each SmartSessionGrantUsage has `used` (cumulative amount) and, for a `typedDataSign` grant,
+// `uses` (signatures made) and `window` (the current window's index, uses and amount).
 try await omsWallet.wallet.revokeAccess(
     credentialId: credentialId,
     sessionId: session.sessionId
@@ -1129,7 +1144,8 @@ try await omsWallet.wallet.revokeAccess(
 See [API.md](./API.md) for the full method and type reference.
 
 When upgrading from `0.3.x`, see [MIGRATION.md](./MIGRATION.md) for the breaking changes in
-`0.4.0`.
+`0.4.0`. For the changes that target WaaS v1.3.0, see
+[MIGRATION.md: Unreleased (WaaS v1.3.0)](./MIGRATION.md#unreleased-waas-v130).
 
 ## Publishing
 

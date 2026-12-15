@@ -66,6 +66,13 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
   An `Execute` with no answer, a 5xx or `TransactionBroadcastFailed` (`7311`) is sent again with
   the same `txnId` up to three times before it is reported as `.transactionExecutionUnconfirmed`.
 
+### Tron `maxBurn`
+
+`sendTronTransaction` and `callTronContract` gain an optional `maxBurn: String? = nil`, the most
+TRX in sun the transaction may burn. Existing calls compile unchanged. With a cap, WaaS refuses a
+transaction that could burn more (`.requestFailed`, `status == 400`, `upstreamError.code ==
+"7200"`) and nothing is sent.
+
 ### Wallet import uses X-Wing on iOS 26 and macOS 26
 
 `importWallet(privateKey:reference:)` seals keys with HPKE X-Wing
