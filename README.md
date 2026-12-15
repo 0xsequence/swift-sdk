@@ -859,8 +859,12 @@ Tron transactions report `.pending` with a `txnHash` until the block is solidifi
 minute), so status polling returns as soon as the hash is available.
 
 Pass `maxBurn` (sun, decimal) to `sendTronTransaction` or `callTronContract` to cap the TRX the
-transaction may burn for energy and bandwidth. WaaS quotes the worst-case burn; the SDK sends
-nothing when the quote exceeds the cap or does not confirm it, and throws `.invalidResponse`.
+transaction may burn for energy and bandwidth. WaaS quotes the worst-case burn within the cap, or
+refuses at prepare when the transaction can burn more: the call throws `.requestFailed`
+(`OMS_REQUEST_FAILED`, `status == 400`, `upstreamError.code == "7200"`, cause "maxBurn is below
+what the transaction can burn on chain"), and nothing is sent. The SDK also checks the quote: one
+that does not carry `maxBurn`, or carries one above the cap, throws `.invalidResponse` and nothing
+is sent.
 
 Every Tron account gets a daily free bandwidth allowance (600 points, about two TRX transfers), so
 prepared Tron transactions are often sponsored even without a relayer. When the allowance is spent,
