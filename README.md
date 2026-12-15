@@ -414,7 +414,7 @@ configs can use `.authCode` to omit PKCE parameters or `.authCodePKCE` for PKCE.
 Providers with omitted or empty `scopes` omit the OAuth `scope` authorization
 parameter.
 
-The SDK demo app in `Examples/sdk-demo` includes separate buttons for Google
+The SDK demo app in `Examples/sdk-demo` ([controls](Examples/sdk-demo/README.md)) includes separate buttons for Google
 ID-token auth and Google redirect auth. The ID-token button uses
 GoogleSignIn-iOS to mint an ID token for the configured web client ID, then
 passes that token to `signInWithOidcIdToken`. To run that path, configure a
