@@ -430,7 +430,6 @@ Use custom redirect auth for caller-owned or browser-only provider flows.
 
 #### Sign in with X
 
-X issues no ID token, so WaaS verifies X sign-ins through X's OAuth 2.0 user endpoint.
 `CustomOIDCProviderConfiguration.x(clientID:providerRedirectURI:)` configures it: register
 `providerRedirectURI` as your X app's callback URL and configure the app's client ID and secret for
 your project. X expires the authorization code 30 seconds after the redirect, so pass the callback
@@ -862,8 +861,8 @@ minute), so status polling returns as soon as the hash is available.
 Pass `maxBurn` (sun, decimal) to `sendTronTransaction` or `callTronContract` to cap the TRX the
 transaction may burn for energy and bandwidth. WaaS quotes the worst-case burn within the cap, or
 refuses at prepare when the transaction can burn more: the call throws `.requestFailed`
-(`OMS_REQUEST_FAILED`, `status == 400`, `upstreamError.code == "7200"`, cause "maxBurn is below
-what the transaction can burn on chain"), and nothing is sent. The SDK also checks the quote: one
+(`OMS_REQUEST_FAILED`, `status == 400`, `upstreamError.code == "7200"`), and nothing
+is sent. The SDK also checks the quote: one
 that does not carry `maxBurn`, or carries one above the cap, throws `.invalidResponse` and nothing
 is sent.
 
