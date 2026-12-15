@@ -2877,7 +2877,7 @@ struct AccountsWindow: View {
                 } label: {
                     label(for: "Delete guest account", systemImage: "trash", loading: false)
                 }
-                .buttonStyle(DesignButtonStyle(variant: .dangerSecondary))
+                .buttonStyle(DesignButtonStyle(variant: .dangerPrimary))
                 .disabled(vm.isAccountBusy)
             }
         }
@@ -2925,8 +2925,7 @@ struct AccountsWindow: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         DesignText(linkedAccountTitle(account), variant: .body)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                            .lineLimit(2)
                         DesignText(account.identity.type, variant: .caption)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2939,7 +2938,7 @@ struct AccountsWindow: View {
                         } label: {
                             Text("Unlink")
                         }
-                        .buttonStyle(DesignButtonStyle(variant: .dangerSecondary, size: .small))
+                        .buttonStyle(DesignButtonStyle(variant: .dangerPrimary, size: .small))
                         .disabled(vm.isAccountBusy)
                     }
                 }
@@ -2990,7 +2989,10 @@ struct AccountsWindow: View {
                     #endif
 
                 Button {
-                    Task { await vm.startEmailLink(email: linkEmail) }
+                    Task {
+                        await vm.startEmailLink(email: linkEmail)
+                        if vm.pendingEmailLink != nil { linkEmail = "" }
+                    }
                 } label: {
                     label(for: "Send code", systemImage: "envelope", loading: vm.isAccountBusy)
                 }
