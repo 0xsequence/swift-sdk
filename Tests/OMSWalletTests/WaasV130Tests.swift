@@ -45,7 +45,8 @@ func makeFakeWaasClient(
     keychain: InMemoryKeychain = InMemoryKeychain(),
     signer: MockCredentialSigner = MockCredentialSigner(),
     guestSigner: MockCredentialSigner = MockCredentialSigner(),
-    projectId: String = "proj_\(UUID().uuidString)"
+    projectId: String = "proj_\(UUID().uuidString)",
+    signedClientSigners: SignerRecorder? = nil
 ) -> FakeWaasFixture {
     if (try? signer.credentialId()) == "0xmock-credential" {
         signer.replaceKey(credentialId: "0xmain-key")
@@ -64,14 +65,23 @@ func makeFakeWaasClient(
     let reader = SignerSlotReader(credentialSession)
     let waas = FakeWaas(caller: { reader.callerKey() })
     let walletImportSigners = SignerRecorder()
+    let makeSignedClient = signedClientSigners.map { recorder in
+        { (signer: any CredentialSigner) -> WaasClient in
+            recorder.record(signer)
+            return WaasClient(baseURL: environment.walletApiUrl, transport: waas)
+        }
+    }
     let client = WalletClient(
         publishableKey: "test-publishable-key",
         projectId: projectId,
         environment: environment,
         credentialSession: credentialSession,
-        signedClient: WaasClient(baseURL: environment.walletApiUrl, transport: waas),
+        // As in production, the first signed client is built with the key in use at init.
+        signedClient: makeSignedClient?(credentialSession.signer)
+            ?? WaasClient(baseURL: environment.walletApiUrl, transport: waas),
         publicClient: WaasPublicClient(baseURL: environment.walletApiUrl, transport: waas),
         oidcRedirectAuthStore: InMemoryOIDCRedirectAuthStore(),
+        signedClientFactory: makeSignedClient,
         runWhenActive: { body in
             body()
             return {}
@@ -168,6 +178,23 @@ private func callbackURL(for authorizationURL: String, redirect: String, code: S
 
     try client.signOut()
     #expect(fixture.walletImportSigners.credentialIds.last == "0xmain-key")
+}
+
+@Test func TestRestoredGuestSessionSignsWithTheGuestKey() async throws {
+    let first = makeFakeWaasClient()
+    _ = try await first.client.signInAsGuest()
+
+    // A new launch restores the guest session from the keychain.
+    let signedClientSigners = SignerRecorder()
+    let relaunched = makeFakeWaasClient(
+        keychain: first.keychain,
+        signer: first.signer,
+        guestSigner: first.guestSigner,
+        projectId: first.projectId,
+        signedClientSigners: signedClientSigners
+    )
+    #expect(relaunched.client.session?.auth.isGuest == true)
+    #expect(signedClientSigners.credentialIds.last == "0xguest-key")
 }
 
 @Test func TestGuestCannotRevokeItsOwnAccess() async throws {

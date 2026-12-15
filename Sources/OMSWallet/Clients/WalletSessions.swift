@@ -108,7 +108,14 @@ extension WalletClient {
             guard isExpectedRevisionLocked(expectedRevision) else {
                 return nil
             }
-            return credentialSession.restore()
+            let slotBefore = credentialSession.slot
+            let restoration = credentialSession.restore()
+            // A restored guest session signs with the guest key: the clients built at init hold
+            // the main key, which WaaS does not know for this session.
+            if credentialSession.slot != slotBefore {
+                installCredentialClients()
+            }
+            return restoration
         }
         let restoredWallet: WalletCredentialSession.WalletMetadata
         switch restoration {
