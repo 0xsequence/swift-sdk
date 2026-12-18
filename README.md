@@ -178,7 +178,7 @@ observers with `.expired` once and throws `.sessionExpired`. A wallet call that 
 (7207) itself fails with `.requestFailed`; the SDK then checks the credential with `GetCredential`
 in the background, which ends the session as above only if the credential was revoked. If the device is offline when the expiry passes, the session is kept and
 rechecked later; operations meanwhile throw the network error. A [guest session](#guest-mode)
-signs in again with its device key instead of ending. Refresh requests never overlap your own wallet calls, so request
+signs in again with its device key instead, and ends this way only if that sign-in fails. Refresh requests never overlap your own wallet calls, so request
 nonces stay in order; a request the wallet API rejects for a stale nonce (`PreconditionFailed`
 7206) is signed again with a fresh nonce and resent, at most twice. `createWallet`, `claimWallet` and
 wallet import are not resent: they throw `.walletOutcomeUnconfirmed`.
@@ -446,8 +446,9 @@ let started = try await omsWallet.wallet.startOIDCRedirectAuth(
 
 `signInAsGuest(walletType:)` signs in without an account, with a key kept on the device. The first
 guest sign-in creates the guest wallet; later sign-ins with the same key reach the same wallet. The
-guest key and wallet IDs survive `signOut()`, and the session signs in again with the key in the
-background when its credential ends, so a guest session does not expire while the key exists.
+guest key and wallet IDs survive `signOut()` of a guest session, and the session signs in again with
+the key in the background when its credential ends. If that sign-in fails, for example while
+offline, the session expires like any other and the key stays.
 
 ```swift
 let guest = try await omsWallet.wallet.signInAsGuest()
@@ -467,10 +468,9 @@ the next `signInAsGuest` starts a new guest.
 
 A guest cannot revoke its own access (`revokeAccess(credentialId:)` without a `sessionId` throws
 `.validationError`), since that would lose the guest wallet. When WaaS answers that the guest wallet
-saved on the device is gone or no longer owned by the guest key (7300 or 7301, for example after an
-upgrade on another device), `signInAsGuest` throws `.guestWalletUnreachable` instead of creating
-another wallet: sign in with the linked account, or call `deleteGuestAccount()` to start a new
-guest. Any other failure reaching that wallet throws its request error and keeps the key and wallet
+saved on the device is gone or no longer owned by the guest key (7300 or 7301), `signInAsGuest`
+throws `.guestWalletUnreachable` instead of creating another wallet: sign in with an account linked
+to that wallet, or call `deleteGuestAccount()` to start a new guest. Any other failure reaching that wallet throws its request error and keeps the key and wallet
 IDs; retry `signInAsGuest`.
 
 ### Link Accounts

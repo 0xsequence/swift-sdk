@@ -6,9 +6,9 @@ extension WalletClient {
     ///
     /// The first guest sign-in for `walletType` creates the guest wallet; later sign-ins with the
     /// same device key reach the same wallet. The guest key and the guest's wallet IDs outlive
-    /// `signOut()`: only `deleteGuestAccount()` discards them. When the guest credential ends, the
-    /// SDK signs in again with the guest key in the background, so a guest session does not expire
-    /// while the key is present.
+    /// `signOut()` of a guest session: only `deleteGuestAccount()` discards them. When the guest
+    /// credential ends, the SDK signs in again with the guest key in the background; if that fails,
+    /// the session expires like any other and the key stays.
     ///
     /// Link an account (`startEmailLink(email:)`, `linkOidcIdToken(idToken:issuer:audience:)` or
     /// `startOIDCRedirectLink(provider:)`) to upgrade the guest: the account takes over every guest
@@ -16,8 +16,8 @@ extension WalletClient {
     ///
     /// Throws `guestWalletUnreachable` when WaaS answers that the guest wallet saved on this device
     /// is gone or no longer owned by the guest key (`WalletNotFound` 7300 or `AccountNotFound`
-    /// 7301), for example after the guest was upgraded on another device: sign in with the linked
-    /// account instead, or call `deleteGuestAccount()` to start a new guest. Any other failure
+    /// 7301): sign in with an account linked to that wallet instead, or call `deleteGuestAccount()`
+    /// to start a new guest. Any other failure
     /// reaching that wallet throws its usual request error and keeps the guest key and saved wallet
     /// IDs, so a retry reaches the same wallet.
     @discardableResult
