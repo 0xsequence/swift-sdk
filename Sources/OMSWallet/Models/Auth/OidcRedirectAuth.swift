@@ -16,6 +16,20 @@ public enum OIDCAuthMode: String, Codable, Equatable, Sendable {
     }
 }
 
+/// How WaaS verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user endpoint.
+public enum OAuthProviderType: String, Codable, Equatable, Sendable {
+    case oidc
+    /// A provider that issues no ID token, such as X.
+    case oauth2
+
+    var waasValue: IdentityType {
+        switch self {
+        case .oidc: .oidc
+        case .oauth2: .oauth2
+        }
+    }
+}
+
 /// A caller-owned OIDC provider configuration for authorization-code redirect auth.
 public struct CustomOIDCProviderConfiguration: Sendable {
     public let issuer: String
@@ -27,6 +41,9 @@ public struct CustomOIDCProviderConfiguration: Sendable {
     public let providerRedirectURI: String
     public let authorizeParams: [String: String]
     public let authMode: OIDCAuthMode
+    /// `.oauth2` for a provider that issues no ID token, such as X: WaaS reads the identity from
+    /// the provider's user endpoint.
+    public let providerType: OAuthProviderType
 
     public init(
         issuer: String,
@@ -37,7 +54,8 @@ public struct CustomOIDCProviderConfiguration: Sendable {
         providerLabel: String? = nil,
         scopes: [String] = [],
         authorizeParams: [String: String] = [:],
-        authMode: OIDCAuthMode = .authCodePKCE
+        authMode: OIDCAuthMode = .authCodePKCE,
+        providerType: OAuthProviderType = .oidc
     ) {
         self.issuer = issuer
         self.clientID = clientID
@@ -48,6 +66,28 @@ public struct CustomOIDCProviderConfiguration: Sendable {
         self.providerRedirectURI = providerRedirectURI
         self.authorizeParams = authorizeParams
         self.authMode = authMode
+        self.providerType = providerType
+    }
+
+    /// The issuer WaaS reports for X identities.
+    public static let xIssuer = "https://x.com"
+
+    /// Sign in with X through your own X app. Register `providerRedirectURI` as the app's callback
+    /// URL, and configure the app's client ID and secret for the project. X expires the
+    /// authorization code 30 seconds after the redirect, so handle the callback as soon as it
+    /// arrives. X reports an email only for accounts with a confirmed one.
+    public static func x(clientID: String, providerRedirectURI: String) -> CustomOIDCProviderConfiguration {
+        CustomOIDCProviderConfiguration(
+            issuer: xIssuer,
+            clientID: clientID,
+            authorizationURL: "https://x.com/i/oauth2/authorize",
+            providerRedirectURI: providerRedirectURI,
+            provider: "x",
+            providerLabel: "X",
+            scopes: ["users.read", "tweet.read", "users.email"],
+            authMode: .authCodePKCE,
+            providerType: .oauth2
+        )
     }
 }
 
@@ -80,6 +120,7 @@ struct ResolvedOIDCProviderConfiguration: Sendable {
     let scopes: [String]
     let authorizeParams: [String: String]
     let authMode: OIDCAuthMode
+    var providerType: OAuthProviderType = .oidc
 }
 
 extension OMSRelayOIDCProvider {
@@ -133,7 +174,8 @@ extension CustomOIDCProviderConfiguration {
             providerLabel: providerLabel,
             scopes: scopes,
             authorizeParams: authorizeParams,
-            authMode: authMode
+            authMode: authMode,
+            providerType: providerType
         )
     }
 }
@@ -219,6 +261,14 @@ struct PendingOIDCRedirectAuth: Codable, Sendable {
     let signerCredentialId: String
     let signerKeyType: SigningAlgorithm
     var consumed: Bool? = nil
+    /// `nil` for an OIDC provider.
+    var identityType: OAuthProviderType? = nil
+    /// Set when the redirect links an account to these wallets instead of signing in.
+    var linkWalletIds: [String]? = nil
+
+    var waasIdentityType: IdentityType {
+        (identityType ?? .oidc).waasValue
+    }
 
     var isConsumed: Bool {
         consumed == true

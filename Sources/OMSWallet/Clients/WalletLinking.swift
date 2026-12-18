@@ -1,0 +1,419 @@
+import Foundation
+
+@available(macOS 12.0, iOS 15.0, *)
+extension WalletClient {
+    /// The identities linked to the active wallet. Every linked identity has full owner rights on
+    /// it.
+    public func listAccounts() async throws -> [LinkedAccount] {
+        try await runSessionOperation(.walletListAccounts) {
+            let walletId = try await requireActiveWalletId()
+            try requireActiveCredential()
+            var accounts: [LinkedAccount] = []
+            var cursor: String?
+            repeat {
+                let response = try await signedClient.listAccounts(
+                    WaasGenerated.ListAccountsRequest(
+                        walletId: walletId,
+                        page: cursor.map { Page(cursor: $0).waasValue }
+                    )
+                )
+                guard try await requireActiveWalletId() == walletId else {
+                    throw OMSWalletError(code: .sessionMissing, message: "Active wallet session changed")
+                }
+                accounts += response.accounts.map(\.sdkValue)
+                cursor = nonEmptyCursor(response.page?.cursor)
+            } while cursor != nil
+            return accounts
+        }
+    }
+
+    /// Sends a one-time code to `email` to link it to the active wallet. Pass the code to
+    /// `completeEmailLink(code:)`.
+    ///
+    /// Linking needs a sign-in less than 10 minutes old; otherwise WaaS answers `stepUpRequired`:
+    /// sign in again, then link. A guest is signed in again with its key automatically.
+    public func startEmailLink(email: String) async throws {
+        try await runSessionOperation(.walletStartEmailLink) {
+            _ = try await requireActiveWalletId()
+            try requireActiveCredential()
+            withSessionLock { _pendingEmailLink = nil }
+            let walletIds = try await linkWalletIds()
+            let revision = sessionRevisionSnapshot()
+            let response = try await authClient.commitVerifier(
+                CommitVerifierRequest(
+                    identityType: .email,
+                    authMode: .otp,
+                    metadata: [:],
+                    handle: email,
+                    purpose: .link
+                )
+            )
+            try withSessionLock {
+                try requireCurrentSessionRevisionLocked(revision)
+                _pendingEmailLink = PendingEmailLink(
+                    verifier: response.verifier,
+                    challenge: response.challenge,
+                    walletIds: walletIds,
+                    email: email,
+                    revision: revision
+                )
+            }
+        }
+    }
+
+    /// Links the email `startEmailLink(email:)` sent the code to.
+    ///
+    /// The signed-in identity stays signed in, except for a guest: linking upgrades the guest, so
+    /// the email becomes the session's identity and takes over every guest wallet. A wrong code
+    /// keeps the attempt for another try.
+    public func completeEmailLink(code: String) async throws {
+        try await runSessionOperation(.walletCompleteEmailLink) {
+            guard let attempt = withSessionLock({ () -> PendingEmailLink? in
+                guard let attempt = _pendingEmailLink, attempt.revision == _sessionRevision else {
+                    return nil
+                }
+                return attempt
+            }) else {
+                throw OMSWalletError(code: .sessionMissing, message: "No email link in progress")
+            }
+            _ = try await requireActiveWalletId()
+            try requireActiveCredential()
+            // The same answer as email sign-in: WaaS checks sha256(challenge + code).
+            let answer = RequestUtils.hashEmailAuthAnswer(challenge: attempt.challenge, code: code)
+            do {
+                try await linkAccount(
+                    walletIds: attempt.walletIds,
+                    identityType: .email,
+                    authMode: .otp,
+                    verifier: attempt.verifier,
+                    answer: answer,
+                    operation: .walletCompleteEmailLink
+                ) { response in
+                    .email(OMSWalletEmailSessionAuth(email: response.email ?? attempt.email))
+                }
+            } catch {
+                let code = toOMSWalletError(error, operation: .walletCompleteEmailLink).code
+                if code == .authCommitmentConsumed || code == .attestationVerificationFailed {
+                    clearPendingEmailLink(attempt)
+                }
+                throw error
+            }
+            clearPendingEmailLink(attempt)
+        }
+    }
+
+    /// Links the identity of an app-provided OIDC ID token to the active wallet.
+    ///
+    /// The signed-in identity stays signed in, except for a guest, whom linking upgrades (see
+    /// `completeEmailLink(code:)`). `provider` and `providerLabel` name the provider in the
+    /// upgraded guest's session auth.
+    public func linkOidcIdToken(
+        idToken: String,
+        issuer: String,
+        audience: String,
+        provider: String? = nil,
+        providerLabel: String? = nil
+    ) async throws {
+        try await runSessionOperation(.walletLinkOidcIdToken) {
+            _ = try await requireActiveWalletId()
+            try requireActiveCredential()
+            let expiresAt = try OidcIdToken.expiresAtEpochSeconds(idToken)
+            let walletIds = try await linkWalletIds()
+            let revision = sessionRevisionSnapshot()
+            let commitment = try await authClient.commitVerifier(
+                CommitVerifierRequest(
+                    identityType: .oidc,
+                    authMode: .idToken,
+                    metadata: [
+                        "iss": issuer,
+                        "aud": audience,
+                        "exp": String(expiresAt)
+                    ],
+                    handle: OidcIdToken.handleHash(idToken),
+                    purpose: .link
+                )
+            )
+            try requireCurrentSessionRevision(revision)
+            try await linkAccount(
+                walletIds: walletIds,
+                identityType: .oidc,
+                authMode: .idToken,
+                verifier: commitment.verifier,
+                answer: idToken,
+                operation: .walletLinkOidcIdToken
+            ) { response in
+                self.oidcIdTokenSessionAuth(
+                    issuer: issuer,
+                    provider: provider,
+                    providerLabel: providerLabel,
+                    response: response
+                )
+            }
+        }
+    }
+
+    /// Starts a redirect that links the provider account to the active wallet. Open the returned
+    /// URL, then pass the callback URL to `handleOIDCRedirectLinkCallback(_:)`;
+    /// `handleOIDCRedirectCallback(_:walletSelection:sessionLifetimeSeconds:)` ignores it.
+    public func startOIDCRedirectLink(
+        provider: CustomOIDCProviderConfiguration,
+        loginHint: String? = nil,
+        authorizeParams: [String: String] = [:]
+    ) async throws -> StartOIDCRedirectAuthResult {
+        try await runSessionOperation(.walletStartOIDCRedirectLink) {
+            guard !provider.providerRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw OIDCRedirectAuthError.missingProviderRedirectURI
+            }
+            _ = try await requireActiveWalletId()
+            try requireActiveCredential()
+            guard let walletType = activeWallet?.type else {
+                throw OMSWalletError.sessionMissing()
+            }
+            let walletIds = try await linkWalletIds()
+            return try await startOIDCRedirectAuth(
+                provider: provider.resolvedConfiguration,
+                providerRedirectURI: provider.providerRedirectURI,
+                expectedCallbackURI: provider.providerRedirectURI,
+                stateRedirectURI: nil,
+                walletType: walletType,
+                loginHint: loginHint,
+                authorizeParams: authorizeParams,
+                walletSelection: nil,
+                sessionLifetimeSeconds: nil,
+                linkWalletIds: walletIds
+            )
+        }
+    }
+
+    /// Starts a redirect that links a Google or Apple account to the active wallet through the
+    /// built-in OMS relay. Finish it with `handleOIDCRedirectLinkCallback(_:)`.
+    public func startOIDCRedirectLink(
+        provider: OMSRelayOIDCProvider,
+        omsRelayReturnURI: String,
+        loginHint: String? = nil
+    ) async throws -> StartOIDCRedirectAuthResult {
+        try await runSessionOperation(.walletStartOIDCRedirectLink) {
+            guard !omsRelayReturnURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw OIDCRedirectAuthError.missingOMSRelayReturnURI
+            }
+            _ = try await requireActiveWalletId()
+            try requireActiveCredential()
+            guard let walletType = activeWallet?.type else {
+                throw OMSWalletError.sessionMissing()
+            }
+            let walletIds = try await linkWalletIds()
+            return try await startOIDCRedirectAuth(
+                provider: provider.resolvedConfiguration,
+                providerRedirectURI: derivedRelayRedirectURI(for: provider.relayPathComponent),
+                expectedCallbackURI: omsRelayReturnURI,
+                stateRedirectURI: omsRelayReturnURI,
+                walletType: walletType,
+                loginHint: loginHint,
+                authorizeParams: [:],
+                walletSelection: nil,
+                sessionLifetimeSeconds: nil,
+                linkWalletIds: walletIds
+            )
+        }
+    }
+
+    /// Completes a redirect `startOIDCRedirectLink` started. Returns `false`, doing nothing, when
+    /// the URL is not that redirect's callback; safe to call for every incoming link.
+    ///
+    /// The signed-in identity stays signed in, except for a guest, whom linking upgrades (see
+    /// `completeEmailLink(code:)`).
+    @discardableResult
+    public func handleOIDCRedirectLinkCallback(_ callbackURL: String?) async throws -> Bool {
+        try await runSessionOperation(.walletHandleOIDCRedirectLinkCallback) {
+            guard let callbackURL = callbackURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !callbackURL.isEmpty else {
+                return false
+            }
+            let callback = OIDCRedirectAuth.parseCallbackURL(callbackURL)
+            guard callback.hasOidcResponse else {
+                return false
+            }
+            let loaded: PendingOIDCRedirectAuth?
+            do {
+                loaded = try loadPendingOIDCRedirectAuth()
+            } catch {
+                throw OMSWalletError.storageError(
+                    message: "OIDC redirect auth state restore failed.",
+                    operation: .walletHandleOIDCRedirectLinkCallback,
+                    underlyingError: error
+                )
+            }
+            guard let pending = loaded,
+                  let walletIds = pending.linkWalletIds,
+                  OIDCRedirectAuth.matchesRedirectURI(callbackURL: callbackURL, redirectURI: pending.redirectUri),
+                  let state = callback.state,
+                  (try? OIDCRedirectAuth.validateState(state, pending: pending)) != nil else {
+                return false
+            }
+            let consumed: Bool
+            do {
+                consumed = try consumeOIDCRedirectAuth(pending)
+            } catch {
+                throw OMSWalletError.storageError(
+                    message: "OIDC redirect auth state consumption failed.",
+                    operation: .walletHandleOIDCRedirectLinkCallback,
+                    underlyingError: error
+                )
+            }
+            guard consumed else {
+                throw OMSWalletError(code: .sessionMissing, message: "No pending OIDC redirect link found")
+            }
+            defer { clearPendingOIDCRedirectAuthBestEffort(pending) }
+
+            if let error = callback.error {
+                throw OIDCRedirectAuthError.providerError(
+                    callback.errorDescription ?? "OIDC provider returned error: \(error)"
+                )
+            }
+            guard let code = callback.code else {
+                throw OIDCRedirectAuthError.missingCode
+            }
+            let activeWalletId = try await requireActiveWalletId()
+            try requireActiveCredential()
+            guard walletIds.contains(activeWalletId) else {
+                throw OMSWalletError(code: .sessionMissing, message: "The active wallet changed since the link started")
+            }
+            // The verifier is bound to the key that committed it.
+            let signerCredentialId = try credentialSession.signer.credentialId()
+            guard signerCredentialId.lowercased() == pending.signerCredentialId.lowercased(),
+                  pending.signerKeyType == credentialSession.signer.alg else {
+                throw OIDCRedirectAuthError.signerMismatch
+            }
+            try await linkAccount(
+                walletIds: walletIds,
+                identityType: pending.waasIdentityType,
+                authMode: pending.authMode.waasAuthMode,
+                verifier: pending.verifier,
+                answer: code,
+                operation: .walletHandleOIDCRedirectLinkCallback
+            ) { response in
+                self.oidcRedirectSessionAuth(pending: pending, response: response)
+            }
+            return true
+        }
+    }
+
+    /// Removes an identity's access to the active wallet. The signed-in identity cannot unlink
+    /// itself, and a guest cannot unlink anyone. Sign-ins of that identity already under way keep
+    /// their access until they end; revoke them with `listAccess()` and
+    /// `revokeAccess(credentialId:sessionId:)`.
+    public func unlinkAccount(identity: OMSWalletIdentity) async throws {
+        try await runSessionOperation(.walletUnlinkAccount) {
+            let waasIdentity = try identity.waasValue
+            let walletId = try await requireActiveWalletId()
+            try requireActiveCredential()
+            _ = try await signedClient.unlinkAccount(
+                WaasGenerated.UnlinkAccountRequest(walletId: walletId, identity: waasIdentity)
+            )
+        }
+    }
+
+    private func clearPendingEmailLink(_ attempt: PendingEmailLink) {
+        withSessionLock {
+            if _pendingEmailLink?.verifier == attempt.verifier {
+                _pendingEmailLink = nil
+            }
+        }
+    }
+
+    /// The wallets a link adds the account to: the active wallet, or for a guest every wallet the
+    /// guest identity owns, after signing in again so the link passes WaaS's step-up check.
+    private func linkWalletIds() async throws -> [String] {
+        guard sessionAuth?.isGuest == true else {
+            return [try await requireActiveWalletId()]
+        }
+        _ = try await requireActiveWalletId()
+        return try await refreshGuestSession(bindingOwnedWallets: true)
+    }
+
+    /// Links the verified account to `walletIds`. A guest's session switches to that account,
+    /// which replaces the guest on its wallets; the guest key keeps signing the session.
+    private func linkAccount(
+        walletIds: [String],
+        identityType: IdentityType,
+        authMode: AuthMode,
+        verifier: String,
+        answer: String,
+        operation: OMSWalletOperation,
+        sessionAuth sessionAuthOf: (CompleteAuthResponse) -> OMSWalletSessionAuth
+    ) async throws {
+        guard sessionAuth?.isGuest == true else {
+            _ = try await authClient.linkAccount(
+                WaasGenerated.LinkAccountRequest(
+                    walletIds: walletIds,
+                    identityType: identityType,
+                    authMode: authMode,
+                    verifier: verifier,
+                    answer: answer
+                )
+            )
+            return
+        }
+        let revision = sessionRevisionSnapshot()
+        let lifetime = WalletClient.defaultSessionLifetimeSeconds
+        let linkAndSwitch = { (ids: [String]) async throws -> (CompleteAuthResponse, SessionExpiryBounds?) in
+            let sentAt = self.currentDate()
+            let response = try await self.authClient.linkAndSwitchAccount(
+                WaasGenerated.LinkAndSwitchAccountRequest(
+                    walletIds: ids,
+                    identityType: identityType,
+                    authMode: authMode,
+                    verifier: verifier,
+                    answer: answer,
+                    lifetime: lifetime
+                )
+            )
+            let bounds = SessionExpiryBounds(
+                signInSentAt: sentAt,
+                expiresAt: response.credential.expiresAt,
+                requestedLifetimeSeconds: lifetime
+            )
+            return (response, bounds)
+        }
+        let response: CompleteAuthResponse
+        let expiryBounds: SessionExpiryBounds?
+        do {
+            (response, expiryBounds) = try await linkAndSwitch(walletIds)
+        } catch {
+            // A step-up refusal burns no attempt: sign the guest in again and retry once.
+            guard toOMSWalletError(error, operation: operation).code == .stepUpRequired else {
+                throw error
+            }
+            (response, expiryBounds) = try await linkAndSwitch(try await refreshGuestSession(bindingOwnedWallets: true))
+        }
+        guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
+            throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
+        }
+        let auth = sessionAuthOf(response)
+        let (walletId, snapshot) = try withSessionLock { () -> (String, WalletSessionSnapshot?) in
+            try requireCurrentSessionRevisionLocked(revision)
+            guard let wallet = _activeWallet else {
+                throw OMSWalletError.sessionMissing()
+            }
+            try credentialSession.persist(
+                wallet: wallet,
+                expiresAt: response.credential.expiresAt,
+                auth: auth,
+                expiryBounds: expiryBounds
+            )
+            sessionExpiresAt = response.credential.expiresAt
+            sessionAuth = auth
+            _sessionExpiryBounds = expiryBounds
+            _lastCredentialRefreshAt = currentDate()
+            publishSessionChangeLocked(.signedIn)
+            return (wallet.id, currentSessionLocked())
+        }
+        if let snapshot {
+            scheduleSessionExpiry(snapshot)
+        }
+        // The upgrade stands; a stale guest record only points at wallets the key no longer reaches.
+        try? credentialSession.deleteGuestRecord()
+        // The switch leaves the session's wallet bindings dormant.
+        _ = try await signedClient.useWallet(UseWalletRequest(walletId: walletId))
+    }
+}

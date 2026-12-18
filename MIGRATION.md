@@ -3,6 +3,82 @@
 This document records breaking changes and the steps to migrate between published
 versions of `oms-wallet-swift-sdk`.
 
+## Unreleased (WaaS v1.3.0)
+
+### WaaS v1.3.0 is required
+
+This release targets WaaS v1.3.0 and does not work with earlier WaaS deployments:
+
+- Sign-in, account linking and wallet import require `Sequence/2` attestations, which bind the
+  request's `OMS-Wallet-Signature` header. Staging and Production trust only the v1.3.0 enclave
+  measurements.
+- The `GetCredential` fallback for WaaS deployments without it was removed: a failed expiry read is
+  now always a failure, never "unsupported".
+
+Release apps on this version only after WaaS v1.3.0 runs in the environments they use.
+
+### Attestation policy
+
+`OMSWallet(publishableKey:)` gains `attestationPolicy: OMSWalletAttestationPolicy = .pinned`. The
+default keeps today's PCR0 pinning. `.council` (trusted third party endorsements in the
+`X-Attestation-Endorsement` header) and `.both` throw `.validationError` in every environment until
+a release ships trusted third party keys; they never fall back to `.pinned`. No change is needed
+for code that does not pass the argument.
+
+### New enum cases
+
+Add cases to exhaustive `switch` statements over these public enums:
+
+- `OMSWalletSessionAuth`: `.oauth2(OMSWalletOAuth2SessionAuth)` (X sign-in) and `.guest`.
+- `SmartSessionGrant`: `.contractCall(to:signature:params:)`, `.typedDataSign(_:)` and
+  `.unknown(kind:)`, a grant kind this SDK version does not know.
+- `WalletImportCipherSuite`: `.mlkem768X25519Sha256Aes256Gcm` and
+  `.mlkem768X25519Sha256ChaCha20Poly1305`.
+- `OMSWalletErrorCode`: `.walletOutcomeUnconfirmed`, `.stepUpRequired`, `.guardRejected`,
+  `.guardUnavailable` and `.guestWalletUnreachable`.
+- `OMSWalletOperation`: the guest and account-linking operations.
+
+### `SmartSessionGrant.nativeTransfer` recipients are optional
+
+`.nativeTransfer` is now `.nativeTransfer(to: [String]?, limit:)`: `nil` allows any recipient, a
+list allows those recipients. `SmartSessionGrant.nativeTransfer(to: "0x…", limit:)` with one
+recipient still compiles; pattern matches need the new shape:
+
+```swift
+// 0.4.x
+case .nativeTransfer(let to, let limit):   // to: String
+
+// Unreleased
+case .nativeTransfer(let to, let limit):   // to: [String]?
+```
+
+### Errors
+
+- `createWallet`, `claimWallet`, `importWallet`, `importEncryptedWallet`, and the wallet a sign-in
+  creates or claims, throw `.walletOutcomeUnconfirmed` when the request fails after WaaS may have
+  stored the wallet (previously `.requestFailed` or `.httpError`). Call `listWallets()` before
+  trying again. A stale nonce (`7206`) is no longer resent for these methods.
+- A request still rejected for its nonce (`7206`) after the resends now has `retryable == true`:
+  WaaS answers `7206` before the method runs.
+- An `Execute` WaaS refuses with `InvalidRequest` (`7200`), `TransactionNotFound` (`7308`),
+  `InvalidFeeOption` (`7310`), `GuardRejected` (`7315`) or `GuardUnavailable` (`7316`) is now a
+  request failure on every chain, without `txnId`: WaaS v1.3.0 returns these before submitting.
+  An `Execute` with no answer, a 5xx or `TransactionBroadcastFailed` (`7311`) is sent again with
+  the same `txnId` up to three times before it is reported as `.transactionExecutionUnconfirmed`.
+
+### Tron `maxBurn`
+
+`sendTronTransaction` and `callTronContract` gain an optional `maxBurn: String? = nil`, the most
+TRX in sun the transaction may burn. Existing calls compile unchanged. With a cap, WaaS refuses a
+transaction that could burn more (`.requestFailed`, `status == 400`, `upstreamError.code ==
+"7200"`) and nothing is sent.
+
+### Wallet import uses X-Wing on iOS 26 and macOS 26
+
+`importWallet(privateKey:reference:)` seals keys with HPKE X-Wing
+(`mlkem768-x25519-sha256-aes256gcm`) on iOS 26 and macOS 26 or later, and with P-256 below. Nothing
+changes for callers.
+
 ## 0.4.0
 
 ### Install with Swift Package Manager

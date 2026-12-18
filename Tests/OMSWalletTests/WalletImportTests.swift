@@ -284,6 +284,33 @@ private func syntheticAttestationDocument(
     #expect(fixture.transport.requestCount(for: WaasAPI.CompleteAuth.urlPath) == 0)
 }
 
+@Test func TestWalletImportRejectsVersion1Attestation() async throws {
+    // WaaS v1.3.0 binds the signature header on every attested route, wallet import included.
+    let signer = MockCredentialSigner()
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [Version1AttestationURLProtocol.self]
+    let transport = AttestedSignedWaasTransport(
+        publishableKey: "test-publishable-key",
+        scope: "test-project-id",
+        signer: signer,
+        trustedPcr0s: Set([Version1AttestationURLProtocol.pcr0.map { String(format: "%02x", $0) }.joined()]),
+        session: URLSession(configuration: configuration)
+    )
+    let fixture = makeMockWalletClient(
+        signer: signer,
+        walletImportClient: WaasClient(baseURL: "https://wallet-import.test", transport: transport)
+    )
+    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+
+    do {
+        _ = try await fixture.client.getWalletImportRecipientKey(cipherSuite: .mlkem768X25519Sha256Aes256Gcm)
+        Issue.record("Expected wallet import to reject a version 1 attestation")
+    } catch let error as OMSWalletError {
+        #expect(error.code == .attestationVerificationFailed)
+        #expect(error.errorDescription?.contains("version 1 is older than this request requires") == true)
+    }
+}
+
 @Test func TestCompleteEmailAuthEndsTheAttemptWhenItsAttestationFails() async throws {
     let signer = MockCredentialSigner()
     let configuration = URLSessionConfiguration.ephemeral

@@ -14,13 +14,21 @@ struct AttestedSignedWaasTransport: WebRPCTransport, ReportsSendStart {
     private let scope: String
     private let signer: any CredentialSigner
     private let trustedPcr0s: Set<String>
-    private static let signInPaths: Set<String> = [WaasAPI.CommitVerifier.urlPath, WaasAPI.CompleteAuth.urlPath]
+    private let attestationPolicy: OMSWalletAttestationPolicy
+    private let endorsement: EndorsementConfig?
+    /// The oldest `user_data` format accepted. Only `Sequence/2` binds the request's signature header,
+    /// so only it proves the enclave answered the credential that signed the request: a relay that
+    /// re-signs with its own credential fails here, before a code, token or key is sent on. WaaS
+    /// v1.3.0 attests every route with it (sign-in, account linking and wallet import alike).
+    static let minimumUserDataVersion = 2
 
     init(
         publishableKey: String,
         scope: String,
         signer: any CredentialSigner,
         trustedPcr0s: Set<String>,
+        attestationPolicy: OMSWalletAttestationPolicy = .pinned,
+        endorsement: EndorsementConfig? = nil,
         session: URLSession = .shared
     ) {
         self.init(
@@ -28,6 +36,8 @@ struct AttestedSignedWaasTransport: WebRPCTransport, ReportsSendStart {
             scope: scope,
             signer: signer,
             trustedPcr0s: trustedPcr0s,
+            attestationPolicy: attestationPolicy,
+            endorsement: endorsement,
             session: session
         )
     }
@@ -37,12 +47,16 @@ struct AttestedSignedWaasTransport: WebRPCTransport, ReportsSendStart {
         scope: String,
         signer: any CredentialSigner,
         trustedPcr0s: Set<String>,
+        attestationPolicy: OMSWalletAttestationPolicy = .pinned,
+        endorsement: EndorsementConfig? = nil,
         session: URLSession = .shared
     ) {
         self.publishableKey = publishableKey
         self.scope = scope
         self.signer = signer
         self.trustedPcr0s = trustedPcr0s
+        self.attestationPolicy = attestationPolicy
+        self.endorsement = endorsement
         self.session = session
         self.client = HttpClient(session: session)
     }
@@ -71,7 +85,18 @@ struct AttestedSignedWaasTransport: WebRPCTransport, ReportsSendStart {
                 "OMS-Wallet-Signature": authHeader,
                 "X-Attestation-Nonce": nonce
             ]
-            headers.forEach { requestHeaders[$0.key] = $0.value }
+            for (name, value) in headers {
+                // Header names are case-insensitive: a caller's value replaces the SDK's.
+                for key in requestHeaders.keys where key.caseInsensitiveCompare(name) == .orderedSame {
+                    requestHeaders[key] = nil
+                }
+                requestHeaders[name] = value
+            }
+            // A `Sequence/2` attestation binds the signature header WaaS received, so the check
+            // uses the value as finally sent, after the caller's headers were merged.
+            let sentSignature = requestHeaders.first {
+                $0.key.caseInsensitiveCompare("OMS-Wallet-Signature") == .orderedSame
+            }?.value ?? ""
             let response = try await client.postJson(
                 baseUrl: baseURL,
                 path: path,
@@ -86,12 +111,15 @@ struct AttestedSignedWaasTransport: WebRPCTransport, ReportsSendStart {
                 encodedDocument: encodedDocument,
                 method: "POST",
                 path: attestedPath,
-                requestSignature: authHeader,
+                requestSignature: sentSignature,
                 requestBody: payload,
                 responseBody: String(data: response.body, encoding: .utf8) ?? "",
                 nonce: nonce,
                 trustedPcr0s: trustedPcr0s,
-                minimumUserDataVersion: Self.signInPaths.contains(attestedPath) ? 2 : 1
+                minimumUserDataVersion: Self.minimumUserDataVersion,
+                policy: attestationPolicy,
+                endorsementHeader: response.headers[AttestationEndorsement.headerName.lowercased()],
+                endorsement: endorsement
             )
             return WebRPCHTTPResponse(statusCode: response.statusCode, body: response.body)
         } catch let error as OMSWalletError where error.code == .attestationVerificationFailed {
@@ -148,6 +176,9 @@ enum AttestationVerifier {
         nonce: String,
         trustedPcr0s: Set<String>,
         minimumUserDataVersion: Int = 1,
+        policy: OMSWalletAttestationPolicy = .pinned,
+        endorsementHeader: String? = nil,
+        endorsement: EndorsementConfig? = nil,
         now: Date = Date()
     ) throws {
         guard let documentBytes = Data(base64Encoded: encodedDocument),
@@ -220,8 +251,9 @@ enum AttestationVerifier {
             guard case .unsigned(0) = entry.0 else { return false }
             return true
         }?.1
+        // `council` trusts an endorsed PCR0 in place of the pinned list; `both` needs each.
         guard case .byteString(let pcr0)? = pcr0,
-              trustedPcr0s.contains(pcr0.hexString) else {
+              policy == .council || trustedPcr0s.contains(pcr0.hexString) else {
             throw attestationError("WaaS attestation PCR0 is not trusted")
         }
         guard documentNonce == Data(nonce.utf8) else {
@@ -258,6 +290,14 @@ enum AttestationVerifier {
             nil
         ) else {
             throw attestationError("WaaS attestation signature is invalid")
+        }
+        // Last, so the PCR0 an endorsement is checked against comes from a document that verified.
+        if policy != .pinned {
+            try AttestationEndorsement.verify(
+                header: endorsementHeader,
+                pcr0: pcr0.hexString,
+                config: endorsement
+            )
         }
     }
 

@@ -263,11 +263,17 @@ extension WalletClient {
         }
     }
 
+    /// Sends TRX or calls a Tron contract with raw `data`.
+    ///
+    /// - Parameter maxBurn: The most TRX, in sun (decimal), the transaction may burn for energy
+    ///   and bandwidth. WaaS quotes within it or refuses; nothing is sent when the quote does not
+    ///   confirm the cap.
     public func sendTronTransaction(
         network: TronNetwork,
         to: String,
         value: String = "0",
         data: String? = nil,
+        maxBurn: String? = nil,
         selectFeeOption: FeeOptionSelector? = nil,
         waitForStatus: Bool = true,
         statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
@@ -286,9 +292,11 @@ extension WalletClient {
                     to: to,
                     value: value,
                     data: data,
-                    mode: TransactionMode.native.waasValue
+                    mode: TransactionMode.native.waasValue,
+                    maxBurn: try tronMaxBurnRequest(maxBurn)
                 )
             )
+            try requireTronMaxBurnFits(prepared, maxBurn: maxBurn)
             return try await execute(
                 feeBalanceNetwork: .tron(network),
                 prepareResponse: prepared,
@@ -300,11 +308,13 @@ extension WalletClient {
         }
     }
 
+    /// Calls a Tron contract method. `maxBurn` caps the TRX burned, as for `sendTronTransaction`.
     public func callTronContract(
         network: TronNetwork,
         contractAddress: String,
         method: String,
         args: [AbiArg]? = nil,
+        maxBurn: String? = nil,
         selectFeeOption: FeeOptionSelector? = nil,
         waitForStatus: Bool = true,
         statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
@@ -322,9 +332,11 @@ extension WalletClient {
                     contract: contractAddress,
                     method: method,
                     args: args?.map { $0.waasValue },
-                    mode: TransactionMode.native.waasValue
+                    mode: TransactionMode.native.waasValue,
+                    maxBurn: try tronMaxBurnRequest(maxBurn)
                 )
             )
+            try requireTronMaxBurnFits(prepared, maxBurn: maxBurn)
             return try await execute(
                 feeBalanceNetwork: .tron(network),
                 prepareResponse: prepared,
@@ -418,18 +430,87 @@ extension WalletClient {
         }
     }
 
-    private static func isExecuteRefusedBeforeSubmission(_ error: WebRPCError, network: FeeBalanceNetwork?) -> Bool {
-        if [.invalidSignature, .usageLimitExceeded, .preconditionFailed, .unauthorized].contains(error.kind) {
-            return true
+    /// WaaS codes with which an Execute is refused before anything is submitted, on every network:
+    /// the credential middleware's refusals (7201, 7202, 7203, 7205, 7206, 7207), and InvalidRequest
+    /// (7200), TransactionNotFound (7308), InvalidFeeOption (7310), GuardRejected (7315) and
+    /// GuardUnavailable (7316), which WaaS raises only before it claims the transaction as pending.
+    /// After the claim WaaS answers only TransactionBroadcastFailed (7311) or, for EVM,
+    /// TransactionSimulationFailed (7314). TransactionExpired (7309) is left out: WaaS also returns
+    /// it for a transaction an earlier Execute already claimed.
+    static let executeRefusedBeforeSubmissionCodes: Set<Int> = [
+        7200, 7201, 7202, 7203, 7205, 7206, 7207, 7308, 7310, 7315, 7316
+    ]
+    /// Waits before each resend of an unconfirmed Execute; all fit well inside WaaS's 30-minute
+    /// re-send window.
+    static let executeResendBackoffSeconds: [TimeInterval] = [1, 2, 4]
+
+    /// Sends `Execute` and resends it, with the same `txnId`, while its outcome is unknown: no WaaS
+    /// answer (transport failure or timeout), TransactionBroadcastFailed (7311), or a 5xx. WaaS never
+    /// executes one `txnId` twice. A first answer that refuses the transaction before submission, or
+    /// TransactionSimulationFailed (7314), is thrown as it is; any other end is
+    /// `transactionExecutionUnconfirmed` with the `txnId`. A resend stops when the session or the
+    /// active wallet changed since the first send.
+    private func executeWithResends(_ request: ExecuteRequest) async throws -> ExecuteResponse {
+        let revision = sessionRevisionSnapshot()
+        let walletId = self.walletId
+        var lastUnconfirmed: (any Error)?
+        for attempt in 0...Self.executeResendBackoffSeconds.count {
+            if attempt > 0 {
+                await executeResendDelay(Self.executeResendBackoffSeconds[attempt - 1])
+                guard !Task.isCancelled, sessionRevisionSnapshot() == revision, self.walletId == walletId else {
+                    break
+                }
+            }
+            let sendRecord = RequestSendRecord()
+            do {
+                return try await RequestSendRecord.$current.withValue(sendRecord) {
+                    try await signedClient.execute(request)
+                }
+            } catch let error as CancellationError {
+                if attempt == 0 {
+                    throw error
+                }
+                break
+            } catch {
+                let webRPCError = error as? WebRPCError
+                // Codes of 0 and up come from WaaS; negative ones are the client's own failures.
+                let waasCode = webRPCError.flatMap { $0.code >= 0 ? $0.code : nil }
+                if attempt == 0 {
+                    // It failed before it was sent (signing failed, or its deadline passed while it
+                    // waited for its turn), so WaaS never saw it.
+                    if sendRecord.failedBeforeSending {
+                        throw error
+                    }
+                    // Nothing was submitted; on 7314 WaaS closed the transaction as failed.
+                    if let waasCode,
+                       waasCode == WebRPCErrorKind.transactionSimulationFailed.code
+                        || Self.executeRefusedBeforeSubmissionCodes.contains(waasCode) {
+                        throw error
+                    }
+                }
+                lastUnconfirmed = error
+                // Any other WaaS answer is final for this txnId, and after an earlier send it settles
+                // only this request, since that send may still land.
+                if let waasCode, waasCode != WebRPCErrorKind.transactionBroadcastFailed.code,
+                   (webRPCError?.status ?? 0) < 500 {
+                    break
+                }
+            }
         }
-        // Tron's Execute prices the transaction again before claiming it as pending and
-        // broadcasting it, and raises `InvalidRequest` (7200) and `InvalidFeeOption` (7310) only
-        // there (waas v1.2.0 rpc/transaction.go:246-298, rpc/tron_transaction.go:220-262).
-        // `TransactionExpired` can mean an earlier Execute already claimed it, so it is not here.
-        guard case .tron? = network else {
-            return false
-        }
-        return [.invalidRequest, .invalidFeeOption].contains(error.kind)
+        let sdkError = toOMSWalletError(
+            lastUnconfirmed ?? CancellationError(),
+            operation: .walletExecute
+        )
+        throw OMSWalletError(
+            code: .transactionExecutionUnconfirmed,
+            message: "Transaction execution failed before status could be confirmed",
+            operation: .walletExecute,
+            status: sdkError.status,
+            txnId: request.txnId,
+            retryable: false,
+            upstreamError: sdkError.upstreamError,
+            underlyingError: sdkError
+        )
     }
 
     private func execute(
@@ -455,43 +536,7 @@ extension WalletClient {
             feeOption: feeOptionSelection?.waasValue
         )
 
-        let executeResponse: ExecuteResponse
-        let sendRecord = RequestSendRecord()
-        do {
-            executeResponse = try await RequestSendRecord.$current.withValue(sendRecord) {
-                try await signedClient.execute(executeRequest)
-            }
-        } catch let error as CancellationError {
-            throw error
-        } catch let error as WebRPCError where error.kind == .transactionSimulationFailed {
-            // The relayer refused to dispatch a reverting transaction (7314): WaaS closed it as
-            // failed and never sent it, so this is a request failure, not an unconfirmed write.
-            throw error
-        } catch let error as WebRPCError
-            where Self.isExecuteRefusedBeforeSubmission(error, network: feeBalanceNetwork) {
-            // WaaS refused it before submitting anything, so this is a request failure: its
-            // credential middleware rejects a bad signature (7201), an exceeded usage limit (7205)
-            // or a stale nonce (7206, still rejected after the transport's resends) before Execute
-            // runs, and `Unauthorized` (7207) comes from that middleware or from Execute's access
-            // checks, which also run before submission. For Tron, the re-pricing refusals too.
-            throw error
-        } catch where sendRecord.failedBeforeSending {
-            // It failed before it was sent (signing failed, or its deadline passed while it waited
-            // for its turn), so WaaS never saw it.
-            throw error
-        } catch {
-            let sdkError = toOMSWalletError(error, operation: .walletExecute)
-            throw OMSWalletError(
-                code: .transactionExecutionUnconfirmed,
-                message: "Transaction execution failed before status could be confirmed",
-                operation: .walletExecute,
-                status: sdkError.status,
-                txnId: prepareResponse.txnId,
-                retryable: false,
-                upstreamError: sdkError.upstreamError,
-                underlyingError: sdkError
-            )
-        }
+        let executeResponse = try await executeWithResends(executeRequest)
         if !waitForStatus {
             return SendTransactionResponse(
                 txnId: prepareResponse.txnId,
@@ -934,4 +979,39 @@ private func formatTokenAmount(_ value: String?, decimals: Int?) -> String? {
     guard let value else { return nil }
     guard let decimals else { return value }
     return (try? formatUnits(value: value, decimals: decimals)) ?? value
+}
+
+/// Validates a `maxBurn` cap: a positive decimal number of sun, without leading zeros.
+func tronMaxBurnRequest(_ maxBurn: String?) throws -> String? {
+    guard let maxBurn else {
+        return nil
+    }
+    guard isCanonicalDecimal(maxBurn), maxBurn != "0" else {
+        throw OMSWalletError(code: .validationError, message: "maxBurn must be a positive decimal number of sun")
+    }
+    return maxBurn
+}
+
+/// WaaS applied the cap only if the quote carries `maxBurn`; an enclave without the feature ignores
+/// the request field. Nothing has been sent yet, so a quote that does not prove the cap stops here.
+func requireTronMaxBurnFits(_ prepared: PrepareResponse, maxBurn: String?) throws {
+    guard let maxBurn else {
+        return
+    }
+    guard let quoted = prepared.maxBurn, isCanonicalDecimal(quoted) else {
+        throw OMSWalletError(code: .invalidResponse, message: "WaaS did not confirm the maxBurn cap; nothing was sent")
+    }
+    // Both are canonical decimals: the longer is larger, and equal lengths compare as text.
+    if quoted.count > maxBurn.count || (quoted.count == maxBurn.count && quoted > maxBurn) {
+        throw OMSWalletError(
+            code: .invalidResponse,
+            message: "WaaS quoted a worst-case burn of \(quoted) sun, above the maxBurn cap of \(maxBurn); nothing was sent"
+        )
+    }
+}
+
+private func isCanonicalDecimal(_ value: String) -> Bool {
+    !value.isEmpty
+        && value.utf8.allSatisfy { $0 >= 48 && $0 <= 57 }
+        && (value == "0" || !value.hasPrefix("0"))
 }

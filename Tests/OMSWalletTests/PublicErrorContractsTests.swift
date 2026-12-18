@@ -370,7 +370,11 @@ import Testing
     expiredFixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
     expiredFixture.client.sessionExpiresAt = "2025-01-01T00:00:00Z"
     expiredFixture.client.sessionAuth = .email(OMSWalletEmailSessionAuth(email: "user@example.com"))
-    expiredFixture.transport.enqueueWebRPCBadRoute(for: WaasAPI.GetCredential.urlPath)
+    expiredFixture.transport.enqueueRawHTTPError(
+        statusCode: 400,
+        body: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8),
+        for: WaasAPI.GetCredential.urlPath
+    )
 
     await expectPublicError(
         try await expiredFixture.client.signMessage(network: .polygon, message: "hello"),
@@ -557,7 +561,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
             operation: .walletSignMessage,
             message: "Precondition failed; try again with a higher nonce value",
             status: 412,
-            retryable: false,
+            retryable: true,
             upstreamError: upstream(
                 service: .waas,
                 name: "PreconditionFailed",
@@ -888,11 +892,15 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
         ),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
-    fixture.transport.enqueueRawHTTPError(
-        statusCode: 502,
-        body: Data("<html>Bad Gateway</html>".utf8),
-        for: WaasAPI.Execute.urlPath
-    )
+    // No answer WaaS could have sent: the same txnId is sent again three times, then left
+    // unconfirmed.
+    for _ in 0..<4 {
+        fixture.transport.enqueueRawHTTPError(
+            statusCode: 502,
+            body: Data("<html>Bad Gateway</html>".utf8),
+            for: WaasAPI.Execute.urlPath
+        )
+    }
 
     await expectPublicError(
         try await fixture.client.sendTransaction(
@@ -915,6 +923,10 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
             )
         )
     )
+    #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 4)
+    for index in 0..<4 {
+        #expect(try fixture.transport.requestObject(for: WaasAPI.Execute.urlPath, at: index)["txnId"] as? String == "txn-execute")
+    }
 }
 
 @Test func TestPublicErrorContractsSimulationRevertedExecuteIsRequestFailure() async throws {
@@ -995,7 +1007,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
             operation: .walletSendTransaction,
             message: "Precondition failed; try again with a higher nonce value",
             status: 412,
-            retryable: false,
+            retryable: true,
             upstreamError: upstream(
                 service: .waas,
                 name: "PreconditionFailed",

@@ -3,12 +3,12 @@ import Foundation
 /// Orders requests signed with the wallet session's credential: one at a time per signing
 /// credential, in the order they arrive, the SDK's own expiry reads (`GetCredential`) included.
 /// WaaS accepts a request only when its nonce exceeds the last one it accepted for the credential,
-/// an atomic conditional write (`:nonce > LastNonce`, waas v1.2.0 data/credential.go:741,837,894).
+/// an atomic conditional write.
 /// Requests in flight together can reach it out of order and be rejected with 7206; one at a time,
 /// each nonce is taken after the previous request completed, so none is. Nonces of different
 /// credentials are independent, so a new sign-in's requests do not wait behind a request of the
 /// credential it replaced. Other processes using the same credential are not covered, so the
-/// transport still resends a 7206.
+/// transport still resends a 7206 (see `SessionCredentialTransport.maxStaleNonceRetries`).
 final class SignedRequestGate: @unchecked Sendable {
     private struct Queue {
         var isHeld = false
@@ -205,11 +205,22 @@ private final class SignedRequestRace: @unchecked Sendable {
 /// by `requestDeadlineSeconds`, and reports each response to the session, which ends itself when
 /// WaaS rejects its credential.
 struct SessionCredentialTransport: WebRPCTransport {
-    /// How many times a request that WaaS rejected with `PreconditionFailed` (7206, its nonce was
-    /// not above the last one accepted) is signed again with a fresh nonce and resent. WaaS rejects
-    /// it in its credential middleware before any handler runs, so even a rejected `Execute` had
-    /// no effect.
+    /// How many times a request that WaaS answered with `PreconditionFailed` (7206) is signed again
+    /// with a fresh nonce and resent. 7206 means a nonce not above the last one accepted, which
+    /// requests from elsewhere can cause, or an account or binding that changed while the request
+    /// ran. Both end the request before it takes effect, except on the methods in
+    /// `notResentOnPreconditionFailed`.
     static let maxStaleNonceRetries = 2
+    /// The wait before the first resend; each later one waits twice as long.
+    static let resendBackoffSeconds: TimeInterval = 0.1
+    /// Methods whose 7206 can follow a committed effect: WaaS stores the new wallet before it grants
+    /// the caller access, and that grant can fail with 7206. Resending would create a second wallet,
+    /// or report an imported key as already imported.
+    static let notResentOnPreconditionFailed: Set<String> = [
+        WaasAPI.CreateWallet.urlPath,
+        WaasAPI.ClaimWallet.urlPath,
+        WaasAPI.ImportWallet.urlPath
+    ]
 
     /// Signs and sends one request; each call takes a fresh nonce.
     let base: any WebRPCTransport
@@ -304,9 +315,14 @@ struct SessionCredentialTransport: WebRPCTransport {
             var retries = 0
             while true {
                 response = try await base.post(baseURL: baseURL, path: path, body: body, headers: headers)
-                guard retries < Self.maxStaleNonceRetries, Self.isStaleNonceRejection(response) else {
+                guard retries < Self.maxStaleNonceRetries,
+                      !Self.notResentOnPreconditionFailed.contains(path),
+                      Self.isPreconditionFailed(response) else {
                     break
                 }
+                try await Task.sleep(
+                    nanoseconds: UInt64(Self.resendBackoffSeconds * pow(2, Double(retries)) * 1_000_000_000)
+                )
                 retries += 1
             }
         } catch {
@@ -323,7 +339,7 @@ struct SessionCredentialTransport: WebRPCTransport {
         return response
     }
 
-    private static func isStaleNonceRejection(_ response: WebRPCHTTPResponse) -> Bool {
+    private static func isPreconditionFailed(_ response: WebRPCHTTPResponse) -> Bool {
         guard response.statusCode == 412 else {
             return false
         }

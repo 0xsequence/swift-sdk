@@ -7,8 +7,6 @@ enum CredentialRefreshOutcome: @unchecked Sendable {
     /// The server reported the credential gone or expired, or its expiry has already passed; the
     /// session has been ended.
     case ended
-    /// The server has no `GetCredential` method, so the local expiry stays authoritative.
-    case unsupported
     /// The refresh failed for another reason (for example a network error); the session is kept.
     case unavailable(any Error)
     /// There was no session, or the session changed while the refresh was in flight.
@@ -78,23 +76,25 @@ extension WalletClient {
         // decides, unless its lifetime cap has passed too. Without its signing key, an earlier
         // launch already ended it (keeping the record as the sign-in hint), so it is replayed as
         // expired again. A key that cannot be read is not missing: the restore waits instead.
-        if isSessionExpired(storedSession) {
+        // A guest's session is restored even when it expired: its key signs in again
+        // (`reauthenticateGuest`), and its record is the guest's only way back to its wallet.
+        if isSessionExpired(storedSession), !storedWallet.auth.isGuest {
             guard storedWallet.expiryBounds?.hasPassed(at: currentDate()) != true else {
                 expireStoredSession(
                     storedSession,
-                    signerCredentialId: storedWallet.signerCredentialId,
+                    stored: storedWallet,
                     expectedRevision: expectedRevision
                 )
                 return
             }
-            switch credentialSession.signerKey() {
+            switch credentialSession.signerKey(slot: storedWallet.signerSlot) {
             case .unavailable:
                 deferRestore(afterFailedRetry: expectedRevision != nil)
                 return
             case .missing:
                 expireStoredSession(
                     storedSession,
-                    signerCredentialId: storedWallet.signerCredentialId,
+                    stored: storedWallet,
                     expectedRevision: expectedRevision
                 )
                 return
@@ -108,7 +108,14 @@ extension WalletClient {
             guard isExpectedRevisionLocked(expectedRevision) else {
                 return nil
             }
-            return credentialSession.restore()
+            let slotBefore = credentialSession.slot
+            let restoration = credentialSession.restore()
+            // A restored guest session signs with the guest key: the clients built at init hold
+            // the main key, which WaaS does not know for this session.
+            if credentialSession.slot != slotBefore {
+                installCredentialClients()
+            }
+            return restoration
         }
         let restoredWallet: WalletCredentialSession.WalletMetadata
         switch restoration {
@@ -185,7 +192,7 @@ extension WalletClient {
 
     /// A read that could not reach the wallet API keeps the session and is retried with backoff,
     /// each time once the app is active, so a session read offline is settled soon after the
-    /// network returns. Without `GetCredential` the local expiry is final.
+    /// network returns.
     private func readSessionExpiry(revision: UInt64) async {
         if case .unavailable = await refreshCredentialExpiry() {
             retrySessionRead(revision: revision)
@@ -310,16 +317,20 @@ extension WalletClient {
 
     private func expireStoredSession(
         _ session: WalletSessionSnapshot,
-        signerCredentialId: String,
+        stored: WalletCredentialSession.WalletMetadata,
         expectedRevision: UInt64? = nil
     ) {
         withSessionLock {
             guard isExpectedRevisionLocked(expectedRevision) else {
                 return
             }
-            try? credentialSession.clearSignerKeepingCredentials(ifCredentialId: signerCredentialId)
-            signedClient = signedClientFactory(credentialSession.signer)
-            authClient = authClientFactory(credentialSession.signer)
+            // Only a session upgraded from a guest ends here with the guest key, which then goes.
+            try? credentialSession.clearSignerKeepingCredentials(
+                ifCredentialId: stored.signerCredentialId,
+                slot: stored.signerSlot,
+                clearGuestKey: true
+            )
+            installCredentialClients()
             publishExpiredLocked(session)
         }
     }
@@ -356,6 +367,13 @@ extension WalletClient {
                   isSessionExpired(currentSession) else {
                 return false
             }
+            // A guest signs in again in the background; the call goes on and joins it if WaaS
+            // refuses the credential.
+            if divertGuestSessionEndLocked(revision: _sessionRevision, end: { [weak self] in
+                self?.endExpiredSession(currentSession)
+            }) {
+                return false
+            }
             clearActiveSessionForExpiryLocked()
             publishExpiredLocked(currentSession)
             return true
@@ -376,15 +394,18 @@ extension WalletClient {
         _sessionReadPending = false
         _sessionReadRetryAttempt = 0
         activePendingWalletSelection = nil
-        try? credentialSession.clearSignerKeepingCredentials(ifCredentialId: sessionCredentialId)
+        // A guest's key outlives its session; one upgraded from a guest goes with it.
+        try? credentialSession.clearSignerKeepingCredentials(
+            ifCredentialId: sessionCredentialId,
+            clearGuestKey: sessionAuth.map { !$0.isGuest } ?? false
+        )
         activeWallet = nil
         verifier = ""
         challenge = ""
         pendingEmailAuth = nil
         sessionExpiresAt = nil
         sessionAuth = nil
-        signedClient = signedClientFactory(credentialSession.signer)
-        authClient = authClientFactory(credentialSession.signer)
+        installCredentialClients()
     }
 
     /// Throws, after ending this client's session, when the keychain no longer holds the key the
@@ -442,7 +463,7 @@ extension WalletClient {
 
     /// Whether the signer still holds the key with `credentialId`. Checks for a key first, because
     /// reading the credential ID of a missing key would create one.
-    private func sessionSignerMatchesLocked(_ credentialId: String) throws -> Bool {
+    func sessionSignerMatchesLocked(_ credentialId: String) throws -> Bool {
         let signer = credentialSession.signer
         guard try signer.hasCredential() else {
             return false
@@ -468,6 +489,10 @@ extension WalletClient {
         activeWallet = nil
         sessionExpiresAt = nil
         sessionAuth = nil
+        if credentialSession.slot == .guest {
+            credentialSession.useSlot(.main)
+            installCredentialClients()
+        }
     }
 
     /// Publishes that `session` expired at its expiry.
@@ -527,8 +552,7 @@ extension WalletClient {
             guard isSessionExpired(session) else {
                 return .notExpired
             }
-            // Without `GetCredential` the local expiry is final.
-            if isCredentialRefreshUnsupportedLocked() || _sessionExpiryBounds?.hasPassed(at: currentDate()) == true {
+            if _sessionExpiryBounds?.hasPassed(at: currentDate()) == true {
                 return .end
             }
             return .read
@@ -550,6 +574,23 @@ extension WalletClient {
             guard isCurrentSessionSnapshotLocked(session), isSessionExpired(session) else {
                 return
             }
+            if divertGuestSessionEndLocked(revision: _sessionRevision, end: { [weak self] in
+                self?.endExpiredSession(session)
+            }) {
+                return
+            }
+            clearActiveSessionForExpiryLocked()
+            publishExpiredLocked(session)
+        }
+    }
+
+    /// Ends `session` as expired while it is still current and expired, without signing a guest in
+    /// again: for a guest whose silent sign-in failed.
+    func endExpiredSession(_ session: WalletSessionSnapshot) {
+        withSessionLock {
+            guard isCurrentSessionSnapshotLocked(session), isSessionExpired(session) else {
+                return
+            }
             clearActiveSessionForExpiryLocked()
             publishExpiredLocked(session)
         }
@@ -558,11 +599,18 @@ extension WalletClient {
     /// Before an operation uses a locally expired session, asks the server whether it extended
     /// the expiry. An extended session continues; an ended session throws `sessionExpired`; an
     /// unreachable server throws its error and keeps the session. A session past its lifetime cap
-    /// ends without a request. Without server support the caller's local expiry check applies as
-    /// before.
+    /// ends without a request.
     func refreshLocallyExpiredSession() async throws {
         guard let session = currentSessionSnapshot(), isSessionExpired(session) else {
             return
+        }
+        // A guest's key signs in again instead of asking whether WaaS extended the credential.
+        if session.auth.isGuest {
+            if await reauthenticateGuest() {
+                return
+            }
+            endExpiredSession(session)
+            throw OMSWalletError.sessionExpired()
         }
         if withSessionLock({ _sessionExpiryBounds?.hasPassed(at: currentDate()) == true }) {
             expireSessionFromTimer(session)
@@ -571,7 +619,7 @@ extension WalletClient {
         // A missing or replaced signer key ends the session without a request (see
         // `endSessionWithReplacedSignerLocked`): as expired here, since the expiry passed.
         switch await refreshCredentialExpiry() {
-        case .refreshed, .unsupported, .superseded:
+        case .refreshed, .superseded:
             return
         case .ended:
             throw OMSWalletError.sessionExpired()
@@ -605,9 +653,6 @@ extension WalletClient {
                 }
                 return .outcome(.superseded)
             }
-            guard !isCredentialRefreshUnsupportedLocked() else {
-                return .outcome(.unsupported)
-            }
             guard currentSessionLocked() != nil else {
                 return .outcome(.superseded)
             }
@@ -618,8 +663,6 @@ extension WalletClient {
                 let outcome: CredentialRefreshOutcome
                 do {
                     let response = try await client.getCredential()
-                    // The server has the method, whatever an earlier read reported.
-                    self?.withSessionLock { self?._credentialRefreshUnsupportedAt = nil }
                     outcome = self?.applyRefreshedCredentialExpiry(
                         response.credential.expiresAt,
                         revision: revision
@@ -639,15 +682,6 @@ extension WalletClient {
         case .outcome(let outcome):
             return outcome
         }
-    }
-
-    /// Whether a `WebrpcBadRoute` from `GetCredential` within the cooldown still marks refreshes
-    /// unsupported.
-    func isCredentialRefreshUnsupportedLocked() -> Bool {
-        guard let unsupportedAt = _credentialRefreshUnsupportedAt else {
-            return false
-        }
-        return currentDate().timeIntervalSince(unsupportedAt) < Self.credentialRefreshUnsupportedCooldownSeconds
     }
 
     private func finishCredentialRefresh(_ id: UUID) {
@@ -691,7 +725,12 @@ extension WalletClient {
             _lastCredentialRefreshAt = currentDate()
             guard !isSessionExpired(session) else {
                 // The server's expiry has already passed by the local clock; end it as local
-                // expiry does rather than refreshing again.
+                // expiry does rather than refreshing again. A guest signs in again instead.
+                if divertGuestSessionEndLocked(revision: revision, end: { [weak self] in
+                    self?.endExpiredSession(session)
+                }) {
+                    return .superseded
+                }
                 clearActiveSessionForExpiryLocked()
                 publishExpiredLocked(session)
                 return .expired
@@ -722,11 +761,6 @@ extension WalletClient {
             endSessionRejectedByServer(revision: revision)
             return wasSessionRejectedByServer(revision) ? .ended : .superseded
         }
-        if let webRPCError = error as? WebRPCError,
-           webRPCError.kind == .webrpcBadRoute || webRPCError.error == "WebrpcBadRoute" {
-            withSessionLock { _credentialRefreshUnsupportedAt = currentDate() }
-            return .unsupported
-        }
         return .unavailable(error)
     }
 
@@ -734,7 +768,7 @@ extension WalletClient {
     /// `credentialRefreshIntervalSeconds` old.
     func refreshCredentialExpiryInBackgroundIfStale() {
         let isStale = withSessionLock { () -> Bool in
-            guard !isCredentialRefreshUnsupportedLocked(), currentSessionLocked() != nil else {
+            guard currentSessionLocked() != nil else {
                 return false
             }
             guard let lastRefresh = _lastCredentialRefreshAt else {
@@ -782,6 +816,20 @@ extension WalletClient {
     /// expired, unless a newer sign-in or sign-out already replaced it.
     func endSessionRejectedByServer(revision: UInt64) {
         withSessionLock {
+            guard _sessionRevision == revision, currentSessionLocked() != nil else {
+                return
+            }
+            if divertGuestSessionEndLocked(revision: revision, end: { [weak self] in
+                self?.endSessionRejectedByServerWithoutGuestReauth(revision: revision)
+            }) {
+                return
+            }
+            endSessionRejectedByServerWithoutGuestReauth(revision: revision)
+        }
+    }
+
+    private func endSessionRejectedByServerWithoutGuestReauth(revision: UInt64) {
+        withSessionLock {
             guard _sessionRevision == revision, let session = currentSessionLocked() else {
                 return
             }
@@ -807,15 +855,21 @@ extension WalletClient {
         do {
             return try await runOMSWalletOperation(operation, body)
         } catch let error as OMSWalletError {
+            // A guest whose credential WaaS refused signs in again: the call fails with WaaS's
+            // answer once that finished, and a retry uses the new credential.
+            if isCredentialRejectedByServer(error), let guestReauthentication = withSessionLock({ _guestReauthentication }) {
+                _ = await guestReauthentication.value
+            }
             guard let sessionRevision,
                   isCredentialRejectedByServer(error),
                   wasSessionRejectedByServer(sessionRevision) else {
                 throw error
             }
-            // WaaS rejects the credential before Execute runs, so a rejected Execute sent nothing
-            // and is reported as session expired. Status polling after a submitted transaction
-            // keeps its txnId; observers still learn that the session ended.
-            if error.code == .transactionStatusLookupFailed {
+            // WaaS rejects the credential before Execute runs, so a first Execute it rejected sent
+            // nothing and is reported as session expired. A rejected resend, and status polling
+            // after a submitted transaction, keep their txnId; observers still learn that the
+            // session ended.
+            if error.code == .transactionStatusLookupFailed || error.code == .transactionExecutionUnconfirmed {
                 throw error
             }
             throw OMSWalletError(
@@ -903,15 +957,21 @@ extension WalletClient {
                     self._cancelDeferredRestore?()
                     self._cancelDeferredRestore = nil
                     self.activePendingWalletSelection = nil
-                    try self.credentialSession.clear()
+                    // The guest key outlives a guest session: it is the guest's only way back in.
+                    // Once the guest was upgraded it is an ordinary session key, and goes with it.
+                    let clearGuestKey = self.credentialSession.slot == .guest
+                        && self.sessionAuth.map { !$0.isGuest } == true
+                    self._guestReauthentication?.cancel()
+                    self._guestReauthentication = nil
+                    self._pendingEmailLink = nil
+                    try self.credentialSession.clear(clearGuestKey: clearGuestKey)
                     self.activeWallet = nil
                     self.verifier = ""
                     self.challenge = ""
                     self.pendingEmailAuth = nil
                     self.sessionExpiresAt = nil
                     self.sessionAuth = nil
-                    self.signedClient = self.signedClientFactory(self.credentialSession.signer)
-                    self.authClient = self.authClientFactory(self.credentialSession.signer)
+                    self.installCredentialClients()
                     self.publishSessionChangeLocked(.signedOut)
                     return true
                 }
@@ -968,12 +1028,12 @@ extension WalletClient {
             let walletId = try await requireActiveWalletId()
             try requireActiveCredential()
             try await requireActiveWalletType(.ethereum)
-            try validateSmartSessionGrants(grants)
+            let entries = try validateSmartSessionGrants(grants)
             let response = try await signedClient.authorizeRemoteAccess(
                 AuthorizeRemoteAccessRequest(
                     credentialId: credentialId,
                     walletId: walletId,
-                    grants: Grants(entries: grants.map(\.waasValue)),
+                    grants: Grants(entries: entries),
                     expiry: expiresAt,
                     chainId: network.waasChainId,
                     sessionId: sessionId
@@ -1069,12 +1129,20 @@ extension WalletClient {
             try await requireSameActiveWalletSession(walletId)
             return try response.entries.map { entry in
                 guard let grant = entry.grant.sdkValue,
-                      entry.used.map(isCanonicalUnsignedDecimal) ?? true else {
+                      entry.used.map(isCanonicalUnsignedDecimal) ?? true,
+                      entry.window?.used.map(isCanonicalUnsignedDecimal) ?? true else {
                     throw DecodingError.dataCorrupted(
                         DecodingError.Context(codingPath: [], debugDescription: "Session usage contains an invalid grant")
                     )
                 }
-                return SmartSessionGrantUsage(grant: grant, used: entry.used)
+                return SmartSessionGrantUsage(
+                    grant: grant,
+                    used: entry.used,
+                    uses: entry.uses,
+                    window: entry.window.map {
+                        SmartSessionWindowUsage(index: $0.index, uses: $0.uses, used: $0.used)
+                    }
+                )
             }
         }
     }
@@ -1106,6 +1174,14 @@ extension WalletClient {
         try await runSessionOperation(.walletRevokeAccess) {
             let walletId = try await requireActiveWalletId()
             try requireActiveCredential()
+            // A guest wallet's only direct binding is the guest key's own; revoking it loses the
+            // wallet, since WaaS locks the key out until its record expires.
+            if sessionId == nil, sessionAuth?.isGuest == true {
+                throw OMSWalletError(
+                    code: .validationError,
+                    message: "A guest cannot revoke its own access: the guest wallet would be lost. Use signOut to keep it or deleteGuestAccount to discard it."
+                )
+            }
             let params = RevokeAccessRequest(
                 targetCredentialId: credentialId,
                 walletId: walletId,
@@ -1131,14 +1207,17 @@ extension WalletClient {
         try requireActiveCredential()
     }
 
-    private func validateSmartSessionGrants(_ grants: [SmartSessionGrant]) throws {
+    /// Checks the shape of each grant only; WaaS enforces the rules (limits, constraint types,
+    /// domain pins) and answers a grant it refuses with `InvalidRequest`.
+    private func validateSmartSessionGrants(_ grants: [SmartSessionGrant]) throws -> [WaasGenerated.Grant] {
         guard !grants.isEmpty else {
             throw OMSWalletError(code: .validationError, message: "At least one grant is required")
         }
-        for grant in grants {
+        return try grants.map { grant in
             switch grant {
             case .nativeTransfer(let to, let limit):
-                guard isEthereumAddressValue(to), isCanonicalUnsignedDecimal(limit) else {
+                guard to.map({ !$0.isEmpty && $0.allSatisfy(isEthereumAddressValue) }) ?? true,
+                      isCanonicalUnsignedDecimal(limit) else {
                     throw OMSWalletError(code: .validationError, message: "Invalid native transfer grant")
                 }
             case .erc20Transfer(let token, let to, let limit, _):
@@ -1147,7 +1226,21 @@ extension WalletClient {
                       isCanonicalUnsignedDecimal(limit) else {
                     throw OMSWalletError(code: .validationError, message: "Invalid ERC-20 transfer grant")
                 }
+            case .contractCall(let to, let signature, _):
+                guard isEthereumAddressValue(to), !signature.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    throw OMSWalletError(code: .validationError, message: "Invalid contract call grant")
+                }
+            case .typedDataSign(let typedDataSign):
+                guard case .object = typedDataSign.types, !typedDataSign.primaryType.isEmpty else {
+                    throw OMSWalletError(code: .validationError, message: "Invalid typed data grant")
+                }
+            case .unknown(let kind):
+                throw OMSWalletError(code: .validationError, message: "Unsupported grant kind: \(kind)")
             }
+            guard let waasValue = grant.waasValue else {
+                throw OMSWalletError(code: .validationError, message: "Unsupported grant")
+            }
+            return waasValue
         }
     }
 }

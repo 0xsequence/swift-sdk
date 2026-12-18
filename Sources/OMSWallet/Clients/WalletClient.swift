@@ -5,6 +5,14 @@ struct PendingEmailAuth: Sendable {
     let sessionLifetimeSeconds: UInt32
 }
 
+struct PendingEmailLink: Sendable {
+    let verifier: String
+    let challenge: String
+    let walletIds: [String]
+    let email: String
+    let revision: UInt64
+}
+
 @available(macOS 12.0, iOS 15.0, *)
 public final class WalletClient: @unchecked Sendable {
     typealias SessionChangeObserver = @MainActor @Sendable (OMSWalletSessionChangeEvent) -> Void
@@ -14,6 +22,8 @@ public final class WalletClient: @unchecked Sendable {
     /// published as `walletChanged` when a wallet was active before, and as `signedIn` otherwise.
     enum SessionChange {
         case activation
+        /// Another identity took over the session (a guest upgraded by linking an account).
+        case signedIn
         case restored
         case expiryUpdated
         case signedOut
@@ -37,14 +47,13 @@ public final class WalletClient: @unchecked Sendable {
     /// The longest the expiry timer sleeps at once (about 100 years, well below 2^63 nanoseconds);
     /// a later expiry is checked again when it wakes.
     static let sessionExpiryMaxTimerDelaySeconds: TimeInterval = 100 * 365 * 24 * 60 * 60
-    /// How long after WaaS answers `GetCredential` with `WebrpcBadRoute` the SDK keeps treating the
-    /// local expiry as final before asking again: a server without the method is not asked on every
-    /// trigger, and one routing error does not disable refreshes for good.
-    static let credentialRefreshUnsupportedCooldownSeconds: TimeInterval = 15 * 60
     /// Sleeps for the given seconds; a cancelled task wakes early.
     static let sleep: @Sendable (TimeInterval) async -> Void = { seconds in
         try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
     }
+
+    /// Waits between resends of an Execute whose outcome is unknown; tests shorten it.
+    var executeResendDelay: @Sendable (TimeInterval) async -> Void = WalletClient.sleep
 
     static let defaultTransactionStatusPollTimeoutMs: UInt64 = 60_000
     static let defaultFastTransactionStatusPollIntervalMs: UInt64 = 400
@@ -62,7 +71,10 @@ public final class WalletClient: @unchecked Sendable {
         }
     }
     var publicClient: WaasPublicClient
-    private(set) var walletImportClient: WaasClient?
+    private var _walletImportClient: WaasClient?
+    var walletImportClient: WaasClient? {
+        withSessionLock { _walletImportClient }
+    }
     private var _authClient: WaasClient
     var authClient: WaasClient {
         get {
@@ -81,6 +93,8 @@ public final class WalletClient: @unchecked Sendable {
     let publishableKeyHolder: PublishableKeyHolder
     
     let projectId: String
+    /// What must accept the enclave measurement of attested responses; see `OMSWallet`.
+    let attestationPolicy: OMSWalletAttestationPolicy
     let environment: OMSWalletEnvironment
     let credentialSession: WalletCredentialSession
     let oidcRedirectAuthStore: any OIDCRedirectAuthStore
@@ -88,6 +102,7 @@ public final class WalletClient: @unchecked Sendable {
     let oidcNonceGenerator: () throws -> String
     let signedClientFactory: (any CredentialSigner) -> WaasClient
     let authClientFactory: (any CredentialSigner) -> WaasClient
+    let walletImportClientFactory: ((any CredentialSigner) -> WaasClient)?
     let currentDate: () -> Date
     /// Runs the session read once the app is in the foreground (`ForegroundActivation`).
     let runWhenActive: (@escaping @Sendable () -> Void) -> ForegroundActivation.Cancel
@@ -165,9 +180,6 @@ public final class WalletClient: @unchecked Sendable {
         revision: UInt64,
         task: Task<CredentialRefreshOutcome, Never>
     )?
-    /// When the server last reported it has no `GetCredential` method (`WebrpcBadRoute`); refreshes
-    /// are skipped until `credentialRefreshUnsupportedCooldownSeconds` later, then probed again.
-    var _credentialRefreshUnsupportedAt: Date?
     /// When the request that last gave the active session's expiry completed: the sign-in, or the
     /// last successful `GetCredential`. `nil` after a restore until a read succeeds.
     var _lastCredentialRefreshAt: Date?
@@ -184,6 +196,10 @@ public final class WalletClient: @unchecked Sendable {
     var _sessionSignerCredentialId: String?
     /// In registration order.
     private var _sessionChangeObservers: [SessionChangeObserverRegistration] = []
+    /// The silent guest sign-in in flight, shared by every caller that needs it.
+    var _guestReauthentication: Task<Bool, Never>?
+    /// The email link `startEmailLink` started, until `completeEmailLink` uses it.
+    var _pendingEmailLink: PendingEmailLink?
     private var _verifier = ""
     private var _challenge = ""
     private var _pendingEmailAuth: PendingEmailAuth?
@@ -295,9 +311,12 @@ public final class WalletClient: @unchecked Sendable {
         publishableKey: String,
         projectId: String,
         environment: OMSWalletEnvironment,
-        walletImportTrustedPcr0s: Set<String>
+        walletImportTrustedPcr0s: Set<String>,
+        attestationPolicy: OMSWalletAttestationPolicy = .pinned,
+        endorsement: EndorsementConfig? = nil
     ) {
         self.projectId = projectId
+        self.attestationPolicy = attestationPolicy
         self.environment = environment
         let publishableKeyHolder = PublishableKeyHolder(publishableKey)
         self.publishableKeyHolder = publishableKeyHolder
@@ -326,11 +345,14 @@ public final class WalletClient: @unchecked Sendable {
                 projectId: projectId,
                 environment: environment,
                 signer: signer,
-                trustedPcr0s: walletImportTrustedPcr0s
+                trustedPcr0s: walletImportTrustedPcr0s,
+                attestationPolicy: attestationPolicy,
+                endorsement: endorsement
             )
         }
         self.authClientFactory = makeAttestedClient
-        self.walletImportClient = makeAttestedClient(credentialSession.signer)
+        self.walletImportClientFactory = makeAttestedClient
+        self._walletImportClient = makeAttestedClient(credentialSession.signer)
 
         self._activeWallet = nil
         self._sessionExpiresAt = nil
@@ -368,9 +390,11 @@ public final class WalletClient: @unchecked Sendable {
         runWhenProtectedDataAvailable: @escaping (Bool, @escaping @Sendable () -> Void) -> ForegroundActivation.Cancel =
             ForegroundActivation.runWhenProtectedDataAvailable,
         walletImportClient: WaasClient? = nil,
+        walletImportClientFactory: ((any CredentialSigner) -> WaasClient)? = nil,
         authClient: WaasClient? = nil
     ) {
         self.projectId = projectId
+        self.attestationPolicy = .pinned
         self.environment = environment
         let publishableKeyHolder = PublishableKeyHolder(publishableKey)
         self.publishableKeyHolder = publishableKeyHolder
@@ -392,7 +416,9 @@ public final class WalletClient: @unchecked Sendable {
         self._sessionAuth = nil
         self.credentialSession = credentialSession
         self._signedClient = signedClient
-        self.walletImportClient = walletImportClient
+        self.walletImportClientFactory = walletImportClientFactory
+            ?? walletImportClient.map { walletImportClient in { _ in walletImportClient } }
+        self._walletImportClient = walletImportClient ?? walletImportClientFactory?(credentialSession.signer)
         self._authClient = authClient ?? signedClient
         self.publicClient = publicClient
         self.indexerClient = indexerClient ?? IndexerClient(
@@ -409,7 +435,7 @@ public final class WalletClient: @unchecked Sendable {
     /// session.
     private func observeSessionCredentialClients() {
         _signedClient = observingSessionCredential(_signedClient)
-        walletImportClient = walletImportClient.map(observingSessionCredential)
+        _walletImportClient = _walletImportClient.map(observingSessionCredential)
         _authClient = observingSessionCredential(_authClient)
     }
 
@@ -481,6 +507,8 @@ public final class WalletClient: @unchecked Sendable {
                 event = .restored(wallet: wallet, session: session)
             case .expiryUpdated:
                 event = .expiryUpdated(wallet: wallet, session: session)
+            case .signedIn:
+                event = .signedIn(wallet: wallet, session: session)
             case .activation, .signedOut, .expired:
                 event = previous.wallet == nil
                     ? .signedIn(wallet: wallet, session: session)
@@ -714,7 +742,9 @@ public final class WalletClient: @unchecked Sendable {
         projectId: String,
         environment: OMSWalletEnvironment,
         signer: any CredentialSigner,
-        trustedPcr0s: Set<String>
+        trustedPcr0s: Set<String>,
+        attestationPolicy: OMSWalletAttestationPolicy,
+        endorsement: EndorsementConfig?
     ) -> WaasClient {
         WaasClient(
             baseURL: environment.walletApiUrl,
@@ -722,7 +752,9 @@ public final class WalletClient: @unchecked Sendable {
                 publishableKey: publishableKey,
                 scope: projectId,
                 signer: signer,
-                trustedPcr0s: trustedPcr0s
+                trustedPcr0s: trustedPcr0s,
+                attestationPolicy: attestationPolicy,
+                endorsement: endorsement
             ),
             headers: { [:] }
         )
@@ -749,5 +781,18 @@ public final class OMSWalletSessionChangeObservation: @unchecked Sendable {
         self.onCancel = nil
         lock.unlock()
         onCancel?()
+    }
+}
+
+@available(macOS 12.0, iOS 15.0, *)
+extension WalletClient {
+    /// Rebuilds every client that signs with the session credential for the current signer slot,
+    /// so none keeps signing with the other slot's key (the main and guest keys differ).
+    func installCredentialClients() {
+        withSessionLock {
+            signedClient = signedClientFactory(credentialSession.signer)
+            authClient = authClientFactory(credentialSession.signer)
+            _walletImportClient = walletImportClientFactory.map { observingSessionCredential($0(credentialSession.signer)) }
+        }
     }
 }

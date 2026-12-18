@@ -38,16 +38,24 @@ extension WalletClient {
             var plaintext = try WalletImportValidation.plaintext(privateKey)
             defer { plaintext.resetBytes(in: plaintext.indices) }
 
-            let recipient = try await getWalletImportRecipientKeyUnchecked(
-                cipherSuite: .p256Sha256Aes256Gcm
-            )
+            // Post-quantum X-Wing where CryptoKit has it (iOS 26, macOS 26); P-256 below. The suite
+            // is chosen by the OS alone, never by a server answer, so nothing can downgrade it.
+            let cipherSuite: WalletImportCipherSuite
+            if #available(iOS 26.0, macOS 26.0, *) {
+                cipherSuite = .mlkem768X25519Sha256Aes256Gcm
+            } else {
+                cipherSuite = .p256Sha256Aes256Gcm
+            }
+            let recipient = try await getWalletImportRecipientKeyUnchecked(cipherSuite: cipherSuite)
             guard let recipientPublicKey = Data(base64Encoded: recipient.publicKey) else {
                 throw OMSWalletError(code: .validationError, message: "recipient publicKey must be canonical base64")
             }
-            let sealed = try P256HPKE.seal(
-                recipientPublicKey: recipientPublicKey,
-                plaintext: plaintext
-            )
+            let sealed: (encapsulatedKey: Data, ciphertext: Data)
+            if #available(iOS 26.0, macOS 26.0, *) {
+                sealed = try XWingHPKE.seal(recipientPublicKey: recipientPublicKey, plaintext: plaintext)
+            } else {
+                sealed = try P256HPKE.seal(recipientPublicKey: recipientPublicKey, plaintext: plaintext)
+            }
             let wallet = try await requestImportWallet(
                 walletType: privateKey.walletType,
                 keyMaterial: EncryptedWalletImportKeyMaterial(
@@ -131,7 +139,9 @@ extension WalletClient {
             field: "keyMaterial.ciphertext"
         )
         let client = try requireWalletImportClient()
-        let response = try await client.importWallet(
+        let response: WaasGenerated.ImportWalletResponse
+        do {
+            response = try await client.importWallet(
             ImportWalletRequest(
                 networkFamily: walletType.waasNetworkFamily,
                 format: .privateKey,
@@ -144,6 +154,9 @@ extension WalletClient {
                 reference: reference
             )
         )
+        } catch {
+            throw WalletOutcomeUnconfirmedError.wrapping(error, action: "imported")
+        }
         let wallet = try response.wallet.sdkValue
         guard wallet.type == walletType else {
             throw OMSWalletError(code: .invalidResponse, message: "Imported wallet network family does not match the request")

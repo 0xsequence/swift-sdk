@@ -16,6 +16,20 @@ public enum OMSWalletErrorCode: String, Sendable {
     case storageError = "OMS_STORAGE_ERROR"
     case attestationVerificationFailed = "OMS_ATTESTATION_VERIFICATION_FAILED"
     case walletAddressAlreadyImported = "OMS_WALLET_ADDRESS_ALREADY_IMPORTED"
+    /// WaaS answered `CreateWallet`, `ClaimWallet` or `ImportWallet` with `PreconditionFailed`
+    /// (7206) after it may have stored the wallet: list the account's wallets before trying again.
+    case walletOutcomeUnconfirmed = "OMS_WALLET_OUTCOME_UNCONFIRMED"
+    /// Linking or unlinking an account needs a sign-in less than 10 minutes old (WaaS 7209). Sign
+    /// in again, then retry.
+    case stepUpRequired = "OMS_STEP_UP_REQUIRED"
+    /// The project's guard co-signer refused the transaction or signature (WaaS 7315).
+    case guardRejected = "OMS_GUARD_REJECTED"
+    /// The project's guard co-signer could not be reached (WaaS 7316); nothing was signed or sent.
+    case guardUnavailable = "OMS_GUARD_UNAVAILABLE"
+    /// WaaS answered that the guest's saved wallet is gone or no longer owned by this device's guest
+    /// key (7300 or 7301), for example after the guest was upgraded on another device. Sign in with
+    /// the linked account, or call `deleteGuestAccount()` to start a new guest.
+    case guestWalletUnreachable = "OMS_GUEST_WALLET_UNREACHABLE"
 }
 
 public enum OMSWalletOperation: String, Sendable {
@@ -36,6 +50,15 @@ public enum OMSWalletOperation: String, Sendable {
     case walletImportEncryptedWallet = "wallet.importEncryptedWallet"
     case walletListWallets = "wallet.listWallets"
     case walletSignOut = "wallet.signOut"
+    case walletSignInAsGuest = "wallet.signInAsGuest"
+    case walletDeleteGuestAccount = "wallet.deleteGuestAccount"
+    case walletListAccounts = "wallet.listAccounts"
+    case walletStartEmailLink = "wallet.startEmailLink"
+    case walletCompleteEmailLink = "wallet.completeEmailLink"
+    case walletLinkOidcIdToken = "wallet.linkOidcIdToken"
+    case walletStartOIDCRedirectLink = "wallet.startOidcRedirectLink"
+    case walletHandleOIDCRedirectLinkCallback = "wallet.handleOidcRedirectLinkCallback"
+    case walletUnlinkAccount = "wallet.unlinkAccount"
     case walletListAccess = "wallet.listAccess"
     case walletListAccessPage = "wallet.listAccessPage"
     case walletListAccessPages = "wallet.listAccessPages"
@@ -247,6 +270,19 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
         return webRPCError.toOMSWalletError(operation: operation)
     }
 
+    if let unconfirmed = error as? WalletOutcomeUnconfirmedError {
+        let upstream = toOMSWalletError(unconfirmed.underlying, operation: operation)
+        return OMSWalletError(
+            code: .walletOutcomeUnconfirmed,
+            message: "WaaS may have \(unconfirmed.action) the wallet; list the account's wallets before trying again",
+            operation: operation,
+            status: upstream.status,
+            retryable: false,
+            upstreamError: upstream.upstreamError,
+            underlyingError: unconfirmed.underlying
+        )
+    }
+
     if let transportError = error as? WebRPCTransportError {
         if let attestationMessage = transportError.attestationVerificationMessage {
             return OMSWalletError(
@@ -330,6 +366,30 @@ private extension WebRPCError {
             )
         }
 
+        if kind == .stepUpRequired {
+            return OMSWalletError(
+                code: .stepUpRequired,
+                message: normalizedMessage,
+                operation: operation,
+                status: normalizedStatus,
+                retryable: false,
+                upstreamError: upstreamError,
+                underlyingError: self
+            )
+        }
+
+        if kind == .guardRejected || kind == .guardUnavailable {
+            return OMSWalletError(
+                code: kind == .guardRejected ? .guardRejected : .guardUnavailable,
+                message: normalizedMessage,
+                operation: operation,
+                status: normalizedStatus,
+                retryable: kind == .guardUnavailable,
+                upstreamError: upstreamError,
+                underlyingError: self
+            )
+        }
+
         if isHttpWebRPCError(status: normalizedStatus) {
             return OMSWalletError(
                 code: .httpError,
@@ -358,7 +418,8 @@ private extension WebRPCError {
             message: normalizedMessage,
             operation: operation,
             status: normalizedStatus,
-            retryable: normalizedStatus.map { $0 >= 500 } ?? true,
+            // 7206 after the SDK's own resends: a nonce or account conflict a later attempt can clear.
+            retryable: kind == .preconditionFailed || (normalizedStatus.map { $0 >= 500 } ?? true),
             upstreamError: upstreamError,
             underlyingError: self
         )
@@ -496,6 +557,22 @@ private extension WebRPCTransportError {
             message: message,
             status: nil
         )
+    }
+}
+
+/// A `PreconditionFailed` (7206) answer to `CreateWallet`, `ClaimWallet` or `ImportWallet`: WaaS
+/// stores the wallet before it grants the caller access, and that grant can fail with 7206, so the
+/// wallet may exist.
+struct WalletOutcomeUnconfirmedError: Error {
+    let action: String
+    let underlying: WebRPCError
+
+    /// Rethrows `error` as an unconfirmed outcome when it is a 7206, and as it is otherwise.
+    static func wrapping(_ error: any Error, action: String) -> any Error {
+        guard let webRPCError = error as? WebRPCError, webRPCError.kind == .preconditionFailed else {
+            return error
+        }
+        return WalletOutcomeUnconfirmedError(action: action, underlying: webRPCError)
     }
 }
 

@@ -187,8 +187,13 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     launched.fixture.client.retryDeferredRestore()
 
     #expect(restoredWallet(launched.fixture.client)?.id == wallet.id)
+    let credentialReads = { launched.fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) }
+    for _ in 0..<40 where credentialReads() == 0 {
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    // Any further read the extra hints started would have been sent by now.
     try await Task.sleep(nanoseconds: 100_000_000)
-    #expect(launched.fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
+    #expect(credentialReads() == 1)
 }
 
 @Test @MainActor func TestReadingTheSessionRetriesADeferredRestore() async throws {

@@ -18,6 +18,13 @@ How testing works in this repo. `AGENTS.md` points here so agents know how to ve
 Test files are organized one per area, for example `MockWalletTests.swift` for wallet auth and
 session logic and `PublicErrorContractsTests.swift` for public error contracts.
 
+`FakeWaas.swift` is an in-memory WaaS that enforces the server rules the SDK depends on (email
+answer hashing, device sign-in, wallet ownership and bindings, link and unlink rules, step-up,
+expired and revoked credentials). Prefer it, through `makeFakeWaasClient()` (defined in
+`WaasV130Tests.swift`), for flows that span several requests, and assert outcomes rather than
+request transcripts; `WaasV130Tests.swift` uses it for guest mode and linked accounts. `MockWaasTransport` with queued responses remains the tool
+for single-request and error-shape tests.
+
 ## Device tests
 
 - **Scope:** Behavior that needs a physical iOS device, such as Secure Enclave session keys (they

@@ -449,6 +449,7 @@ func TestTronOperationsRejectNonTronWalletsBeforeAnyRequest(type: WalletType, ad
     #expect(try fixture.storedCredentials()?.wallet == expected)
 }
 
+@available(macOS 26.0, iOS 26.0, *)
 @Test func TestImportWalletSealsTronPrivateKeyAndActivatesTronWallet() async throws {
     let importTransport = MockWaasTransport()
     let fixture = makeMockWalletClient(
@@ -457,11 +458,12 @@ func TestTronOperationsRejectNonTronWalletsBeforeAnyRequest(type: WalletType, ad
     fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
     fixture.client.sessionExpiresAt = "2099-01-01T00:00:00Z"
     fixture.client.sessionAuth = .email(OMSWalletEmailSessionAuth(email: "user@example.com"))
-    let recipient = P256.KeyAgreement.PrivateKey()
+    // The host runs macOS 26 or later, so the SDK seals with X-Wing.
+    let recipient = try XWingMLKEM768X25519.PrivateKey()
     try importTransport.enqueue(
         WaasGenerated.GetRecipientKeyResponse(
             keyId: "recipient-key",
-            publicKey: recipient.publicKey.derRepresentation.base64EncodedString()
+            publicKey: recipient.publicKey.rawRepresentation.base64EncodedString()
         ),
         for: WaasAPI.GetRecipientKey.urlPath
     )
@@ -483,6 +485,21 @@ func TestTronOperationsRejectNonTronWalletsBeforeAnyRequest(type: WalletType, ad
     #expect(request["reference"] as? String == "imported-tron")
     #expect(result.wallet == expected)
     #expect(fixture.client.activeWallet == expected)
+
+    let recipientKeyRequest = try importTransport.requestObject(for: WaasAPI.GetRecipientKey.urlPath)
+    #expect(recipientKeyRequest["suite"] as? String == "mlkem768-x25519-sha256-aes256gcm")
+    let keyMaterial = try #require(request["keyMaterial"] as? [String: Any])
+    #expect(keyMaterial["suite"] as? String == "mlkem768-x25519-sha256-aes256gcm")
+    let encapsulatedKey = try #require(keyMaterial["encapsulatedKey"] as? String)
+    let ciphertext = try #require(keyMaterial["ciphertext"] as? String)
+    var opener = try HPKE.Recipient(
+        privateKey: recipient,
+        ciphersuite: .XWingMLKEM768X25519_SHA256_AES_GCM_256,
+        info: Data(),
+        encapsulatedKey: try #require(Data(base64Encoded: encapsulatedKey))
+    )
+    let opened = try opener.open(try #require(Data(base64Encoded: ciphertext)))
+    #expect(String(decoding: opened, as: UTF8.self) == "0x" + String(repeating: "11", count: 32))
 }
 
 @Test(arguments: [
@@ -532,8 +549,8 @@ func TestTronExecuteRefusedWhileRepricingIsRequestFailure(
     }
 }
 
-@Test func TestEvmExecuteInvalidRequestStaysUnconfirmed() async throws {
-    // Only Tron's Execute is known to raise `InvalidRequest` before submission.
+@Test func TestEvmExecuteInvalidRequestIsRequestFailure() async throws {
+    // WaaS v1.3.0 validates every Execute before submission, so `InvalidRequest` sent nothing.
     let fixture = makeActiveWalletFixture(type: .ethereum, address: "0x1111111111111111111111111111111111111111")
     try fixture.transport.enqueue(sponsoredPrepareResponse("txn-evm"), for: WaasAPI.PrepareEthereumTransaction.urlPath)
     fixture.transport.enqueueRawHTTPError(
@@ -549,7 +566,50 @@ func TestTronExecuteRefusedWhileRepricingIsRequestFailure(
         )
         Issue.record("Expected the failed Execute to fail")
     } catch let error as OMSWalletError {
-        #expect(error.code == .transactionExecutionUnconfirmed)
-        #expect(error.txnId == "txn-evm")
+        #expect(error.code == .requestFailed)
+        #expect(error.txnId == nil)
+    }
+    #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 1)
+}
+
+@Test func TestTronMaxBurnCapIsSentAndEnforcedBeforeExecute() async throws {
+    func prepared(_ txnId: String, maxBurn: String?) -> PrepareResponse {
+        PrepareResponse(
+            txnId: txnId,
+            status: .quoted,
+            feeOptions: [],
+            sponsored: true,
+            expiresAt: "2099-01-01T00:00:00Z",
+            maxBurn: maxBurn
+        )
+    }
+    let fixture = makeActiveWalletFixture()
+    try fixture.transport.enqueue(prepared("txn-capped", maxBurn: "900000"), for: WaasAPI.PrepareTronTransaction.urlPath)
+    try fixture.transport.enqueue(ExecuteResponse(status: .pending), for: WaasAPI.Execute.urlPath)
+
+    _ = try await fixture.client.sendTronTransaction(
+        network: .nile,
+        to: tronRecipient,
+        value: "1",
+        maxBurn: "1000000",
+        waitForStatus: false
+    )
+    #expect(try fixture.transport.requestObject(for: WaasAPI.PrepareTronTransaction.urlPath)["maxBurn"] as? String == "1000000")
+    #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 1)
+
+    // A quote above the cap, or one that does not confirm it, sends nothing.
+    for quoted in ["1000001", nil] as [String?] {
+        try fixture.transport.enqueue(prepared("txn-over", maxBurn: quoted), for: WaasAPI.PrepareTronTransaction.urlPath)
+        do {
+            _ = try await fixture.client.sendTronTransaction(network: .nile, to: tronRecipient, value: "1", maxBurn: "1000000")
+            Issue.record("Expected a quote of \(quoted ?? "nil") to be refused")
+        } catch let error as OMSWalletError {
+            #expect(error.code == .invalidResponse)
+        }
+    }
+    #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 1)
+
+    await expectValidationError(.walletSendTronTransaction) {
+        try await fixture.client.sendTronTransaction(network: .nile, to: tronRecipient, value: "1", maxBurn: "0")
     }
 }
