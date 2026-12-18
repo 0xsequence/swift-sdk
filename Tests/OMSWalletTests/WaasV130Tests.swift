@@ -256,6 +256,119 @@ private func callbackURL(for authorizationURL: String, redirect: String, code: S
     #expect(fixture.client.session == nil)
 }
 
+private func captureOMSError(_ body: () async throws -> Void) async -> OMSWalletError? {
+    do {
+        try await body()
+        return nil
+    } catch {
+        return error as? OMSWalletError
+    }
+}
+
+/// A guest with two wallets: the first, saved in the guest record and active, and a second it
+/// created, which is in neither.
+private func guestWithTwoWallets(_ fixture: FakeWaasFixture) async throws -> (active: String, other: String) {
+    let first = try await fixture.client.signInAsGuest()
+    let second = try await fixture.client.createWallet(walletType: .ethereum)
+    _ = try await fixture.client.useWallet(walletId: first.wallet.id)
+    #expect(fixture.client.activeWallet?.id == first.wallet.id)
+    #expect(fixture.client.credentialSession.loadGuestRecord()?.walletIds.values.contains(second.wallet.id) == false)
+    return (first.wallet.id, second.wallet.id)
+}
+
+@Test(arguments: [
+    FakeWaas.UseWalletFailure.status(503, name: "Unavailable", code: 0),
+    FakeWaas.UseWalletFailure.transport(.timedOut)
+])
+func TestGuestStoredWalletFailureOtherThanNotOwnedKeepsTheGuest(_ failure: FakeWaas.UseWalletFailure) async throws {
+    let fixture = makeFakeWaasClient()
+    let guest = try await fixture.client.signInAsGuest()
+    try fixture.client.signOut()
+
+    fixture.waas.failUseWallet(guest.wallet.id, failure)
+    let error = await captureOMSError { _ = try await fixture.client.signInAsGuest() }
+    #expect(error != nil)
+    #expect(error?.code != .guestWalletUnreachable)
+    #expect(error?.retryable == true)
+    #expect(fixture.guestSigner.hasStoredCredential)
+    #expect(fixture.client.credentialSession.loadGuestRecord()?.walletIds["ethereum"] == guest.wallet.id)
+
+    // A retry reaches the same wallet.
+    let retried = try await fixture.client.signInAsGuest()
+    #expect(retried.wallet.id == guest.wallet.id)
+    #expect(fixture.waas.walletCount() == 1)
+}
+
+@Test func TestGuestStoredWalletThatIsGoneIsUnreachable() async throws {
+    let fixture = makeFakeWaasClient()
+    let guest = try await fixture.client.signInAsGuest()
+    try fixture.client.signOut()
+
+    fixture.waas.removeWallet(guest.wallet.id)
+    await expectOMSError(.guestWalletUnreachable) {
+        _ = try await fixture.client.signInAsGuest()
+    }
+    #expect(fixture.guestSigner.hasStoredCredential)
+}
+
+@Test func TestGuestLinkCoversEveryWalletTheGuestOwns() async throws {
+    let fixture = makeFakeWaasClient()
+    let (active, other) = try await guestWithTwoWallets(fixture)
+
+    try await fixture.client.startEmailLink(email: "user@example.com")
+    try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)
+
+    let sent = fixture.waas.requestBodies(WaasAPI.LinkAndSwitchAccount.urlPath).last?["walletIds"] as? [String]
+    #expect(sent == [other, active])
+    #expect(fixture.waas.linkedIdentities(other).map(\.type.wireValue) == ["email"])
+    #expect(fixture.waas.linkedIdentities(active).map(\.type.wireValue) == ["email"])
+}
+
+@Test(arguments: [
+    FakeWaas.UseWalletFailure.status(404, name: "AccountNotFound", code: 7301),
+    FakeWaas.UseWalletFailure.status(404, name: "WalletNotFound", code: 7300)
+])
+func TestGuestLinkLeavesOutAWalletTheGuestNoLongerReaches(_ failure: FakeWaas.UseWalletFailure) async throws {
+    let fixture = makeFakeWaasClient()
+    let (active, other) = try await guestWithTwoWallets(fixture)
+
+    fixture.waas.failUseWallet(other, failure)
+    try await fixture.client.startEmailLink(email: "user@example.com")
+    try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)
+
+    let sent = fixture.waas.requestBodies(WaasAPI.LinkAndSwitchAccount.urlPath).last?["walletIds"] as? [String]
+    #expect(sent == [active])
+    #expect(fixture.client.session?.auth.email == "user@example.com")
+}
+
+@Test(arguments: [
+    FakeWaas.UseWalletFailure.status(503, name: "Unavailable", code: 0),
+    FakeWaas.UseWalletFailure.transport(.timedOut)
+])
+func TestGuestLinkFailsWhenAnOwnedWalletCannotBeBound(_ failure: FakeWaas.UseWalletFailure) async throws {
+    let fixture = makeFakeWaasClient()
+    let (active, other) = try await guestWithTwoWallets(fixture)
+
+    // While starting the link.
+    fixture.waas.failUseWallet(other, failure)
+    #expect(await captureOMSError { try await fixture.client.startEmailLink(email: "user@example.com") } != nil)
+    #expect(fixture.waas.requestCount(WaasAPI.LinkAndSwitchAccount.urlPath) == 0)
+    #expect(fixture.client.session?.auth.isGuest == true)
+    #expect(fixture.client.activeWallet?.id == active)
+    #expect(fixture.client.credentialSession.loadGuestRecord() != nil)
+
+    // While signing in again after a step-up refusal: the refused link is the only one sent.
+    try await fixture.client.startEmailLink(email: "user@example.com")
+    fixture.waas.ageSignIn("0xguest-key")
+    fixture.waas.failUseWallet(other, failure)
+    #expect(await captureOMSError { try await fixture.client.completeEmailLink(code: FakeWaas.emailCode) } != nil)
+    #expect(fixture.waas.requestCount(WaasAPI.LinkAndSwitchAccount.urlPath) == 1)
+    #expect(fixture.client.session?.auth.isGuest == true)
+    #expect(fixture.client.credentialSession.loadGuestRecord() != nil)
+    #expect(fixture.guestSigner.hasStoredCredential)
+    #expect(fixture.waas.linkedIdentities(other).map(\.type.wireValue) == ["device"])
+}
+
 // MARK: - Linked accounts
 
 @Test func TestGuestUpgradesByLinkingAnEmail() async throws {

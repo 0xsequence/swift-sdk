@@ -458,12 +458,20 @@ try omsWallet.wallet.deleteGuestAccount()
 ```
 
 Linking an account while signed in as a guest upgrades the guest: the account takes over every
-guest wallet and becomes the session's identity. A guest cannot revoke its own access
-(`revokeAccess(credentialId:)` without a `sessionId` throws `.validationError`), since that would
-lose the guest wallet. When a guest wallet saved on the device no longer accepts the guest key (for
-example after an upgrade), `signInAsGuest` throws `.guestWalletUnreachable` instead of creating
+wallet the guest owns (including wallets the guest created or imported) and becomes the session's
+identity. If any of those wallets cannot be reached for a reason other than WaaS answering that it
+is gone or no longer the guest's (7300, 7301), the link is not sent: the call throws the request
+error, and the guest session, key and wallet IDs stay, so retry the link. After an upgrade on this
+device, the guest's saved wallet IDs are deleted and the key goes when the upgraded session ends;
+the next `signInAsGuest` starts a new guest.
+
+A guest cannot revoke its own access (`revokeAccess(credentialId:)` without a `sessionId` throws
+`.validationError`), since that would lose the guest wallet. When WaaS answers that the guest wallet
+saved on the device is gone or no longer owned by the guest key (7300 or 7301, for example after an
+upgrade on another device), `signInAsGuest` throws `.guestWalletUnreachable` instead of creating
 another wallet: sign in with the linked account, or call `deleteGuestAccount()` to start a new
-guest.
+guest. Any other failure reaching that wallet throws its request error and keeps the key and wallet
+IDs; retry `signInAsGuest`.
 
 ### Link Accounts
 

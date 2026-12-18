@@ -46,6 +46,12 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     private(set) var requests: [(path: String, body: Data)] = []
     /// Answers queued per path ahead of the rules, as `(status, body)`.
     private var injected: [String: [(Int, Data)]] = [:]
+    private var useWalletFailures: [String: [UseWalletFailure]] = [:]
+
+    enum UseWalletFailure: Sendable {
+        case status(Int, name: String, code: Int)
+        case transport(URLError.Code)
+    }
 
     init(caller: @escaping @Sendable () -> String?, now: @escaping @Sendable () -> Date = Date.init) {
         self.caller = caller
@@ -59,6 +65,22 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
             injected[path, default: []].append(
                 (status, Data(#"{"error":"\#(name)","code":\#(code),"msg":"\#(name)","status":\#(status)}"#.utf8))
             )
+        }
+    }
+
+    /// Fails the next `UseWallet` of `walletId` (one failure per call, in order).
+    func failUseWallet(_ walletId: String, _ failure: UseWalletFailure) {
+        withLock {
+            useWalletFailures[walletId, default: []].append(failure)
+        }
+    }
+
+    /// Removes the wallet, as WaaS does for a deleted wallet or one in another scope.
+    func removeWallet(_ walletId: String) {
+        withLock {
+            wallets[walletId] = nil
+            accounts[walletId] = nil
+            walletOrder.removeAll { $0 == walletId }
         }
     }
 
@@ -111,6 +133,21 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
         try withLock {
             requests.append((path, body))
+            if path == WaasAPI.UseWallet.urlPath,
+               let walletId = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["walletId"] as? String,
+               var queue = useWalletFailures[walletId], !queue.isEmpty {
+                let failure = queue.removeFirst()
+                useWalletFailures[walletId] = queue
+                switch failure {
+                case .status(let status, let name, let code):
+                    return WebRPCHTTPResponse(
+                        statusCode: status,
+                        body: Data(#"{"error":"\#(name)","code":\#(code),"msg":"\#(name)","status":\#(status)}"#.utf8)
+                    )
+                case .transport(let code):
+                    throw URLError(code)
+                }
+            }
             if var queue = injected[path], !queue.isEmpty {
                 let (status, data) = queue.removeFirst()
                 injected[path] = queue
@@ -139,6 +176,7 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
         static let stepUpRequired = Failure(status: 403, name: "StepUpRequired", code: 7209)
         static let answerIncorrect = Failure(status: 400, name: "AnswerIncorrect", code: 7003)
         static let commitmentConsumed = Failure(status: 400, name: "CommitmentConsumed", code: 7008)
+        static let walletNotFound = Failure(status: 404, name: "WalletNotFound", code: 7300)
         static let accountNotFound = Failure(status: 404, name: "AccountNotFound", code: 7301)
         static let accountAlreadyExists = Failure(status: 409, name: "AccountAlreadyExists", code: 7302)
     }
@@ -320,7 +358,10 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
         case WaasAPI.UseWallet.urlPath:
             let request = try decode(WaasGenerated.UseWalletRequest.self, body)
             let (key, credential) = try liveCredential()
-            guard let identity = credential.identity, let wallet = wallets[request.walletId],
+            guard let wallet = wallets[request.walletId] else {
+                throw Failure.walletNotFound
+            }
+            guard let identity = credential.identity,
                   accounts[wallet.id]?.contains(where: { same($0, identity) }) == true else {
                 throw Failure.accountNotFound
             }

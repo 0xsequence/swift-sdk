@@ -321,19 +321,14 @@ extension WalletClient {
         }
     }
 
-    /// The wallets a link adds the account to: the active wallet, or for a guest every guest
-    /// wallet, after signing in again so the link passes WaaS's step-up check.
+    /// The wallets a link adds the account to: the active wallet, or for a guest every wallet the
+    /// guest identity owns, after signing in again so the link passes WaaS's step-up check.
     private func linkWalletIds() async throws -> [String] {
         guard sessionAuth?.isGuest == true else {
             return [try await requireActiveWalletId()]
         }
-        let activeWalletId = try await requireActiveWalletId()
-        var walletIds: [String] = []
-        for id in (credentialSession.loadGuestRecord()?.walletIds.values.sorted() ?? []) + [activeWalletId]
-        where !walletIds.contains(id) {
-            walletIds.append(id)
-        }
-        return try await refreshGuestSession(walletIds: walletIds)
+        _ = try await requireActiveWalletId()
+        return try await refreshGuestSession(bindingOwnedWallets: true)
     }
 
     /// Links the verified account to `walletIds`. A guest's session switches to that account,
@@ -389,7 +384,7 @@ extension WalletClient {
             guard toOMSWalletError(error, operation: operation).code == .stepUpRequired else {
                 throw error
             }
-            (response, expiryBounds) = try await linkAndSwitch(try await refreshGuestSession(walletIds: walletIds))
+            (response, expiryBounds) = try await linkAndSwitch(try await refreshGuestSession(bindingOwnedWallets: true))
         }
         guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
             throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
