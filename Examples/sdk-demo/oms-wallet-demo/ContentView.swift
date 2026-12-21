@@ -256,7 +256,7 @@ final class AppViewModel: ObservableObject {
     @Published var loginEmail: String = ""
     @Published var sessionLifetimeText: String = "604800"
     @Published var omsWallet: OMSWallet = try! OMSWallet(
-        publishableKey: "pk_sdbx_01m2mwxcn8p59_01m2n33tshe52vt5jyjyt0kc6g"
+        publishableKey: "pk_dev_sdbx_01m5a72g1hpk1_01mach465qe82t9zsdnbe5d7vx"
     )
     /// The SDK's active wallet, kept current by the session change observer so views update.
     @Published private(set) var activeWallet: Wallet?
