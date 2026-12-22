@@ -12,6 +12,8 @@ extension WalletClient {
     ///   - email: The email address to send the one-time passcode to.
     ///   - sessionLifetimeSeconds: The requested credential lifetime. Must be from 1 through
     ///     15,552,000 seconds (180 days).
+    /// - Throws: `OMSWalletError` with `validationError`, `requestFailed`, `httpError` or
+    ///   `attestationVerificationFailed`.
     public func startEmailAuth(
         email: String,
         sessionLifetimeSeconds: UInt32 = WalletClient.defaultSessionLifetimeSeconds
@@ -48,6 +50,9 @@ extension WalletClient {
     /// With `.automatic`, this selects the first existing wallet matching `walletType`,
     /// or creates one when none exists. With `.manual`, this verifies auth and returns
     /// a `PendingWalletSelection` so the app can select or create a wallet later.
+    ///
+    /// - Throws: `OMSWalletError` with `sessionMissing` without a `startEmailAuth(email:)`,
+    ///   `codeIncorrect` or `codeExpired`.
     @discardableResult
     public func completeEmailAuth(
         code: String,
@@ -56,7 +61,7 @@ extension WalletClient {
     ) async throws -> CompleteAuthResult {
         try await runOMSWalletOperation(.walletCompleteEmailAuth) {
             guard let pendingEmailAuth else {
-                throw OMSWalletError.sessionMissing()
+                throw OMSWalletError.noEmailSignInInProgress()
             }
             let authRevision = sessionRevisionSnapshot()
             let response: CompleteAuthResponse
@@ -72,7 +77,7 @@ extension WalletClient {
                 if toOMSWalletError(error, operation: .walletCompleteEmailAuth).code == .attestationVerificationFailed {
                     clearSessionIfStillCurrent(authRevision)
                 }
-                throw error
+                throw emailCodeError(error, operation: .walletCompleteEmailAuth, startCall: "startEmailAuth(email:)")
             }
             return try await completeWalletAuth(
                 response,
@@ -91,6 +96,9 @@ extension WalletClient {
     /// or creates one when none exists. With `.manual`, this verifies auth and returns
     /// a `PendingWalletSelection` so the app can select or create a wallet later. An ID token works
     /// once: get a fresh one for each sign-in or link attempt.
+    ///
+    /// - Throws: `OMSWalletError` with `validationError`, `requestFailed`, `httpError` or
+    ///   `attestationVerificationFailed`.
     @discardableResult
     public func signInWithOidcIdToken(
         idToken: String,
@@ -156,6 +164,9 @@ extension WalletClient {
     /// Open the returned `authorizationURL` in a browser or `ASWebAuthenticationSession`.
     /// After the provider redirects back to the configured provider redirect URI, pass the callback URL to
     /// `handleOIDCRedirectCallback(_:walletSelection:sessionLifetimeSeconds:)`.
+    ///
+    /// - Throws: `OMSWalletError` with `validationError`, `requestFailed`, `httpError`,
+    ///   `attestationVerificationFailed` or `storageError`.
     public func startOIDCRedirectAuth(
         provider: CustomOIDCProviderConfiguration,
         walletType: WalletType = WalletType.ethereum,
@@ -183,8 +194,10 @@ extension WalletClient {
         }
     }
 
-    /// Starts OIDC authorization-code redirect authentication through the built-in
-    /// OMS relay for the fixed Google and Apple provider values.
+    /// Starts OIDC authorization-code redirect authentication through the built-in OMS relay for
+    /// the fixed Google and Apple provider values. Open the returned `authorizationURL`, then pass
+    /// the callback URL to `handleOIDCRedirectCallback(_:)`. Throws as the custom-provider overload
+    /// does.
     public func startOIDCRedirectAuth(
         provider: OMSRelayOIDCProvider,
         omsRelayReturnURI: String,
@@ -328,10 +341,10 @@ extension WalletClient {
 
     /// Safely handles an incoming OIDC authorization-code redirect callback.
     ///
-    /// This method is idempotent and safe to call for every incoming app link.
-    /// Unrelated links return `.notOIDCRedirectCallback`, callbacks with no pending
-    /// or already consumed flow return `.noPendingAuth`, and successful auth returns
-    /// `.completed`. Lost flow ownership throws a normalized error.
+    /// This method is idempotent and safe to call for every incoming app link. Unrelated links
+    /// return `.notOIDCRedirectCallback`, callbacks with no pending or already consumed flow return
+    /// `.noPendingAuth`, and successful auth returns `.completed`. Lost flow ownership throws a
+    /// normalized error, and a sign-in the user cancelled at the provider throws `signInCancelled`.
     public func handleOIDCRedirectCallback(
         _ callbackURL: String?,
         walletSelection: WalletSelectionBehavior? = nil,
@@ -395,9 +408,7 @@ extension WalletClient {
             let result: CompleteAuthResult
             do {
                 if let error = callback.error {
-                    throw OIDCRedirectAuthError.providerError(
-                        callback.errorDescription ?? "OIDC provider returned error: \(error)"
-                    )
+                    throw oidcProviderError(error, description: callback.errorDescription)
                 }
                 guard let code = callback.code else {
                     throw OIDCRedirectAuthError.missingCode
@@ -573,7 +584,7 @@ extension WalletClient {
     ) async throws -> (CompleteAuthResponse, SessionExpiryBounds?) {
         guard !verifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !challenge.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw OMSWalletError.sessionMissing()
+            throw OMSWalletError.noEmailSignInInProgress()
         }
 
         let answer = RequestUtils.hashEmailAuthAnswer(challenge: challenge, code: code)
@@ -851,8 +862,8 @@ extension WalletClient {
         _ = try? clearSession(clearOidcRedirectAuth: true, requiredSessionRevision: requiredSessionRevision)
     }
 
-    /// Activates an existing wallet by its WaaS wallet ID and persists the wallet and
-    /// signer metadata to the keychain.
+    /// Activates an existing wallet by its wallet ID and persists the wallet and signer metadata to
+    /// the keychain.
     @discardableResult
     public func useWallet(walletId: String) async throws -> WalletActivationResult {
         try await runSessionOperation(.walletUseWallet) {
@@ -873,10 +884,10 @@ extension WalletClient {
     /// Claimable wallets are listed in `CompleteAuthResult.claimableWallets` and
     /// `PendingWalletSelection.claimableWallets`. Call this after sign-in returns
     /// `.walletSelection` to complete the selection with a claimed wallet, or with an active
-    /// session to switch to the claimed wallet. Automatic wallet selection already claims a
-    /// wallet of the requested type when the user owns none. WaaS answers a wallet that is not
-    /// claimable by the caller (not allocated to their verified email, or already claimed) with
-    /// `AccountNotFound`, surfaced as `.requestFailed` with the upstream WaaS error.
+    /// session to switch to the claimed wallet. Automatic wallet selection already claims a wallet
+    /// of the requested type when the user owns none. The wallet service answers a wallet that is
+    /// not claimable by the caller (not allocated to their verified email, or already claimed) with
+    /// `AccountNotFound`, surfaced as `.requestFailed` with the upstream wallet service error.
     ///
     /// - Parameter walletId: The ID of a claimable wallet.
     @discardableResult

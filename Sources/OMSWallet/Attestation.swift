@@ -104,7 +104,7 @@ struct AttestedSignedWaasTransport: WebRPCTransport, ReportsSendStart {
                 headers: requestHeaders
             )
             guard let encodedDocument = response.headers["x-attestation-document"] else {
-                throw attestationError("WaaS response is missing its attestation document")
+                throw attestationError(Self.missingDocumentMessage(status: response.statusCode))
             }
             let attestedPath = path.hasPrefix("/") ? path : "/\(path)"
             try AttestationVerifier.verify(
@@ -128,6 +128,19 @@ struct AttestedSignedWaasTransport: WebRPCTransport, ReportsSendStart {
                     + (error.errorDescription ?? "WaaS attestation verification failed"),
                 underlyingDescription: error.errorDescription
             )
+        }
+    }
+
+    /// Adds only the HTTP status of the unproven response, never anything from its body.
+    private static func missingDocumentMessage(status: Int) -> String {
+        let message = "WaaS response is missing its attestation document"
+        switch status {
+        case 200...299:
+            return message
+        case 401, 403:
+            return messageWithKeyHint("\(message) (HTTP \(status))", status: 401)
+        default:
+            return "\(message) (HTTP \(status)). The request failed before it reached the wallet service."
         }
     }
 

@@ -69,8 +69,8 @@ public enum OMSWalletSessionAuth: Codable, Equatable, Sendable {
     }
 }
 
-/// A session signed in through an OAuth 2.0 provider that issues no ID token, such as X. WaaS
-/// reads the identity from the provider's user endpoint; the email is present only when the
+/// A session signed in through an OAuth 2.0 provider that issues no ID token, such as X. The wallet
+/// service reads the identity from the provider's user endpoint; the email is present only when the
 /// provider reports a confirmed one.
 public struct OMSWalletOAuth2SessionAuth: Codable, Equatable, Sendable {
     public let issuer: String

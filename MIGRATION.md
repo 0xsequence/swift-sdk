@@ -35,7 +35,8 @@ Add cases to exhaustive `switch` statements over these public enums:
 - `WalletImportCipherSuite`: `.mlkem768X25519Sha256Aes256Gcm` and
   `.mlkem768X25519Sha256ChaCha20Poly1305`.
 - `OMSWalletErrorCode`: `.walletOutcomeUnconfirmed`, `.stepUpRequired`, `.guardRejected`,
-  `.guardUnavailable` and `.guestWalletUnreachable`.
+  `.guardUnavailable`, `.guestWalletUnreachable`, `.feeOptionNotSelected`, `.codeIncorrect`,
+  `.codeExpired` and `.signInCancelled`.
 - `OMSWalletOperation`: the guest and account-linking operations.
 
 ### `SmartSessionGrant.nativeTransfer` recipients are optional
@@ -68,6 +69,16 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
 - A send whose session or active wallet changes before its `Execute` goes out (during preparation
   or fee selection) now throws `.sessionMissing` and submits nothing. Before, the transaction was
   still submitted.
+- A selector that returns `nil` for an unsponsored transaction, and `.firstAvailable` finding no
+  option it can pay, throw `.feeOptionNotSelected` (previously `.validationError`).
+- A wrong emailed code throws `.codeIncorrect`, and an expired or exhausted one `.codeExpired`
+  (previously `.requestFailed`).
+- A redirect the user cancelled at the provider throws `.signInCancelled` (previously
+  `.validationError`).
+- Messages changed: WaaS errors append their reason, and `Invalid publishableKey.` now says which
+  key is expected. A key containing whitespace is refused.
+- `getBalances`, `getTransactionHistory` and the EVM signature checks refuse a `walletAddress` that
+  is not `0x` and 40 hex digits with `.validationError`, before any request.
 
 ### EVM address checksums
 

@@ -83,6 +83,16 @@ func TestOidcIdTokenRequiresValidExpirationClaim(
     #expect(try parseUnits(value: "0.000000000000000001", decimals: 18) == "1")
 }
 
+@Test(arguments: [
+    (UnitConversionError.invalidDecimals(-1), "decimals must be 0 or more, got -1."),
+    (.invalidValue("1,5"), "Invalid amount \"1,5\": parseUnits takes a decimal number with \".\" as the separator, "
+        + "formatUnits a whole number of base units."),
+    (.fractionalComponentExceedsDecimals(value: "1.25", decimals: 1), "Amount \"1.25\" has more than 1 decimal places."),
+])
+func TestUnitConversionErrorsAreReadable(error: UnitConversionError, message: String) {
+    #expect((error as any Error).localizedDescription == message)
+}
+
 @Test func TestFormatUnits() throws {
     #expect(try formatUnits(value: "1000000000000000000", decimals: 18) == "1")
     #expect(try formatUnits(value: "1230000", decimals: 6) == "1.23")

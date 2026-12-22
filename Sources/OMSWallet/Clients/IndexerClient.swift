@@ -112,8 +112,12 @@ public final class IndexerClient: Sendable {
         self.decoder = JSONDecoder()
     }
 
+    /// Returns native and token balances of an EVM address. Check `errors` for networks that did
+    /// not answer. Throws `OMSWalletError` with `httpError`, `requestFailed` or `invalidResponse`.
+    /// An address that is not `0x` and 40 hex digits throws `validationError`.
     public func getBalances(_ params: GetBalancesParams) async throws -> BalancesResult {
         try await runOMSWalletOperation(.indexerGetBalances) {
+            try requireEvmWalletAddress(params.walletAddress)
             let chainScope = chainScope(networks: params.networks, networkType: params.networkType)
             let request = GetTokenBalancesDetailsRequest(
                 chainIds: chainScope.chainIds,
@@ -150,8 +154,11 @@ public final class IndexerClient: Sendable {
         }
     }
 
+    /// Returns the transaction history of an EVM address. Check `errors` for networks that did not
+    /// answer. Throws as `getBalances(_:)` does.
     public func getTransactionHistory(_ params: GetTransactionHistoryParams) async throws -> TransactionHistoryResult {
         try await runOMSWalletOperation(.indexerGetTransactionHistory) {
+            try requireEvmWalletAddress(params.walletAddress)
             let chainScope = chainScope(networks: params.networks, networkType: params.networkType)
             let request = GetTransactionHistoryRequest(
                 chainIds: chainScope.chainIds,
@@ -187,6 +194,8 @@ public final class IndexerClient: Sendable {
         }
     }
 
+    /// Returns SOL and SPL balances of a Solana address. Throws `OMSWalletError` with `httpError`,
+    /// `requestFailed` or `invalidResponse`.
     public func getSolanaBalances(_ params: GetSolanaBalancesParams) async throws -> SolanaBalancesResult {
         try await runOMSWalletOperation(.indexerGetSolanaBalances) {
             let request = GetSolanaBalancesRequest(
@@ -215,6 +224,8 @@ public final class IndexerClient: Sendable {
         }
     }
 
+    /// Returns TRX and TRC-20 balances of a Tron address. Throws `OMSWalletError` with `httpError`,
+    /// `requestFailed` or `invalidResponse`.
     public func getTronBalances(_ params: GetTronBalancesParams) async throws -> TronBalancesResult {
         try await runOMSWalletOperation(.indexerGetTronBalances) {
             let request = GetTronBalancesRequest(
@@ -352,9 +363,14 @@ public final class IndexerClient: Sendable {
                 status: response.statusCode,
                 fallbackMessage: fallbackMessage
             )
+            let isUnreadable = response.statusCode >= 500
+                && (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any] == nil
+            let message = isUnreadable
+                ? unreadableResponseMessage(status: response.statusCode)
+                : upstreamError.message ?? fallbackMessage
             throw OMSWalletError(
                 code: .httpError,
-                message: upstreamError.message ?? fallbackMessage,
+                message: messageWithKeyHint(message, status: response.statusCode),
                 operation: operation,
                 status: response.statusCode,
                 retryable: response.statusCode >= 500,

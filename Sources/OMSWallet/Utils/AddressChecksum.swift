@@ -28,6 +28,13 @@ func requireAddressChecksum(_ value: String, field: String) throws {
     }
 }
 
+/// Refuses a wallet address that is not `0x` and 40 hex digits. The checksum is not checked.
+func requireEvmWalletAddress(_ value: String) throws {
+    guard isEthereumAddressValue(value) else {
+        throw OMSWalletError(code: .validationError, message: "walletAddress is not a valid EVM address: \(value)")
+    }
+}
+
 /// Applies `requireAddressChecksum` to every `address` in a contract call argument, inside arrays
 /// and tuples too. An address array may also be JSON text; text that does not parse is left to WaaS.
 func requireAddressChecksums(type: String, value: JSONValue, field: String) throws {

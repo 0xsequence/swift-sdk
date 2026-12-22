@@ -1,7 +1,7 @@
 import Foundation
 
-/// A permission an owner grants a remote credential's smart session. WaaS enforces each grant; the
-/// SDK checks only the shape of what it sends.
+/// A permission an owner grants a remote credential's smart session. The wallet service enforces
+/// each grant; the SDK checks only the shape of what it sends.
 public enum SmartSessionGrant: Equatable, Sendable {
     /// Native token transfers up to `limit` (base units, decimal), shared by every recipient in
     /// `to`. `nil` allows any recipient. Sessions read back always carry a list or `nil`.
@@ -12,8 +12,8 @@ public enum SmartSessionGrant: Equatable, Sendable {
     case contractCall(to: String, signature: String, params: [ContractCallParamConstraint]? = nil)
     /// EIP-712 signatures of `primaryType` messages under a pinned domain.
     case typedDataSign(TypedDataSignGrant)
-    /// A grant kind this SDK version does not know, read from WaaS. It cannot be passed to
-    /// `authorizeRemoteAccess`.
+    /// A grant kind this SDK version does not know, read from the wallet service. It cannot be
+    /// passed to `authorizeRemoteAccess`.
     case unknown(kind: String)
 
     /// Native token transfers to one recipient.

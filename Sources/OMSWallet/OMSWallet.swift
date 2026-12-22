@@ -22,6 +22,10 @@ public final class OMSWallet: Sendable {
     /// Staging either, so `.council` and `.both` throw `validationError` here; they never fall back
     /// to `.pinned`. Creating `OMSWallet` again for the same project and environment with another
     /// policy also throws `validationError`, as both would share one wallet.
+    ///
+    /// Creates the SDK client. Sign in next, with `wallet.startEmailAuth(email:)` or
+    /// `wallet.signInAsGuest()`. Throws `validationError` for a `publishableKey` that is not a
+    /// publishable key from the OMS Dashboard.
     public convenience init(
         publishableKey: String,
         attestationPolicy: OMSWalletAttestationPolicy = .pinned

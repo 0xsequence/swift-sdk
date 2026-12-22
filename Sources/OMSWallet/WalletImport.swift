@@ -6,10 +6,12 @@ public enum WalletImportCipherSuite: String, CaseIterable, Sendable {
     case x25519Sha256ChaCha20Poly1305 = "x25519-sha256-chacha20poly1305"
     case p256Sha256Aes256Gcm = "p256-sha256-aes256gcm"
     case p256Sha256ChaCha20Poly1305 = "p256-sha256-chacha20poly1305"
-    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, AES-256-GCM: post-quantum. Requires WaaS
-    /// v1.3.0. `importWallet(privateKey:reference:)` uses it on iOS 26 and macOS 26 or later.
+    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, AES-256-GCM: post-quantum. Requires wallet
+    /// service v1.3.0. `importWallet(privateKey:reference:)` uses it on iOS 26 and macOS 26 or
+    /// later.
     case mlkem768X25519Sha256Aes256Gcm = "mlkem768-x25519-sha256-aes256gcm"
-    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, ChaCha20-Poly1305. Requires WaaS v1.3.0.
+    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, ChaCha20-Poly1305. Requires wallet service
+    /// v1.3.0.
     case mlkem768X25519Sha256ChaCha20Poly1305 = "mlkem768-x25519-sha256-chacha20poly1305"
 }
 

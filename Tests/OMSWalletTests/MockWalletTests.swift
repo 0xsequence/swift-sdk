@@ -1946,9 +1946,9 @@ private func expectRealOidcCallbackStillCompletes(
         )
         Issue.record("Expected provider error")
     } catch let error as OMSWalletError {
-        #expect(error.code == .validationError)
+        #expect(error.code == .signInCancelled)
         #expect(error.operation == .walletHandleOIDCRedirectCallback)
-        #expect(error.underlyingError as? OIDCRedirectAuthError == .providerError("User cancelled"))
+        #expect(error.localizedDescription == "The sign-in was cancelled.")
     }
     #expect(fixture.client.walletId == "")
     #expect(fixture.client.activeWallet?.address == nil)
@@ -2462,10 +2462,10 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletSendTransactionFirstAvailableSelectsFirstFundedFeeOption() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
     fixture.indexerBackend.setNativeBalance(
         NativeTokenBalance(
-            accountAddress: "0xwallet",
+            accountAddress: "0x1111111111111111111111111111111111111111",
             name: "POL",
             symbol: "POL",
             balance: "99",
@@ -2477,7 +2477,7 @@ private func expectRealOidcCallbackStillCompletes(
             ContractTokenBalance(
                 contractType: "ERC20",
                 contractAddress: "0xUSDC",
-                accountAddress: "0xwallet",
+                accountAddress: "0x1111111111111111111111111111111111111111",
                 tokenId: "0",
                 balance: "20",
                 blockHash: "0xblock",
@@ -2527,10 +2527,10 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletSendTransactionFirstAvailableRequiresFundedFeeOption() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
     fixture.indexerBackend.setNativeBalance(
         NativeTokenBalance(
-            accountAddress: "0xwallet",
+            accountAddress: "0x1111111111111111111111111111111111111111",
             name: "POL",
             symbol: "POL",
             balance: "99",
@@ -2542,7 +2542,7 @@ private func expectRealOidcCallbackStillCompletes(
             ContractTokenBalance(
                 contractType: "ERC20",
                 contractAddress: "0xUSDC",
-                accountAddress: "0xwallet",
+                accountAddress: "0x1111111111111111111111111111111111111111",
                 tokenId: "0",
                 balance: "19",
                 blockHash: "0xblock",
@@ -2572,15 +2572,18 @@ private func expectRealOidcCallbackStillCompletes(
             selectFeeOption: .firstAvailable
         )
     } catch let error as OMSWalletError {
-        #expect(error.code == .validationError)
+        #expect(error.code == .feeOptionNotSelected)
+        #expect(error.localizedDescription == "The wallet cannot pay any of the offered fee options. Nothing was sent.")
         #expect(error.operation == .walletSendTransaction)
-        #expect(isTransactionError(error.underlyingError, .noFeeOptionSelected))
+        #expect(error.retryable == false)
+        #expect(error.txnId == nil)
+        #expect(error.underlyingError == nil)
         #expect(fixture.indexerBackend.nativeBalanceRequestCount == 1)
         #expect(fixture.indexerBackend.tokenBalanceContractAddresses == ["0xusdc"])
         #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 0)
         return
     }
-    #expect(Bool(false), "Expected TransactionError.noFeeOptionSelected")
+    #expect(Bool(false), "Expected feeOptionNotSelected")
 }
 
 @Test(arguments: [
@@ -2615,10 +2618,10 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
 
 @Test func TestWalletSendTransactionCustomSelectorReceivesFeeOptionBalances() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
     fixture.indexerBackend.setNativeBalance(
         NativeTokenBalance(
-            accountAddress: "0xwallet",
+            accountAddress: "0x1111111111111111111111111111111111111111",
             name: "POL",
             symbol: "POL",
             balance: "100",
@@ -2630,7 +2633,7 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
             ContractTokenBalance(
                 contractType: "ERC20",
                 contractAddress: "0xUSDC",
-                accountAddress: "0xwallet",
+                accountAddress: "0x1111111111111111111111111111111111111111",
                 tokenId: "0",
                 balance: "2000",
                 blockHash: "0xblock",
@@ -2719,11 +2722,11 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
         )
         #expect(Bool(false), "Expected no fee option selected error")
     } catch let error as OMSWalletError {
-        #expect(error.code == .validationError)
+        #expect(error.code == .feeOptionNotSelected)
+        #expect(error.localizedDescription == "No fee option was selected. Nothing was sent.")
         #expect(error.operation == .walletSendTransaction)
-        #expect(isTransactionError(error.underlyingError, .noFeeOptionSelected))
     } catch {
-        #expect(Bool(false), "Expected TransactionError.noFeeOptionSelected")
+        #expect(Bool(false), "Expected feeOptionNotSelected")
     }
 
     #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 0)
@@ -3349,8 +3352,7 @@ private func isTransactionError(_ error: (any Error)?, _ expected: TransactionEr
     }
 
     switch (transactionError, expected) {
-    case (.noFeeOptionsAvailable, .noFeeOptionsAvailable),
-         (.noFeeOptionSelected, .noFeeOptionSelected):
+    case (.noFeeOptionsAvailable, .noFeeOptionsAvailable):
         return true
     case (.transactionFailed(let actual), .transactionFailed(let expected)):
         return actual == expected

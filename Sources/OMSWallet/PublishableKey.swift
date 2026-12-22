@@ -92,7 +92,14 @@ private let publishableKeyRoutes = [
 ]
 
 func parsePublishableKey(_ publishableKey: String) throws -> ParsedPublishableKey {
-    guard let route = publishableKeyRoutes.first(where: { publishableKey.hasPrefix($0.prefix) }) else {
+    if publishableKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("sk_") {
+        throw OMSWalletError(
+            code: .validationError,
+            message: "Invalid publishableKey: got a secret key. Secret keys belong on a server only."
+        )
+    }
+    guard !publishableKey.contains(where: \.isWhitespace),
+          let route = publishableKeyRoutes.first(where: { publishableKey.hasPrefix($0.prefix) }) else {
         throw invalidPublishableKey()
     }
 
@@ -117,7 +124,7 @@ func parsePublishableKey(_ publishableKey: String) throws -> ParsedPublishableKe
 private func invalidPublishableKey() -> OMSWalletError {
     OMSWalletError(
         code: .validationError,
-        message: "Invalid publishableKey."
+        message: "Invalid publishableKey: expected pk_sdbx_... or pk_live_... from the OMS Dashboard."
     )
 }
 

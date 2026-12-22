@@ -1,14 +1,14 @@
 import CryptoKit
 import Foundation
 
-/// What must accept the enclave measurement (PCR0) of an attested WaaS response, during sign-in,
-/// account linking, guest sign-in and wallet import.
+/// What must accept the enclave measurement (PCR0) of an attested wallet service response, during
+/// sign-in, account linking, guest sign-in and wallet import.
 public enum OMSWalletAttestationPolicy: String, Sendable, CaseIterable {
     /// The PCR0 must be one of the measurements this SDK version ships. The default.
     case pinned
     /// Enough of the trusted third parties whose keys this SDK version ships must have signed the
-    /// PCR0 for a release; the PCR0 need not be pinned. WaaS sends the signatures in the
-    /// `X-Attestation-Endorsement` response header.
+    /// PCR0 for a release; the PCR0 need not be pinned. The wallet service sends the signatures in
+    /// the `X-Attestation-Endorsement` response header.
     case council
     /// Each of `pinned` and `council`.
     case both

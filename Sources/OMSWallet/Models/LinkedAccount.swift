@@ -1,8 +1,8 @@
 import Foundation
 
-/// An identity WaaS authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key.
+/// An identity OMS Wallet authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key.
 public struct OMSWalletIdentity: Codable, Equatable, Hashable, Sendable {
-    /// `email`, `oidc`, `oauth2`, `device`, or another type a newer WaaS reports.
+    /// `email`, `oidc`, `oauth2`, `device`, or another type a newer wallet service reports.
     public let type: String
     /// The issuer of an `oidc` or `oauth2` identity.
     public let issuer: String?
@@ -20,8 +20,8 @@ public struct LinkedAccount: Equatable, Sendable {
     public let identity: OMSWalletIdentity
     public let walletId: String
     public let email: String?
-    /// When the identity was linked (ISO-8601); WaaS reports the zero time for accounts older than
-    /// the field.
+    /// When the identity was linked (ISO-8601); the wallet service reports the zero time for
+    /// accounts older than the field.
     public let linkedAt: String
     /// Whether this is the signed-in identity.
     public let isCaller: Bool

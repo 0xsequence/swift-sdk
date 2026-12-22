@@ -651,7 +651,7 @@ func TestGuestUpgradeWaitsForARenewalUnderWay(renewalFails: Bool) async throws {
 
     try await fixture.client.startEmailLink(email: "user@example.com")
     // A wrong code keeps the attempt.
-    await expectOMSError(.requestFailed) {
+    await expectOMSError(.codeIncorrect) {
         try await fixture.client.completeEmailLink(code: "000000")
     }
     try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)

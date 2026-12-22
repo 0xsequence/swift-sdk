@@ -45,7 +45,14 @@ public struct FeeOptionSelector: Sendable {
     public typealias Select = @Sendable (_ options: [FeeOptionWithBalance]) async throws -> FeeOptionSelection?
 
     private let select: Select
-    public init(_ select: @escaping Select) { self.select = select }
+    /// Tells a `nil` from `.firstAvailable`, which cannot pay, from an app's own `nil`.
+    let isFirstAvailable: Bool
+    public init(_ select: @escaping Select) { self.init(isFirstAvailable: false, select) }
+
+    private init(isFirstAvailable: Bool, _ select: @escaping Select) {
+        self.isFirstAvailable = isFirstAvailable
+        self.select = select
+    }
 
     public func callAsFunction(_ options: [FeeOptionWithBalance]) async throws -> FeeOptionSelection? {
         return try await select(options)
@@ -58,7 +65,7 @@ public struct FeeOptionSelector: Sendable {
 
 @available(macOS 12.0, iOS 15.0, *)
 public extension FeeOptionSelector {
-    static let firstAvailable = FeeOptionSelector { options in
+    static let firstAvailable = FeeOptionSelector(isFirstAvailable: true) { options in
         options.first { option in
             guard let availableRaw = option.availableRaw else {
                 return false

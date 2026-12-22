@@ -16,7 +16,8 @@ public enum OIDCAuthMode: String, Codable, Equatable, Sendable {
     }
 }
 
-/// How WaaS verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user endpoint.
+/// How OMS Wallet verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user
+/// endpoint.
 public enum OAuthProviderType: String, Codable, Equatable, Sendable {
     case oidc
     /// A provider that issues no ID token, such as X.
@@ -41,8 +42,8 @@ public struct CustomOIDCProviderConfiguration: Sendable {
     public let providerRedirectURI: String
     public let authorizeParams: [String: String]
     public let authMode: OIDCAuthMode
-    /// `.oauth2` for a provider that issues no ID token, such as X: WaaS reads the identity from
-    /// the provider's user endpoint.
+    /// `.oauth2` for a provider that issues no ID token, such as X: the wallet service reads the
+    /// identity from the provider's user endpoint.
     public let providerType: OAuthProviderType
 
     public init(
@@ -69,7 +70,7 @@ public struct CustomOIDCProviderConfiguration: Sendable {
         self.providerType = providerType
     }
 
-    /// The issuer WaaS reports for X identities.
+    /// The issuer the wallet service reports for X identities.
     public static let xIssuer = "https://x.com"
 
     /// Sign in with X through your own X app. Register `providerRedirectURI` as the app's callback
@@ -197,6 +198,14 @@ public enum OIDCRedirectAuthResult: Sendable {
     case completed(CompleteAuthResult)
     case notOIDCRedirectCallback
     case noPendingAuth
+}
+
+/// The error for a redirect callback that carries the provider's `error`.
+func oidcProviderError(_ error: String, description: String?) -> any Error {
+    if error == "access_denied" || error == "user_cancelled_authorize" {
+        return OMSWalletError(code: .signInCancelled, message: "The sign-in was cancelled.", retryable: false)
+    }
+    return OIDCRedirectAuthError.providerError(description ?? "OIDC provider returned error: \(error)")
 }
 
 enum OIDCRedirectAuthError: Error, Equatable, Sendable {

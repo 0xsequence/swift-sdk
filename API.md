@@ -26,8 +26,8 @@ public enum OMSWalletAttestationPolicy: String, Sendable, CaseIterable {
     /// The PCR0 must be one of the measurements this SDK version ships. The default.
     case pinned
     /// Enough of the trusted third parties whose keys this SDK version ships must have signed the
-    /// PCR0 for a release; the PCR0 need not be pinned. WaaS sends the signatures in the
-    /// `X-Attestation-Endorsement` response header.
+    /// PCR0 for a release; the PCR0 need not be pinned. The wallet service sends the signatures in
+    /// the `X-Attestation-Endorsement` response header.
     case council
     /// Each of `pinned` and `council`.
     case both
@@ -35,8 +35,8 @@ public enum OMSWalletAttestationPolicy: String, Sendable, CaseIterable {
 }
 ```
 
-What must accept the enclave measurement (PCR0) of an attested WaaS response, during sign-in,
-account linking, guest sign-in and wallet import.
+What must accept the enclave measurement (PCR0) of an attested wallet service response, during
+sign-in, account linking, guest sign-in and wallet import.
 
 ### `WalletClient`
 
@@ -132,8 +132,10 @@ Starts OIDC authorization-code redirect authentication.
 public func startOIDCRedirectAuth(provider: OMSRelayOIDCProvider, omsRelayReturnURI: String, walletType: WalletType = WalletType.ethereum, walletSelection: WalletSelectionBehavior? = nil, sessionLifetimeSeconds: UInt32? = nil, loginHint: String? = nil) async throws -> StartOIDCRedirectAuthResult
 ```
 
-Starts OIDC authorization-code redirect authentication through the built-in
-OMS relay for the fixed Google and Apple provider values.
+Starts OIDC authorization-code redirect authentication through the built-in OMS relay for
+the fixed Google and Apple provider values. Open the returned `authorizationURL`, then pass
+the callback URL to `handleOIDCRedirectCallback(_:)`. Throws as the custom-provider overload
+does.
 
 ### `WalletClient.handleOIDCRedirectCallback(_:walletSelection:sessionLifetimeSeconds:)`
 
@@ -249,8 +251,8 @@ Lists all wallets available to the authenticated credential.
 @discardableResult public func useWallet(walletId: String) async throws -> WalletActivationResult
 ```
 
-Activates an existing wallet by its WaaS wallet ID and persists the wallet and
-signer metadata to the keychain.
+Activates an existing wallet by its wallet ID and persists the wallet and signer metadata to
+the keychain.
 
 ### `WalletClient.createWallet(walletType:reference:)`
 
@@ -292,7 +294,8 @@ Fetches an attested recipient key for advanced wallet-import encryption flows.
 @discardableResult public func importEncryptedWallet(walletType: WalletType, keyMaterial: EncryptedWalletImportKeyMaterial, reference: String? = nil) async throws -> WalletActivationResult
 ```
 
-Imports and activates key material encrypted by the caller for an attested WaaS recipient key.
+Imports and activates key material encrypted by the caller for an attested wallet service
+recipient key.
 
 ### `WalletClient.getIdToken(ttlSeconds:customClaims:)`
 
@@ -316,8 +319,8 @@ public func authorizeRemoteAccess(credentialId: String, network: Network, grants
 
 Authorizes owner-approved EVM smart-session grants for a remote credential. Omit `sessionId`
 to create a session; pass an existing session ID to replace that session's grants and
-requested expiry without changing its signer. WaaS caps the effective expiry at the remote
-credential's expiry.
+requested expiry without changing its signer. The wallet service caps the effective expiry
+at the remote credential's expiry.
 
 ### `WalletClient.listAccess(pageSize:type:)`
 
@@ -325,7 +328,7 @@ credential's expiry.
 public func listAccess(pageSize: UInt32? = nil, type: AccessGrantType? = nil) async throws -> [AccessGrant]
 ```
 
-Returns all wallet access grants, following WaaS cursors automatically.
+Returns all wallet access grants, following the service's cursors automatically.
 
 ### `WalletClient.listAccessPage(pageSize:cursor:type:)`
 
@@ -341,7 +344,8 @@ Returns one credential-access page for this wallet.
 public func listAccessPages(pageSize: UInt32? = nil, type: AccessGrantType? = nil) -> ListAccessPages
 ```
 
-Returns credential-access pages for this wallet until WaaS stops returning a cursor.
+Returns credential-access pages for this wallet until the wallet service stops returning a
+cursor.
 
 ### `WalletClient.getRemoteAccessSession(sessionId:)`
 
@@ -487,10 +491,12 @@ public enum WalletImportCipherSuite: String, CaseIterable, Sendable {
     case x25519Sha256ChaCha20Poly1305 = "x25519-sha256-chacha20poly1305"
     case p256Sha256Aes256Gcm = "p256-sha256-aes256gcm"
     case p256Sha256ChaCha20Poly1305 = "p256-sha256-chacha20poly1305"
-    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, AES-256-GCM: post-quantum. Requires WaaS
-    /// v1.3.0. `importWallet(privateKey:reference:)` uses it on iOS 26 and macOS 26 or later.
+    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, AES-256-GCM: post-quantum. Requires wallet
+    /// service v1.3.0. `importWallet(privateKey:reference:)` uses it on iOS 26 and macOS 26 or
+    /// later.
     case mlkem768X25519Sha256Aes256Gcm = "mlkem768-x25519-sha256-aes256gcm"
-    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, ChaCha20-Poly1305. Requires WaaS v1.3.0.
+    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, ChaCha20-Poly1305. Requires wallet service
+    /// v1.3.0.
     case mlkem768X25519Sha256ChaCha20Poly1305 = "mlkem768-x25519-sha256-chacha20poly1305"
     public init?(rawValue: String)
 }
@@ -584,16 +590,16 @@ public enum SmartSessionGrant: Equatable, Sendable {
     case contractCall(to: String, signature: String, params: [ContractCallParamConstraint]? = nil)
     /// EIP-712 signatures of `primaryType` messages under a pinned domain.
     case typedDataSign(TypedDataSignGrant)
-    /// A grant kind this SDK version does not know, read from WaaS. It cannot be passed to
-    /// `authorizeRemoteAccess`.
+    /// A grant kind this SDK version does not know, read from the wallet service. It cannot be
+    /// passed to `authorizeRemoteAccess`.
     case unknown(kind: String)
     /// Native token transfers to one recipient.
     public static func nativeTransfer(to recipient: String, limit: String) -> SmartSessionGrant
 }
 ```
 
-A permission an owner grants a remote credential's smart session. WaaS enforces each grant; the
-SDK checks only the shape of what it sends.
+A permission an owner grants a remote credential's smart session. The wallet service enforces
+each grant; the SDK checks only the shape of what it sends.
 
 ### `SmartSessionRuleOperation`
 
@@ -798,8 +804,8 @@ public struct LinkedAccount: Equatable, Sendable {
     public let identity: OMSWalletIdentity
     public let walletId: String
     public let email: String?
-    /// When the identity was linked (ISO-8601); WaaS reports the zero time for accounts older than
-    /// the field.
+    /// When the identity was linked (ISO-8601); the wallet service reports the zero time for
+    /// accounts older than the field.
     public let linkedAt: String
     /// Whether this is the signed-in identity.
     public let isCaller: Bool
@@ -813,7 +819,7 @@ An identity linked to a wallet. Every linked identity has full owner rights on i
 
 ```swift
 public struct OMSWalletIdentity: Codable, Equatable, Hashable, Sendable {
-    /// `email`, `oidc`, `oauth2`, `device`, or another type a newer WaaS reports.
+    /// `email`, `oidc`, `oauth2`, `device`, or another type a newer wallet service reports.
     public let type: String
     /// The issuer of an `oidc` or `oauth2` identity.
     public let issuer: String?
@@ -823,7 +829,7 @@ public struct OMSWalletIdentity: Codable, Equatable, Hashable, Sendable {
 }
 ```
 
-An identity WaaS authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key.
+An identity OMS Wallet authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key.
 
 ### `CustomOIDCProviderConfiguration`
 
@@ -838,11 +844,11 @@ public struct CustomOIDCProviderConfiguration: Sendable {
     public let providerRedirectURI: String
     public let authorizeParams: [String : String]
     public let authMode: OIDCAuthMode
-    /// `.oauth2` for a provider that issues no ID token, such as X: WaaS reads the identity from
-    /// the provider's user endpoint.
+    /// `.oauth2` for a provider that issues no ID token, such as X: the wallet service reads the
+    /// identity from the provider's user endpoint.
     public let providerType: OAuthProviderType
     public init(issuer: String, clientID: String, authorizationURL: String, providerRedirectURI: String, provider: String? = nil, providerLabel: String? = nil, scopes: [String] = [], authorizeParams: [String : String] = [:], authMode: OIDCAuthMode = .authCodePKCE, providerType: OAuthProviderType = .oidc)
-    /// The issuer WaaS reports for X identities.
+    /// The issuer the wallet service reports for X identities.
     public static let xIssuer: String
     /// Sign in with X through your own X app. Register `providerRedirectURI` as the app's callback
     /// URL, and configure the app's client ID and secret for the project. X expires the
@@ -865,7 +871,8 @@ public enum OAuthProviderType: String, Codable, Equatable, Sendable {
 }
 ```
 
-How WaaS verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user endpoint.
+How OMS Wallet verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user
+endpoint.
 
 ### `OIDCAuthMode`
 
@@ -1006,8 +1013,8 @@ public struct OMSWalletOAuth2SessionAuth: Codable, Equatable, Sendable {
 }
 ```
 
-A session signed in through an OAuth 2.0 provider that issues no ID token, such as X. WaaS
-reads the identity from the provider's user endpoint; the email is present only when the
+A session signed in through an OAuth 2.0 provider that issues no ID token, such as X. The wallet
+service reads the identity from the provider's user endpoint; the email is present only when the
 provider reports a confirmed one.
 
 ### `OMSWalletSessionChangeEvent`
@@ -1148,17 +1155,26 @@ public func isValidTronTypedDataSignature(walletAddress: String? = nil, typedDat
 public func sendTransaction(network: Network, to: String, value: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
 ```
 
+Sends native token from the active Ethereum wallet. While the status is pending, follow up
+with `getTransactionStatus(txnId:)`.
+
 ### `WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:)`
 
 ```swift
 public func sendTransaction(network: Network, request: SendTransactionRequest, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
 ```
 
+Sends a transaction with calldata from the active Ethereum wallet. While the status is
+pending, follow up with `getTransactionStatus(txnId:)`.
+
 ### `WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:)`
 
 ```swift
 public func sendSolanaTransfer(network: SolanaNetwork, asset: String, to: String, amount: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
 ```
+
+Sends SOL or an SPL token from the active Solana wallet. While the status is pending, follow
+up with `getTransactionStatus(txnId:)`.
 
 ### `WalletClient.sendTronTransaction(network:to:value:data:maxBurn:selectFeeOption:waitForStatus:statusPolling:)`
 
@@ -1173,6 +1189,9 @@ Sends TRX or calls a Tron contract with raw `data`.
 ```swift
 public func callContract(network: Network, contractAddress: String, method: String, args: [AbiArg]? = nil, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
 ```
+
+Calls a contract method from the active Ethereum wallet. While the status is pending, follow
+up with `getTransactionStatus(txnId:)`.
 
 ### `WalletClient.callTronContract(network:contractAddress:method:args:maxBurn:selectFeeOption:waitForStatus:statusPolling:)`
 
@@ -1374,17 +1393,27 @@ public final class IndexerClient: Sendable
 public func getBalances(_ params: GetBalancesParams) async throws -> BalancesResult
 ```
 
+Returns native and token balances of an EVM address. Check `errors` for networks that did
+not answer. Throws `OMSWalletError` with `httpError`, `requestFailed` or `invalidResponse`.
+An address that is not `0x` and 40 hex digits throws `validationError`.
+
 ### `IndexerClient.getTransactionHistory(_:)`
 
 ```swift
 public func getTransactionHistory(_ params: GetTransactionHistoryParams) async throws -> TransactionHistoryResult
 ```
 
+Returns the transaction history of an EVM address. Check `errors` for networks that did not
+answer. Throws as `getBalances(_:)` does.
+
 ### `IndexerClient.getSolanaBalances(_:)`
 
 ```swift
 public func getSolanaBalances(_ params: GetSolanaBalancesParams) async throws -> SolanaBalancesResult
 ```
+
+Returns SOL and SPL balances of a Solana address. Throws `OMSWalletError` with `httpError`,
+`requestFailed` or `invalidResponse`.
 
 ### `GetSolanaBalancesParams`
 
@@ -1524,6 +1553,9 @@ public enum SolanaTokenProgram: String, Codable, Sendable {
 ```swift
 public func getTronBalances(_ params: GetTronBalancesParams) async throws -> TronBalancesResult
 ```
+
+Returns TRX and TRC-20 balances of a Tron address. Throws `OMSWalletError` with `httpError`,
+`requestFailed` or `invalidResponse`.
 
 ### `GetTronBalancesParams`
 
@@ -2132,21 +2164,30 @@ public enum OMSWalletErrorCode: String, Sendable {
     case storageError = "OMS_STORAGE_ERROR"
     case attestationVerificationFailed = "OMS_ATTESTATION_VERIFICATION_FAILED"
     case walletAddressAlreadyImported = "OMS_WALLET_ADDRESS_ALREADY_IMPORTED"
-    /// WaaS answered `CreateWallet`, `ClaimWallet` or `ImportWallet` with `PreconditionFailed`
-    /// (7206) after it may have stored the wallet: list the account's wallets before trying again.
+    /// The wallet service refused to confirm `createWallet`, `claimWallet` or an import after it
+    /// may have stored the wallet: list the account's wallets before trying again.
     case walletOutcomeUnconfirmed = "OMS_WALLET_OUTCOME_UNCONFIRMED"
-    /// Linking or unlinking an account needs a sign-in less than 10 minutes old (WaaS 7209). Sign
-    /// in again, then retry.
+    /// Linking or unlinking an account needs a sign-in less than 10 minutes old. Sign in again,
+    /// then retry.
     case stepUpRequired = "OMS_STEP_UP_REQUIRED"
-    /// The project's guard co-signer refused the transaction or signature (WaaS 7315).
+    /// The project's guard co-signer refused the transaction or signature.
     case guardRejected = "OMS_GUARD_REJECTED"
-    /// The project's guard co-signer could not be reached (WaaS 7316); nothing was signed or sent.
+    /// The project's guard co-signer could not be reached; nothing was signed or sent.
     case guardUnavailable = "OMS_GUARD_UNAVAILABLE"
-    /// WaaS answered that the guest's saved wallet is gone or no longer owned by this device's guest
-    /// key (7300 or 7301), for example after the guest was upgraded on another device. An account may
-    /// own the wallet already, so offer account sign-in first; `deleteGuestAccount()` starts a new
-    /// guest.
+    /// The wallet service answered that the guest's saved wallet is gone or no longer owned by this
+    /// device's guest key, for example after the guest was upgraded on another device. An account
+    /// may own the wallet already, so offer account sign-in first; `deleteGuestAccount()` starts a
+    /// new guest.
     case guestWalletUnreachable = "OMS_GUEST_WALLET_UNREACHABLE"
+    /// No fee option was chosen for an unsponsored transaction, or `.firstAvailable` found none the
+    /// wallet can pay. Nothing was sent.
+    case feeOptionNotSelected = "OMS_FEE_OPTION_NOT_SELECTED"
+    /// The emailed code is wrong. The pending sign-in or link stays: try the code again.
+    case codeIncorrect = "OMS_CODE_INCORRECT"
+    /// The emailed code expired or had too many attempts: send a new one.
+    case codeExpired = "OMS_CODE_EXPIRED"
+    /// The user cancelled at the sign-in provider.
+    case signInCancelled = "OMS_SIGN_IN_CANCELLED"
     public init?(rawValue: String)
 }
 ```
@@ -2247,6 +2288,7 @@ public enum UnitConversionError: Error, Equatable {
     case invalidDecimals(Int)
     case invalidValue(String)
     case fractionalComponentExceedsDecimals(value: String, decimals: Int)
+    public var errorDescription: String? { get }
 }
 ```
 

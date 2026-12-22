@@ -30,8 +30,9 @@ extension WalletClient {
     /// Sends a one-time code to `email` to link it to the active wallet. Pass the code to
     /// `completeEmailLink(code:)`.
     ///
-    /// Linking needs a sign-in less than 10 minutes old; otherwise WaaS answers `stepUpRequired`:
-    /// sign in again, then link. A guest is signed in again with its key automatically.
+    /// Linking needs a sign-in less than 10 minutes old; otherwise the call throws
+    /// `stepUpRequired`: sign in again, then link. A guest is signed in again with its key
+    /// automatically.
     public func startEmailLink(email: String) async throws {
         try await runSessionOperation(.walletStartEmailLink) {
             _ = try await requireActiveWalletId()
@@ -79,7 +80,7 @@ extension WalletClient {
                 }
                 return attempt
             }) else {
-                throw OMSWalletError(code: .sessionMissing, message: "No email link in progress")
+                throw OMSWalletError(code: .sessionMissing, message: "No email link in progress. Call startEmailLink(email:) first.")
             }
             _ = try await requireActiveWalletId()
             try requireActiveCredential()
@@ -101,7 +102,7 @@ extension WalletClient {
                 if code == .authCommitmentConsumed || code == .attestationVerificationFailed {
                     clearPendingEmailLink(attempt)
                 }
-                throw error
+                throw emailCodeError(error, operation: .walletCompleteEmailLink, startCall: "startEmailLink(email:)")
             }
             clearPendingEmailLink(attempt)
         }
@@ -272,9 +273,7 @@ extension WalletClient {
             defer { clearPendingOIDCRedirectAuthBestEffort(pending) }
 
             if let error = callback.error {
-                throw OIDCRedirectAuthError.providerError(
-                    callback.errorDescription ?? "OIDC provider returned error: \(error)"
-                )
+                throw oidcProviderError(error, description: callback.errorDescription)
             }
             guard let code = callback.code else {
                 throw OIDCRedirectAuthError.missingCode

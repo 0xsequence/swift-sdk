@@ -178,6 +178,14 @@ extension WalletClient {
         }
     }
 
+    /// Sends native token from the active Ethereum wallet. While the status is pending, follow up
+    /// with `getTransactionStatus(txnId:)`.
+    ///
+    /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
+    ///   returned with status `.failed`, not thrown.
+    /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
+    ///   `requestFailed` or `httpError` (nothing sent), `transactionExecutionUnconfirmed` (may have
+    ///   been sent: check `txnId`, do not send again) or `transactionStatusLookupFailed` (sent).
     public func sendTransaction(
         network: Network,
         to: String,
@@ -211,6 +219,14 @@ extension WalletClient {
         }
     }
 
+    /// Sends a transaction with calldata from the active Ethereum wallet. While the status is
+    /// pending, follow up with `getTransactionStatus(txnId:)`.
+    ///
+    /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
+    ///   returned with status `.failed`, not thrown.
+    /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
+    ///   `requestFailed` or `httpError` (nothing sent), `transactionExecutionUnconfirmed` (may have
+    ///   been sent: check `txnId`, do not send again) or `transactionStatusLookupFailed` (sent).
     public func sendTransaction(
         network: Network,
         request: SendTransactionRequest,
@@ -237,6 +253,14 @@ extension WalletClient {
         }
     }
 
+    /// Sends SOL or an SPL token from the active Solana wallet. While the status is pending, follow
+    /// up with `getTransactionStatus(txnId:)`.
+    ///
+    /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
+    ///   returned with status `.failed`, not thrown.
+    /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
+    ///   `requestFailed` or `httpError` (nothing sent), `transactionExecutionUnconfirmed` (may have
+    ///   been sent: check `txnId`, do not send again) or `transactionStatusLookupFailed` (sent).
     public func sendSolanaTransfer(
         network: SolanaNetwork,
         asset: String,
@@ -278,8 +302,14 @@ extension WalletClient {
     /// Sends TRX or calls a Tron contract with raw `data`.
     ///
     /// - Parameter maxBurn: The most TRX, in sun (decimal), the transaction may burn for energy
-    ///   and bandwidth. WaaS quotes within it or refuses; nothing is sent when the quote does not
+    ///   and bandwidth. The wallet service quotes within it or refuses; nothing is sent when the
+    ///   quote does not
     ///   confirm the cap.
+    /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
+    ///   returned with status `.failed`, not thrown.
+    /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
+    ///   `requestFailed` or `httpError` (nothing sent), `transactionExecutionUnconfirmed` (may have
+    ///   been sent: check `txnId`, do not send again) or `transactionStatusLookupFailed` (sent).
     public func sendTronTransaction(
         network: TronNetwork,
         to: String,
@@ -323,6 +353,12 @@ extension WalletClient {
     }
 
     /// Calls a Tron contract method. `maxBurn` caps the TRX burned, as for `sendTronTransaction`.
+    ///
+    /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
+    ///   returned with status `.failed`, not thrown.
+    /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
+    ///   `requestFailed` or `httpError` (nothing sent), `transactionExecutionUnconfirmed` (may have
+    ///   been sent: check `txnId`, do not send again) or `transactionStatusLookupFailed` (sent).
     public func callTronContract(
         network: TronNetwork,
         contractAddress: String,
@@ -395,6 +431,14 @@ extension WalletClient {
         )
     }
 
+    /// Calls a contract method from the active Ethereum wallet. While the status is pending, follow
+    /// up with `getTransactionStatus(txnId:)`.
+    ///
+    /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
+    ///   returned with status `.failed`, not thrown.
+    /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
+    ///   `requestFailed` or `httpError` (nothing sent), `transactionExecutionUnconfirmed` (may have
+    ///   been sent: check `txnId`, do not send again) or `transactionStatusLookupFailed` (sent).
     public func callContract(
         network: Network,
         contractAddress: String,
@@ -671,7 +715,13 @@ extension WalletClient {
         let feeOptionSelection = try await feeOptionSelector(options)
 
         guard let feeOptionSelection else {
-            throw TransactionError.noFeeOptionSelected
+            throw OMSWalletError(
+                code: .feeOptionNotSelected,
+                message: feeOptionSelector.isFirstAvailable
+                    ? "The wallet cannot pay any of the offered fee options. Nothing was sent."
+                    : "No fee option was selected. Nothing was sent.",
+                retryable: false
+            )
         }
 
         return feeOptionSelection
@@ -921,6 +971,9 @@ extension WalletClient {
         if let walletAddress {
             guard !walletAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw OMSWalletError(code: .validationError, message: "walletAddress must not be empty")
+            }
+            if walletType == .ethereum {
+                try requireEvmWalletAddress(walletAddress)
             }
             return walletAddress
         }

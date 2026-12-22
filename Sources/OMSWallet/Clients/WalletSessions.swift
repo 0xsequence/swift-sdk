@@ -918,9 +918,10 @@ extension WalletClient {
 
     /// Clears the wallet session from the device keychain.
     ///
-    /// After calling this, any attempt to restore the session on the next launch will fail
-    /// and the user will need to sign in again via `startEmailAuth(email:sessionLifetimeSeconds:)`. Navigate to your
-    /// sign-in screen after calling this.
+    /// After calling this, any attempt to restore the session on the next launch will fail and the
+    /// user will need to sign in again via `startEmailAuth(email:sessionLifetimeSeconds:)`.
+    /// Navigate to your sign-in screen after calling this. Throws `storageError` when the keychain
+    /// cannot be changed; the session then stays active.
     public func signOut() throws {
         try runOMSWalletOperation(.walletSignOut) {
             _ = try clearSession(clearOidcRedirectAuth: true)
@@ -1017,8 +1018,8 @@ extension WalletClient {
 
     /// Authorizes owner-approved EVM smart-session grants for a remote credential. Omit `sessionId`
     /// to create a session; pass an existing session ID to replace that session's grants and
-    /// requested expiry without changing its signer. WaaS caps the effective expiry at the remote
-    /// credential's expiry.
+    /// requested expiry without changing its signer. The wallet service caps the effective expiry
+    /// at the remote credential's expiry.
     public func authorizeRemoteAccess(
         credentialId: String,
         network: Network,
@@ -1051,7 +1052,7 @@ extension WalletClient {
         }
     }
 
-    /// Returns all wallet access grants, following WaaS cursors automatically.
+    /// Returns all wallet access grants, following the service's cursors automatically.
     public func listAccess(
         pageSize: UInt32? = nil,
         type: AccessGrantType? = nil
@@ -1065,7 +1066,8 @@ extension WalletClient {
         }
     }
 
-    /// Returns credential-access pages for this wallet until WaaS stops returning a cursor.
+    /// Returns credential-access pages for this wallet until the wallet service stops returning a
+    /// cursor.
     public func listAccessPages(pageSize: UInt32? = nil, type: AccessGrantType? = nil) -> ListAccessPages {
         ListAccessPages(client: self, pageSize: pageSize, type: type)
     }

@@ -25,8 +25,8 @@ private enum WalletImportActivationContext {
 extension WalletClient {
     /// Imports and activates an Ethereum, Solana, or Tron private key.
     ///
-    /// The plaintext key is sealed locally to an attested WaaS enclave key; only the ciphertext
-    /// leaves the device, through the wallet-import client.
+    /// The plaintext key is sealed locally to an attested wallet service enclave key; only the
+    /// ciphertext leaves the device, through the wallet-import client.
     @discardableResult
     public func importWallet(
         privateKey: WalletImportPrivateKey,
@@ -84,7 +84,8 @@ extension WalletClient {
         }
     }
 
-    /// Imports and activates key material encrypted by the caller for an attested WaaS recipient key.
+    /// Imports and activates key material encrypted by the caller for an attested wallet service
+    /// recipient key.
     @discardableResult
     public func importEncryptedWallet(
         walletType: WalletType,

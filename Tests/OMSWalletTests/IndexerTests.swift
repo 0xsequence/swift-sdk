@@ -89,12 +89,43 @@ import Testing
     }
 }
 
+@Test(arguments: ["0x123", "vitalik.eth", "1111111111111111111111111111111111111111"])
+func TestEvmReadsRefuseAnAddressThatIsNotOne(address: String) async throws {
+    let fixture = makeMockWalletClient()
+    let indexer = fixture.client.indexerClient
+    let calls: [() async throws -> Void] = [
+        { _ = try await indexer.getBalances(GetBalancesParams(walletAddress: address)) },
+        { _ = try await indexer.getTransactionHistory(GetTransactionHistoryParams(walletAddress: address)) },
+        {
+            _ = try await fixture.client.isValidMessageSignature(
+                network: .amoy, walletAddress: address, message: "hello", signature: "0x00"
+            )
+        },
+    ]
+    for call in calls {
+        do {
+            try await call()
+            Issue.record("Expected a validation error")
+        } catch let error as OMSWalletError {
+            #expect(error.code == .validationError)
+            #expect(error.localizedDescription == "walletAddress is not a valid EVM address: \(address)")
+        }
+    }
+}
+
 @Test func TestPublishableKeyRoutingRejectsInvalidKeys() throws {
-    for publishableKey in [
-        "pk_test_sdbx_project_key",
-        "pk_dev_sdbx_project",
-        "pk_dev_sdbx__key",
-        "pk_dev_sdbx_project_"
+    let shape = "Invalid publishableKey: expected pk_sdbx_... or pk_live_... from the OMS Dashboard."
+    let secret = "Invalid publishableKey: got a secret key. Secret keys belong on a server only."
+    for (publishableKey, message) in [
+        ("", shape),
+        ("pk_test_sdbx_project_key", shape),
+        ("pk_dev_sdbx_project", shape),
+        ("pk_dev_sdbx__key", shape),
+        ("pk_dev_sdbx_project_", shape),
+        ("pk_dev_sdbx_project_key\n", shape),
+        (" pk_dev_sdbx_project_key", shape),
+        ("pk_dev_sdbx_pro ject_key", shape),
+        ("sk_live_project_key", secret),
     ] {
         do {
             _ = try OMSWallet(publishableKey: publishableKey)
@@ -102,7 +133,7 @@ import Testing
         } catch let error as OMSWalletError {
             #expect(error.code == .validationError)
             #expect(error.operation == nil)
-            #expect(error.localizedDescription == "Invalid publishableKey.")
+            #expect(error.localizedDescription == message)
         } catch {
             #expect(Bool(false), "Expected OMSWalletError")
         }
@@ -116,7 +147,7 @@ import Testing
     do {
         _ = try await client.getBalances(
             GetBalancesParams(
-                walletAddress: "0xwallet",
+                walletAddress: "0x1111111111111111111111111111111111111111",
                 networks: [.polygon],
                 includeMetadata: false
             )
@@ -134,7 +165,7 @@ import Testing
 
     _ = try await client.getBalances(
         GetBalancesParams(
-            walletAddress: "0xwallet",
+            walletAddress: "0x1111111111111111111111111111111111111111",
             networks: [.polygon, .base],
             contractAddresses: ["0xTokenContract"],
             includeMetadata: false,
@@ -158,7 +189,7 @@ import Testing
     #expect(payload["chainIds"] as? [Int] == [137, 8453])
     #expect(payload["networkType"] == nil)
     #expect(payload["omitMetadata"] as? Bool == true)
-    #expect(filter["accountAddresses"] as? [String] == ["0xwallet"])
+    #expect(filter["accountAddresses"] as? [String] == ["0x1111111111111111111111111111111111111111"])
     #expect(filter["contractWhitelist"] as? [String] == ["0xTokenContract"])
     #expect(filter["contractStatus"] as? String == "VERIFIED")
     #expect(filter["omitNativeBalances"] as? Bool == false)
@@ -169,8 +200,8 @@ import Testing
 }
 
 @Test func TestIndexerResultsListTheNetworksThatFailed() async throws {
-    let token = #"{"contractType":"ERC20","contractAddress":"0xtoken","accountAddress":"0xwallet","tokenID":"0","balance":"5","blockHash":"0x1","blockNumber":1,"chainId":137}"#
-    let native = #"{"accountAddress":"0xwallet","name":"POL","symbol":"POL","balance":"7","chainId":137}"#
+    let token = #"{"contractType":"ERC20","contractAddress":"0xtoken","accountAddress":"0x1111111111111111111111111111111111111111","tokenID":"0","balance":"5","blockHash":"0x1","blockNumber":1,"chainId":137}"#
+    let native = #"{"accountAddress":"0x1111111111111111111111111111111111111111","name":"POL","symbol":"POL","balance":"7","chainId":137}"#
     let balances = IndexerRequestRecorder(
         responseBody: Data(
             """
@@ -186,7 +217,7 @@ import Testing
     )
 
     let result = try await makeRecordingIndexerClient(recorder: balances)
-        .getBalances(GetBalancesParams(walletAddress: "0xwallet", networks: [.polygon, .base]))
+        .getBalances(GetBalancesParams(walletAddress: "0x1111111111111111111111111111111111111111", networks: [.polygon, .base]))
 
     #expect(result.nativeBalances.map(\.balance) == ["7"])
     #expect(result.balances.map(\.balance) == ["5"])
@@ -198,7 +229,7 @@ import Testing
     )
 
     let historyResult = try await makeRecordingIndexerClient(recorder: history)
-        .getTransactionHistory(GetTransactionHistoryParams(walletAddress: "0xwallet", networks: [.base]))
+        .getTransactionHistory(GetTransactionHistoryParams(walletAddress: "0x1111111111111111111111111111111111111111", networks: [.base]))
 
     #expect(historyResult.transactions.isEmpty)
     #expect(historyResult.errors.map(\.chainId) == [8453])
@@ -478,7 +509,7 @@ func TestGetTronBalancesRejectsInvalidResponses(responseBody: String) async thro
                           "transferType": "SEND",
                           "contractAddress": "0xcontract",
                           "contractType": "ERC721",
-                          "from": "0xwallet",
+                          "from": "0x1111111111111111111111111111111111111111",
                           "to": "0xrecipient",
                           "tokenIds": ["7"],
                           "amounts": ["1"],
@@ -508,7 +539,7 @@ func TestGetTronBalancesRejectsInvalidResponses(responseBody: String) async thro
 
     let result = try await client.getTransactionHistory(
         GetTransactionHistoryParams(
-            walletAddress: "0xwallet",
+            walletAddress: "0x1111111111111111111111111111111111111111",
             networkType: .all,
             contractAddresses: ["0xcontract"],
             transactionHashes: ["0xtxn"],
@@ -531,7 +562,7 @@ func TestGetTronBalancesRejectsInvalidResponses(responseBody: String) async thro
     #expect(payload["networkType"] as? String == "ALL")
     #expect(payload["chainIds"] == nil)
     #expect(payload["includeMetadata"] as? Bool == true)
-    #expect(filter["accountAddresses"] as? [String] == ["0xwallet"])
+    #expect(filter["accountAddresses"] as? [String] == ["0x1111111111111111111111111111111111111111"])
     #expect(filter["contractAddresses"] as? [String] == ["0xcontract"])
     #expect(filter["transactionHashes"] as? [String] == ["0xtxn"])
     #expect(filter["metaTransactionIDs"] as? [String] == ["meta-1"])
@@ -550,7 +581,7 @@ func TestGetTronBalancesRejectsInvalidResponses(responseBody: String) async thro
         {
           "contractType": "ERC721",
           "contractAddress": "0xcontract",
-          "accountAddress": "0xwallet",
+          "accountAddress": "0x1111111111111111111111111111111111111111",
           "tokenID": "123",
           "balance": "1",
           "balanceUSD": "12.34",
@@ -657,7 +688,7 @@ func TestGetTronBalancesRejectsInvalidResponses(responseBody: String) async thro
         #"{"nativeBalances":[{"chainId":137}],"balances":[]}"#,
         #"{"nativeBalances":[{"chainId":137,"results":null}],"balances":[]}"#,
         // A contract balance missing its required blockHash.
-        #"{"page":{"page":0,"pageSize":40,"more":false},"nativeBalances":[],"balances":[{"chainId":137,"results":[{"contractType":"ERC20","contractAddress":"0xtoken","accountAddress":"0xwallet","tokenID":"0","balance":"1","blockNumber":1,"chainId":137}]}]}"#
+        #"{"page":{"page":0,"pageSize":40,"more":false},"nativeBalances":[],"balances":[{"chainId":137,"results":[{"contractType":"ERC20","contractAddress":"0xtoken","accountAddress":"0x1111111111111111111111111111111111111111","tokenID":"0","balance":"1","blockNumber":1,"chainId":137}]}]}"#
     ]
 
     for responseBody in responseBodies {
@@ -665,7 +696,7 @@ func TestGetTronBalancesRejectsInvalidResponses(responseBody: String) async thro
         let client = makeRecordingIndexerClient(recorder: recorder)
 
         do {
-            _ = try await client.getBalances(GetBalancesParams(walletAddress: "0xwallet"))
+            _ = try await client.getBalances(GetBalancesParams(walletAddress: "0x1111111111111111111111111111111111111111"))
             #expect(Bool(false), "Expected an invalid response error for \(responseBody)")
         } catch let error as OMSWalletError {
             #expect(error.code == .invalidResponse)
@@ -689,7 +720,7 @@ func TestGetTronBalancesRejectsInvalidResponses(responseBody: String) async thro
         let client = makeRecordingIndexerClient(recorder: recorder)
 
         do {
-            _ = try await client.getTransactionHistory(GetTransactionHistoryParams(walletAddress: "0xwallet"))
+            _ = try await client.getTransactionHistory(GetTransactionHistoryParams(walletAddress: "0x1111111111111111111111111111111111111111"))
             #expect(Bool(false), "Expected an invalid response error for \(responseBody)")
         } catch let error as OMSWalletError {
             #expect(error.code == .invalidResponse)

@@ -14,10 +14,9 @@ extension WalletClient {
     /// `startOIDCRedirectLink(provider:)`) to upgrade the guest: the account takes over every guest
     /// wallet and becomes the session's identity.
     ///
-    /// Throws `guestWalletUnreachable` when WaaS answers that the guest wallet saved on this device
-    /// is gone or no longer owned by the guest key (`WalletNotFound` 7300 or `AccountNotFound`
-    /// 7301). An account may own it already, so offer account sign-in first;
-    /// `deleteGuestAccount()` starts a new guest. Any other failure
+    /// Throws `guestWalletUnreachable` when the wallet service answers that the guest wallet saved
+    /// on this device is gone or no longer owned by the guest key. An account may own it already,
+    /// so offer account sign-in first; `deleteGuestAccount()` starts a new guest. Any other failure
     /// reaching that wallet throws its usual request error and keeps the guest key and saved wallet
     /// IDs, so a retry reaches the same wallet.
     @discardableResult

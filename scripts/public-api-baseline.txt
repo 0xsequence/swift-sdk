@@ -311,8 +311,11 @@ conformance	TypedDataFieldConstraint	Swift.Equatable
 conformance	TypedDataFieldConstraint	Swift.Sendable
 conformance	TypedDataSignGrant	Swift.Equatable
 conformance	TypedDataSignGrant	Swift.Sendable
+conformance	UnitConversionError	Foundation.LocalizedError
+conformance	UnitConversionError	Swift.Copyable
 conformance	UnitConversionError	Swift.Equatable
 conformance	UnitConversionError	Swift.Error
+conformance	UnitConversionError	Swift.Escapable
 conformance	UnitConversionError	Swift.Sendable
 conformance	Wallet	Swift.Decodable
 conformance	Wallet	Swift.Encodable
@@ -446,6 +449,9 @@ symbol	swift.enum.case	OMSWalletAttestationPolicy.council	case council
 symbol	swift.enum.case	OMSWalletAttestationPolicy.pinned	case pinned
 symbol	swift.enum.case	OMSWalletErrorCode.attestationVerificationFailed	case attestationVerificationFailed
 symbol	swift.enum.case	OMSWalletErrorCode.authCommitmentConsumed	case authCommitmentConsumed
+symbol	swift.enum.case	OMSWalletErrorCode.codeExpired	case codeExpired
+symbol	swift.enum.case	OMSWalletErrorCode.codeIncorrect	case codeIncorrect
+symbol	swift.enum.case	OMSWalletErrorCode.feeOptionNotSelected	case feeOptionNotSelected
 symbol	swift.enum.case	OMSWalletErrorCode.guardRejected	case guardRejected
 symbol	swift.enum.case	OMSWalletErrorCode.guardUnavailable	case guardUnavailable
 symbol	swift.enum.case	OMSWalletErrorCode.guestWalletUnreachable	case guestWalletUnreachable
@@ -454,6 +460,7 @@ symbol	swift.enum.case	OMSWalletErrorCode.invalidResponse	case invalidResponse
 symbol	swift.enum.case	OMSWalletErrorCode.requestFailed	case requestFailed
 symbol	swift.enum.case	OMSWalletErrorCode.sessionExpired	case sessionExpired
 symbol	swift.enum.case	OMSWalletErrorCode.sessionMissing	case sessionMissing
+symbol	swift.enum.case	OMSWalletErrorCode.signInCancelled	case signInCancelled
 symbol	swift.enum.case	OMSWalletErrorCode.stepUpRequired	case stepUpRequired
 symbol	swift.enum.case	OMSWalletErrorCode.storageError	case storageError
 symbol	swift.enum.case	OMSWalletErrorCode.transactionExecutionUnconfirmed	case transactionExecutionUnconfirmed
@@ -1221,6 +1228,7 @@ symbol	swift.property	TypedDataSignGrant.maxUses	let maxUses: UInt32?
 symbol	swift.property	TypedDataSignGrant.primaryType	let primaryType: String
 symbol	swift.property	TypedDataSignGrant.types	let types: JSONValue
 symbol	swift.property	TypedDataSignGrant.window	let window: SmartSessionUsageWindow?
+symbol	swift.property	UnitConversionError.errorDescription	var errorDescription: String? { get }
 symbol	swift.property	Wallet.address	let address: String
 symbol	swift.property	Wallet.id	let id: String
 symbol	swift.property	Wallet.keyOrigin	let keyOrigin: WalletKeyOrigin
