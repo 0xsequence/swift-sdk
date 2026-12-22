@@ -153,9 +153,9 @@ extension WalletClient {
         current.phase = .choosingWallet(signedIn, selection: nil)
     }
 
-    /// Writes the record of the current session. When the signer no longer holds the key the
-    /// session signed in with, another sign-in sharing the keychain wrote its own record: this
-    /// client's session ends instead, and nothing is written.
+    /// Writes the record of the current session. When another sign-in sharing the keychain replaced
+    /// the key or the record, or signed out, this client's session ends instead, and nothing is
+    /// written.
     func persistSessionLocked(wallet: Wallet, _ signedIn: SignedIn) throws {
         try requireSessionSignerMatches()
         // A sign-in that has no wallet yet.
@@ -163,6 +163,7 @@ extension WalletClient {
             replaceSessionLocked(reporting: .signedOut)
             throw OMSWalletError.sessionMissing()
         }
+        try requireStoredRecordLocked()
         try credentialSession.persist(
             wallet: wallet,
             expiresAt: signedIn.expiresAt,
@@ -170,6 +171,22 @@ extension WalletClient {
             expiryBounds: signedIn.expiryBounds,
             slot: current.signerSlot
         )
+    }
+
+    /// Ends the session of an active wallet whose stored record was deleted or is now another
+    /// sign-in's, so that nothing recreates or overwrites it.
+    func requireStoredRecordLocked() throws {
+        guard case .active(let signedIn, _) = current.phase, let credentialId = signedIn.signerCredentialId else {
+            return
+        }
+        if let record = try credentialSession.storedOwner(),
+           record.signerCredentialId.lowercased() == credentialId.lowercased(),
+           record.slot == current.signerSlot,
+           record.auth == signedIn.auth {
+            return
+        }
+        replaceSessionLocked(reporting: .signedOut)
+        throw OMSWalletError.sessionMissing()
     }
 
     /// Makes `wallet` active with `signedIn`, restarts the expiry timer for it and publishes the

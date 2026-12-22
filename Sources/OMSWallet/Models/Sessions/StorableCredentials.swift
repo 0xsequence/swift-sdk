@@ -127,3 +127,14 @@ struct StorableCredentials: Codable {
         }
     }
 }
+
+/// The fields of a stored record that say which sign-in wrote it.
+struct RecordOwner: Decodable {
+    let signerCredentialId: String
+    let auth: OMSWalletSessionAuth
+    private let signerSlot: String?
+
+    var slot: WalletCredentialSession.SignerSlot {
+        signerSlot == WalletCredentialSession.SignerSlot.guest.rawValue ? .guest : .main
+    }
+}

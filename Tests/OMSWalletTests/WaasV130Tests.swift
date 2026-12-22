@@ -529,6 +529,61 @@ private func startGuestRenewal(_ client: WalletClient) throws -> Task<Bool, Neve
     return try #require(client.withSessionLock { client.current.guestRenewal })
 }
 
+enum ForeignRecordChange: CaseIterable, Sendable {
+    case deleted, replacedByAccount, replacedWithoutCap, upgradedElsewhere
+}
+
+enum SessionUpdate: CaseIterable, Sendable {
+    case walletSwitch, expiryRefresh, guestRenewal
+}
+
+/// Another process sharing the keychain changed the stored record and left the guest key.
+@Test(arguments: ForeignRecordChange.allCases, SessionUpdate.allCases)
+func TestSessionUpdateNeverRecreatesOrOverwritesAnotherSignInsRecord(
+    _ change: ForeignRecordChange,
+    _ update: SessionUpdate
+) async throws {
+    let fixture = makeFakeWaasClient()
+    let client = fixture.client
+    let (_, other) = try await guestWithTwoWallets(fixture)
+    let storageKey = Constants.credentialsStorageKey(environment: fixture.environment, scope: fixture.projectId)
+    let own = try StorableCredentials.from(jsonString: try #require(try fixture.keychain.string(forKey: storageKey)))
+    if change == .deleted {
+        _ = try fixture.keychain.delete(forKey: storageKey)
+    } else {
+        let isAccount = change != .upgradedElsewhere
+        let signer = isAccount ? fixture.signer : fixture.guestSigner
+        let record = StorableCredentials(
+            wallet: own.wallet,
+            signerCredentialId: try signer.credentialId(),
+            alg: signer.alg,
+            expiresAt: own.expiresAt,
+            auth: .email(OMSWalletEmailSessionAuth(email: "other@example.com")),
+            expiryBounds: change == .replacedWithoutCap ? nil : testExpiryBounds,
+            signerSlot: isAccount ? .main : .guest
+        )
+        _ = try fixture.keychain.set(record.jsonString(), forKey: storageKey)
+    }
+    let stored = try fixture.keychain.string(forKey: storageKey)
+    let hasMainKey = fixture.signer.hasStoredCredential
+    let signIns = fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath)
+
+    switch update {
+    case .walletSwitch:
+        #expect(await captureOMSError { try await client.useWallet(walletId: other) }?.code == .sessionMissing)
+    case .expiryRefresh:
+        _ = await client.refreshCredentialExpiry()
+    case .guestRenewal:
+        #expect(try await startGuestRenewal(client).value == false)
+    }
+
+    #expect(try fixture.keychain.string(forKey: storageKey) == stored)
+    #expect(fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath) == signIns)
+    #expect(client.session == nil)
+    #expect(fixture.guestSigner.hasStoredCredential)
+    #expect(fixture.signer.hasStoredCredential == hasMainKey)
+}
+
 enum SwitchedDuringRenewal: CaseIterable, Sendable {
     case signingIn, bindingTheOldWallet, failingToBindTheOldWallet
 }

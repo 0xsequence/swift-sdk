@@ -269,7 +269,8 @@ extension WalletClient {
     ) -> SessionChange {
         let now = currentDate()
         let keyIsGone = (try? signer.hasCredential()) == false
-        let recordIsOwn = (try? credentialSession.record())?.signerCredentialId.lowercased() == credentialId.lowercased()
+        let recordIsOwn = (try? credentialSession.storedOwner())?.signerCredentialId.lowercased()
+            == credentialId.lowercased()
         let change: SessionChange
         if (keyIsGone && recordIsOwn) || now >= session.expiryDate {
             // It ended when that was found, unless its expiry passed first.

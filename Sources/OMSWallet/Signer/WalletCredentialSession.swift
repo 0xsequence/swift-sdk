@@ -85,6 +85,20 @@ final class WalletCredentialSession: @unchecked Sendable {
         }
     }
 
+    /// Which sign-in the stored session is, or `nil` when there is none. Unlike `record()` it keeps
+    /// what a restore would discard: that may be another sign-in's, and the main key with it.
+    func storedOwner() throws -> RecordOwner? {
+        try withLock {
+            let json: String?
+            do {
+                json = try keychain.string(forKey: credentialsStorageKey)
+            } catch {
+                throw OMSWalletError.storageError(message: "Stored session read failed.")
+            }
+            return json.flatMap { try? RecordOwner.from(jsonString: $0) }
+        }
+    }
+
     /// Reads the stored session and settles what can be settled without WaaS, as of `now`.
     func load(now: Date) -> Load {
         withLock {
@@ -188,7 +202,7 @@ final class WalletCredentialSession: @unchecked Sendable {
     /// sharing the keychain stored since stays, as does a key that replaced it.
     func discardSignIn(signedWith credentialId: String?, slot: SignerSlot) throws {
         try withLock {
-            if let stored = try record(),
+            if let stored = try storedOwner(),
                stored.signerCredentialId.lowercased() != credentialId?.lowercased() {
                 return
             }

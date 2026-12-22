@@ -132,7 +132,9 @@ extension WalletClient {
     /// continues with the new credential's expiry. Call inside `withGuestKey(_:)`.
     func refreshGuestSession(bindingOwnedWallets: Bool) async throws -> [String] {
         let (session, initialWalletId) = try withSessionLock { () -> (SessionState, String) in
-            (current, try guestWalletIdLocked())
+            // Signing in would take the key back from a sign-in that upgraded it elsewhere.
+            try requireStoredRecordLocked()
+            return (current, try guestWalletIdLocked())
         }
         let commitment = try await authClient.commitVerifier(Self.deviceCommitRequest)
         let (response, expiryBounds) = try await completeDeviceAuth(verifier: commitment.verifier)

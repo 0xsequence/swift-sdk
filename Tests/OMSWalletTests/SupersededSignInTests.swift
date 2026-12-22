@@ -160,8 +160,13 @@ func TestSignInWhoseKeyIsReplacedDuringCompleteAuthKeepsTheNewerKey(_ method: Re
     #expect(fixture.transport.requestCount(for: WaasAPI.UseWallet.urlPath) == 0)
 }
 
-@Test(arguments: [SignInMethod.email, .idToken], [false, true])
-func TestSignInWhoseFirstRequestFailsDeletesOnlyItsOwnKey(_ method: SignInMethod, isKeyReplaced: Bool) async throws {
+/// What another process sharing the keychain did while the first request was in flight.
+enum OtherProcess: CaseIterable, Sendable {
+    case idle, replacedTheKey, storedARecordWithoutACap
+}
+
+@Test(arguments: [SignInMethod.email, .idToken], OtherProcess.allCases)
+func TestSignInWhoseFirstRequestFailsDeletesOnlyItsOwnKey(_ method: SignInMethod, _ other: OtherProcess) async throws {
     let fixture = makeMockWalletClient()
     let client = fixture.client
     fixture.transport.enqueueTransportError(requestFailure, for: WaasAPI.CommitVerifier.urlPath)
@@ -174,14 +179,15 @@ func TestSignInWhoseFirstRequestFailsDeletesOnlyItsOwnKey(_ method: SignInMethod
         }
     }
     await held.waitForRequest()
-    if isKeyReplaced {
-        // Another process sharing the keychain signs in.
+    if other != .idle {
         fixture.signer.replaceKey(credentialId: "0xnewer-sign-in")
     }
+    let theirs = other == .storedARecordWithoutACap ? try storeRecordWithoutCap(fixture) : nil
     held.open()
 
     await #expect(throws: OMSWalletError.self) { try await signIn.value }
-    #expect(fixture.signer.hasStoredCredential == isKeyReplaced)
+    #expect(fixture.signer.hasStoredCredential == (other != .idle))
+    #expect(try storedRecordString(fixture) == theirs)
 }
 
 enum SignInMethod: CaseIterable {

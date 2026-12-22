@@ -186,3 +186,40 @@ func TestSignInElsewhereDuringARequestKeepsItsStoredSession(_ request: RequestIn
     #expect(signer.hasStoredCredential)
     #expect(signer.clearCallCount == 0)
 }
+
+/// Stores what another process writes when it does not know its session's lifetime cap, which this
+/// client cannot restore.
+func storeRecordWithoutCap(_ fixture: MockWalletClientFixture) throws -> String {
+    let record = try StorableCredentials(
+        wallet: activeTestWallet("0x2222222222222222222222222222222222222222", id: "wallet-theirs"),
+        signerCredentialId: fixture.signer.credentialId(),
+        alg: fixture.signer.alg,
+        expiresAt: "2099-01-01T00:00:00Z",
+        auth: .email(OMSWalletEmailSessionAuth(email: "other@example.com"))
+    ).jsonString()
+    _ = try fixture.keychain.set(record, forKey: recordStorageKey(fixture))
+    return record
+}
+
+func storedRecordString(_ fixture: MockWalletClientFixture) throws -> String? {
+    try fixture.keychain.string(forKey: recordStorageKey(fixture))
+}
+
+private func recordStorageKey(_ fixture: MockWalletClientFixture) -> String {
+    Constants.credentialsStorageKey(environment: fixture.environment, scope: fixture.projectId)
+}
+
+@Test func TestSessionEndedByAReplacedKeyLeavesTheOtherSignInsUnrestorableRecord() async throws {
+    let fixture = makeMockWalletClient()
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    fixture.signer.replaceKey(credentialId: "0xnewer-sign-in")
+    let theirs = try storeRecordWithoutCap(fixture)
+
+    await #expect(throws: OMSWalletError.self) {
+        try await fixture.client.signMessage(network: .polygon, message: "message")
+    }
+
+    #expect(fixture.client.session == nil)
+    #expect(fixture.signer.hasStoredCredential)
+    #expect(try storedRecordString(fixture) == theirs)
+}
