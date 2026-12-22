@@ -1660,6 +1660,7 @@ public enum TronTokenStandard: String, Codable, Sendable {
 public struct IndexerNetworkError: Codable, Sendable {
     public let chainId: Int64
     public let reason: String
+    public init(chainId: Int64, reason: String)
     public init(from decoder: any Decoder) throws
 }
 ```
