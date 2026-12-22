@@ -65,13 +65,13 @@ should be present, and which tests own the contract.
 | `OMS_GUARD_REJECTED` (`.guardRejected`) | The guard co-signer refused. | Nothing was signed or sent. | Change the request. |
 | `OMS_GUARD_UNAVAILABLE` (`.guardUnavailable`) | The guard co-signer could not be reached. | Nothing was signed or sent. | Retry later. |
 | `OMS_GUEST_WALLET_UNREACHABLE` (`.guestWalletUnreachable`) | The saved guest wallet can no longer be reached. | No. | Offer account sign-in; `deleteGuestAccount()` starts a new guest. |
-| `OMS_FEE_OPTION_NOT_SELECTED` (`.feeOptionNotSelected`) | No fee option was chosen, or `.firstAvailable` found none the wallet can pay. | No. | Fund the wallet or choose an offered option, then send again. |
+| `OMS_FEE_OPTION_NOT_SELECTED` (`.feeOptionNotSelected`) | No fee option was chosen, or `.firstAvailable` found none covered by the wallet's balance. | No. | Fund the wallet or choose an offered option, then send again. If the wallet has funds, its balance may have been unavailable: try again. |
 | `OMS_CODE_INCORRECT` (`.codeIncorrect`) | The emailed code is wrong. | Yes; nothing changed. | Enter the code again. |
 | `OMS_CODE_EXPIRED` (`.codeExpired`) | The emailed code can no longer be used. | Yes; nothing changed. | Call `startEmailAuth(email:)` or `startEmailLink(email:)` again. |
 | `OMS_SIGN_IN_CANCELLED` (`.signInCancelled`) | The user cancelled at the sign-in provider. | No sign-in or link was made. | Offer sign-in again. |
 
 Insufficient funds has no code of its own. It shows up as `feeOptionNotSelected` when no fee option
-can be paid, or as a failed send whose `upstreamError.cause` says why (a simulation failure, WaaS
+can be paid, or as a failed send whose `upstreamError.cause` says why (a simulation failure, service
 code `7314`, among them).
 
 ## Maintenance Approach
@@ -96,7 +96,7 @@ code `7314`, among them).
 
 ## SDK Matrix
 
-WaaS errors carry their reason in the message (`<generic>: <cause>`), with what to check added for
+Wallet service errors carry their reason in the message (`<generic>: <cause>`), with what to check added for
 HTTP 401. `getBalances` and `getTransactionHistory` refuse a `walletAddress` that is not `0x` and 40
 hex digits with `.validationError` before any request, as the EVM signature checks do. A provider
 `access_denied` or `user_cancelled_authorize` callback is `.signInCancelled`.
@@ -139,7 +139,7 @@ hex digits with `.validationError` before any request, as the EVM signature chec
 | `omsWallet.wallet.getTransactionStatus` | Direct status lookup backend failure | `.httpError`, `.requestFailed`, or `.invalidResponse` with `operation == .walletGetTransactionStatus` | Retry status lookup or surface backend status to the user | Present | `PublicErrorContractsTests.swift` |
 | `omsWallet.wallet` methods that prepare or sign on a wallet with a guard co-signer | The guard refuses the request (`GuardRejected`, `7315`, HTTP 403) or cannot be reached (`GuardUnavailable`, `7316`, HTTP 503) | `.guardRejected` (`retryable == false`) or `.guardUnavailable` (`retryable == true`); a first `Execute` refused this way carries no `txnId`. A resend refused this way stays `.transactionExecutionUnconfirmed` with the `txnId`, since the earlier send may have landed | Nothing was signed or submitted by the refused request. Retry `7316` later; `7315` needs the cause resolved first | Present | `WaasV130Tests.swift` |
 | `startEmailLink`, `completeEmailLink`, `linkOidcIdToken`, `startOIDCRedirectLink`, `handleOIDCRedirectLinkCallback`, `unlinkAccount` | The sign-in is more than 10 minutes old (`StepUpRequired`, `7209`) | `.stepUpRequired`, `retryable == false`; the session stays active. For the link methods, a guest whose link gets `StepUpRequired` or `Unauthorized` (`7207`) is signed in again with its key and the link sent once more instead | Nothing was linked or unlinked; sign in again, then retry within 10 minutes. `StepUpRequired` uses up no code attempt | Present | `WaasV130Tests.swift` |
-| `completeEmailLink` | Wrong code (`AnswerIncorrect`) | `.codeIncorrect` (`AnswerIncorrect`) or `.codeExpired` (`ChallengeExpired`, `TooManyAttempts`), for `completeEmailAuth` too; the pending attempt is kept. `.authCommitmentConsumed` and `.attestationVerificationFailed` end the attempt | Enter the code again, or start the link again | Present | `WaasV130Tests.swift` |
+| `completeEmailAuth`, `completeEmailLink` | Emailed code refused | `.codeIncorrect` (`AnswerIncorrect`) or `.codeExpired` (`ChallengeExpired`, `TooManyAttempts`); the pending attempt is kept. `.authCommitmentConsumed` and `.attestationVerificationFailed` end the attempt | Enter the code again, or start the link again | Present | `WaasV130Tests.swift` |
 | `omsWallet.wallet.signInAsGuest` | WaaS answers `UseWallet` of the wallet saved for the wallet type with `WalletNotFound` (`7300`) or `AccountNotFound` (`7301`): the wallet is gone, or the guest key no longer owns it | `.guestWalletUnreachable` (`OMS_GUEST_WALLET_UNREACHABLE`), `underlyingError` the `UseWallet` error; no session, and no wallet was created | Sign in with the linked account, or call `deleteGuestAccount()` and sign in as a new guest | Absent (on `underlyingError`) | `WaasV130Tests.swift` |
 | `omsWallet.wallet.signInAsGuest` | `UseWallet` of the saved wallet fails any other way (transport failure, timeout, 5xx, another WaaS error) | The request error (`.requestFailed` or `.httpError`, `retryable` as for any request); no session, no wallet created, the guest key and saved wallet IDs stay | Retry `signInAsGuest`; it reaches the same wallet | Present when WaaS answered | `WaasV130Tests.swift` |
 | `startEmailLink`, `linkOidcIdToken`, `startOIDCRedirectLink`, and the retry after a step-up refusal in `completeEmailLink`, `linkOidcIdToken` and `handleOIDCRedirectLinkCallback`, in a guest session | Binding a wallet the guest owns to the new guest sign-in fails other than with `WalletNotFound` (`7300`) or `AccountNotFound` (`7301`), which leave that wallet out | The request error; `LinkAndSwitchAccount` is not sent, the session stays the guest session, the guest key and saved wallet IDs stay | Retry the link; it covers every wallet the guest owns | Present when WaaS answered | `WaasV130Tests.swift` |

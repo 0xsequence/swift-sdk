@@ -303,8 +303,7 @@ extension WalletClient {
     ///
     /// - Parameter maxBurn: The most TRX, in sun (decimal), the transaction may burn for energy
     ///   and bandwidth. The wallet service quotes within it or refuses; nothing is sent when the
-    ///   quote does not
-    ///   confirm the cap.
+    ///   quote does not confirm the cap.
     /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
     ///   returned with status `.failed`, not thrown.
     /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
@@ -718,7 +717,7 @@ extension WalletClient {
             throw OMSWalletError(
                 code: .feeOptionNotSelected,
                 message: feeOptionSelector.isFirstAvailable
-                    ? "The wallet cannot pay any of the offered fee options. Nothing was sent."
+                    ? "No offered fee option is covered by the balance found for this wallet. Nothing was sent. If the wallet has funds, try again."
                     : "No fee option was selected. Nothing was sent.",
                 retryable: false
             )

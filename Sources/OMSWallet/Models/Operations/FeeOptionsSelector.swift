@@ -45,7 +45,7 @@ public struct FeeOptionSelector: Sendable {
     public typealias Select = @Sendable (_ options: [FeeOptionWithBalance]) async throws -> FeeOptionSelection?
 
     private let select: Select
-    /// Tells a `nil` from `.firstAvailable`, which cannot pay, from an app's own `nil`.
+    /// Tells a `nil` from `.firstAvailable`, which found no covered option, from an app's own `nil`.
     let isFirstAvailable: Bool
     public init(_ select: @escaping Select) { self.init(isFirstAvailable: false, select) }
 

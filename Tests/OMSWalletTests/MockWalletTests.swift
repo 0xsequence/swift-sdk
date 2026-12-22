@@ -2573,7 +2573,7 @@ private func expectRealOidcCallbackStillCompletes(
         )
     } catch let error as OMSWalletError {
         #expect(error.code == .feeOptionNotSelected)
-        #expect(error.localizedDescription == "The wallet cannot pay any of the offered fee options. Nothing was sent.")
+        #expect(error.localizedDescription == "No offered fee option is covered by the balance found for this wallet. Nothing was sent. If the wallet has funds, try again.")
         #expect(error.operation == .walletSendTransaction)
         #expect(error.retryable == false)
         #expect(error.txnId == nil)

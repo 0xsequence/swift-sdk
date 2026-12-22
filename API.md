@@ -2179,8 +2179,8 @@ public enum OMSWalletErrorCode: String, Sendable {
     /// may own the wallet already, so offer account sign-in first; `deleteGuestAccount()` starts a
     /// new guest.
     case guestWalletUnreachable = "OMS_GUEST_WALLET_UNREACHABLE"
-    /// No fee option was chosen for an unsponsored transaction, or `.firstAvailable` found none the
-    /// wallet can pay. Nothing was sent.
+    /// No fee option was chosen for an unsponsored transaction, or `.firstAvailable` found none
+    /// covered by the wallet's balance. Nothing was sent.
     case feeOptionNotSelected = "OMS_FEE_OPTION_NOT_SELECTED"
     /// The emailed code is wrong. The pending sign-in or link stays: try the code again.
     case codeIncorrect = "OMS_CODE_INCORRECT"

@@ -70,7 +70,7 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
   or fee selection) now throws `.sessionMissing` and submits nothing. Before, the transaction was
   still submitted.
 - A selector that returns `nil` for an unsponsored transaction, and `.firstAvailable` finding no
-  option it can pay, throw `.feeOptionNotSelected` (previously `.validationError`).
+  option covered by the wallet's balance, throw `.feeOptionNotSelected` (previously `.validationError`).
 - A wrong emailed code throws `.codeIncorrect`, and an expired or exhausted one `.codeExpired`
   (previously `.requestFailed`).
 - A redirect the user cancelled at the provider throws `.signInCancelled` (previously
