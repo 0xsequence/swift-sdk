@@ -71,6 +71,8 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     try await waitUntil { changes.map(\.name) == ["expiryUpdated"] }
     #expect(changes.map(\.name) == ["expiryUpdated"])
 
+    // The read after restore ends a session found expired once it finishes, without a second read.
+    try await waitUntil { !fixture.client.withSessionLock { fixture.client.current.sessionReadPending } }
     now.withValue { $0 = base.addingTimeInterval(1) }
     try await waitUntil { changes.last?.name == "expired" }
 
