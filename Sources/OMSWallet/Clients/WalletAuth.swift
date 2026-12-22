@@ -185,17 +185,13 @@ extension WalletClient {
             guard !provider.providerRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw OIDCRedirectAuthError.missingProviderRedirectURI
             }
-            return try await startOIDCRedirectAuth(
-                provider: provider.resolvedConfiguration,
-                providerRedirectURI: provider.providerRedirectURI,
-                expectedCallbackURI: provider.providerRedirectURI,
-                stateRedirectURI: nil,
+            return try await startRedirect(
+                provider,
                 walletType: walletType,
-                loginHint: loginHint,
-                authorizeParams: authorizeParams,
                 walletSelection: walletSelection,
                 sessionLifetimeSeconds: sessionLifetimeSeconds,
-                linkWalletIds: nil
+                loginHint: loginHint,
+                authorizeParams: authorizeParams
             )
         }
     }
@@ -216,36 +212,31 @@ extension WalletClient {
             guard !omsRelayReturnURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw OIDCRedirectAuthError.missingOMSRelayReturnURI
             }
-            let providerRedirectURI = derivedRelayRedirectURI(for: provider.relayPathComponent)
-            return try await startOIDCRedirectAuth(
-                provider: provider.resolvedConfiguration,
-                providerRedirectURI: providerRedirectURI,
-                expectedCallbackURI: omsRelayReturnURI,
-                stateRedirectURI: omsRelayReturnURI,
+            return try await startRedirect(
+                relayConfiguration(provider),
+                returnURI: omsRelayReturnURI,
                 walletType: walletType,
-                loginHint: loginHint,
-                authorizeParams: [:],
                 walletSelection: walletSelection,
                 sessionLifetimeSeconds: sessionLifetimeSeconds,
-                linkWalletIds: nil
+                loginHint: loginHint
             )
         }
     }
 
     /// Starts a redirect sign-in, or with `linkWalletIds` a redirect that links the provider
-    /// account to those wallets, keeping the session.
-    func startOIDCRedirectAuth(
-        provider: ResolvedOIDCProviderConfiguration,
-        providerRedirectURI: String,
-        expectedCallbackURI: String,
-        stateRedirectURI: String?,
+    /// account to those wallets, keeping the session. With `returnURI` the provider redirects to
+    /// the OMS relay, which returns to the app there.
+    func startRedirect(
+        _ provider: CustomOIDCProviderConfiguration,
+        returnURI: String? = nil,
         walletType: WalletType,
+        walletSelection: WalletSelectionBehavior? = nil,
+        sessionLifetimeSeconds: UInt32? = nil,
         loginHint: String?,
-        authorizeParams: [String: String],
-        walletSelection: WalletSelectionBehavior?,
-        sessionLifetimeSeconds: UInt32?,
-        linkWalletIds: [String]?
+        authorizeParams: [String: String] = [:],
+        linkWalletIds: [String]? = nil
     ) async throws -> StartOIDCRedirectAuthResult {
+        let providerRedirectURI = provider.providerRedirectURI
         let requestedSessionLifetimeSeconds = try sessionLifetimeSeconds.map(requireWaasSessionLifetimeSeconds)
         let isLink = linkWalletIds != nil
         let previousSessionEmail = isLink ? nil : reauthenticationSessionEmail()
@@ -273,7 +264,7 @@ extension WalletClient {
             let state = try OIDCRedirectAuth.encodeState(
                 nonce: nonce,
                 scope: projectId,
-                redirectUri: stateRedirectURI
+                redirectUri: returnURI
             )
 
             var pending = PendingOIDCRedirectAuth(
@@ -281,10 +272,10 @@ extension WalletClient {
                 challenge: response.challenge,
                 nonce: nonce,
                 authMode: authMode,
-                redirectUri: expectedCallbackURI,
+                redirectUri: returnURI ?? providerRedirectURI,
                 issuer: provider.issuer,
-                provider: provider.provider ?? builtInOidcProvider(for: provider.issuer),
-                providerLabel: provider.providerLabel ?? builtInOidcProviderLabel(for: provider.issuer),
+                provider: provider.provider ?? builtInOidcProvider(for: provider.issuer).name,
+                providerLabel: provider.providerLabel ?? builtInOidcProvider(for: provider.issuer).label,
                 authorizationScope: self.projectId,
                 walletType: walletType,
                 walletSelection: walletSelection,
@@ -349,56 +340,21 @@ extension WalletClient {
         sessionLifetimeSeconds: UInt32? = nil
     ) async throws -> OIDCRedirectAuthResult {
         try await runOMSWalletOperation(.walletHandleOIDCRedirectCallback) {
-            guard let callbackURL = callbackURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !callbackURL.isEmpty else {
-                return .notOIDCRedirectCallback
-            }
-
-            let callback = OIDCRedirectAuth.parseCallbackURL(callbackURL)
-            guard callback.hasOidcResponse else {
-                return .notOIDCRedirectCallback
-            }
-
             let pending: PendingOIDCRedirectAuth
-            do {
-                guard let loaded = try loadPendingOIDCRedirectAuth() else {
-                    return .noPendingAuth
+            let callback: OIDCCallbackParams
+            switch try matchRedirectCallback(callbackURL, operation: .walletHandleOIDCRedirectCallback) {
+            case .unrelated:
+                return .notOIDCRedirectCallback
+            case .noPendingRedirect:
+                return .noPendingAuth
+            case .answers(let redirect, let params):
+                // A link redirect is finished by `handleOIDCRedirectLinkCallback(_:)`.
+                guard redirect.linkWalletIds == nil else {
+                    return .notOIDCRedirectCallback
                 }
-                pending = loaded
-            } catch {
-                throw OMSWalletError.storageError(
-                    message: "OIDC redirect auth state restore failed.",
-                    operation: .walletHandleOIDCRedirectCallback,
-                    underlyingError: error
-                )
+                (pending, callback) = (redirect, params)
             }
-
-            guard OIDCRedirectAuth.matchesRedirectURI(
-                callbackURL: callbackURL,
-                redirectURI: pending.redirectUri
-            ) else {
-                return .notOIDCRedirectCallback
-            }
-
-            guard let state = callback.state,
-                  (try? OIDCRedirectAuth.validateState(state, pending: pending)) != nil else {
-                return .notOIDCRedirectCallback
-            }
-            // A link redirect is finished by `handleOIDCRedirectLinkCallback(_:)`.
-            guard pending.linkWalletIds == nil else {
-                return .notOIDCRedirectCallback
-            }
-            let consumed: Bool
-            do {
-                consumed = try consumeOIDCRedirectAuth(pending)
-            } catch {
-                throw OMSWalletError.storageError(
-                    message: "OIDC redirect auth state consumption failed.",
-                    operation: .walletHandleOIDCRedirectCallback,
-                    underlyingError: error
-                )
-            }
-            guard consumed else {
+            guard try takeRedirect(pending, operation: .walletHandleOIDCRedirectCallback) else {
                 return .noPendingAuth
             }
             let callbackSession = withSessionLock { () -> SessionState in
@@ -413,14 +369,12 @@ extension WalletClient {
 
             let result: CompleteAuthResult
             do {
-                if let error = callback.error {
-                    throw oidcProviderError(error, description: callback.errorDescription)
+                let code = try authorizationCode(in: callback)
+                try withSessionLock {
+                    try requireCurrentSession(callbackSession)
+                    try requireActiveCredential()
+                    try requireRedirectSigner(pending)
                 }
-                guard let code = callback.code else {
-                    throw OIDCRedirectAuthError.missingCode
-                }
-
-                try requireRedirectSigner(pending, in: callbackSession)
                 let resolvedWalletSelection = walletSelection ?? pending.walletSelection ?? .automatic
                 let resolvedSessionLifetimeSeconds = try requireWaasSessionLifetimeSeconds(
                     sessionLifetimeSeconds ?? pending.sessionLifetimeSeconds ?? WalletClient.defaultSessionLifetimeSeconds
@@ -455,28 +409,89 @@ extension WalletClient {
         }
     }
 
+    /// What an incoming link is to the pending redirect.
+    enum RedirectCallbackMatch {
+        case unrelated
+        case noPendingRedirect
+        case answers(PendingOIDCRedirectAuth, OIDCCallbackParams)
+    }
+
+    func matchRedirectCallback(
+        _ callbackURL: String?,
+        operation: OMSWalletOperation
+    ) throws -> RedirectCallbackMatch {
+        guard let callbackURL = callbackURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !callbackURL.isEmpty else {
+            return .unrelated
+        }
+        let callback = OIDCRedirectAuth.parseCallbackURL(callbackURL)
+        guard callback.hasOidcResponse else {
+            return .unrelated
+        }
+        let loaded: PendingOIDCRedirectAuth?
+        do {
+            loaded = try loadPendingOIDCRedirectAuth()
+        } catch {
+            throw OMSWalletError.storageError(
+                message: "OIDC redirect auth state restore failed.",
+                operation: operation,
+                underlyingError: error
+            )
+        }
+        guard let pending = loaded else {
+            return .noPendingRedirect
+        }
+        guard OIDCRedirectAuth.matchesRedirectURI(callbackURL: callbackURL, redirectURI: pending.redirectUri),
+              let state = callback.state,
+              (try? OIDCRedirectAuth.validateState(state, pending: pending)) != nil else {
+            return .unrelated
+        }
+        return .answers(pending, callback)
+    }
+
+    /// Takes the pending redirect, so that it completes only once; `false` when it already was.
+    func takeRedirect(_ pending: PendingOIDCRedirectAuth, operation: OMSWalletOperation) throws -> Bool {
+        do {
+            return try consumeOIDCRedirectAuth(pending)
+        } catch {
+            throw OMSWalletError.storageError(
+                message: "OIDC redirect auth state consumption failed.",
+                operation: operation,
+                underlyingError: error
+            )
+        }
+    }
+
+    /// The authorization code a callback carries, or the error the provider answered with.
+    func authorizationCode(in callback: OIDCCallbackParams) throws -> String {
+        if let error = callback.error {
+            throw oidcProviderError(error, description: callback.errorDescription)
+        }
+        guard let code = callback.code else {
+            throw OIDCRedirectAuthError.missingCode
+        }
+        return code
+    }
+
     /// The redirect's verifier is bound to the key that committed it.
-    private func requireRedirectSigner(_ pending: PendingOIDCRedirectAuth, in session: SessionState) throws {
-        try withSessionLock {
-            try requireCurrentSession(session)
-            try requireActiveCredential()
-            let signerCredentialId = try signer.credentialId()
-            guard signerCredentialId.lowercased() == pending.signerCredentialId.lowercased(),
-                  pending.signerKeyType == signer.alg else {
-                throw OIDCRedirectAuthError.signerMismatch
-            }
+    func requireRedirectSigner(_ pending: PendingOIDCRedirectAuth) throws {
+        let signerCredentialId = try signer.credentialId()
+        guard signerCredentialId.lowercased() == pending.signerCredentialId.lowercased(),
+              pending.signerKeyType == signer.alg else {
+            throw OIDCRedirectAuthError.signerMismatch
         }
     }
 
     private func loginHintForProvider(
-        _ provider: ResolvedOIDCProviderConfiguration,
+        _ provider: CustomOIDCProviderConfiguration,
         loginHint: String?
     ) -> String? {
         provider.issuer == "https://accounts.google.com" ? loginHint : nil
     }
 
-    func derivedRelayRedirectURI(for relayProvider: String) -> String {
-        return "\(environment.walletApiUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/auth/waas/callback/\(relayProvider)"
+    func relayConfiguration(_ provider: OMSRelayOIDCProvider) -> CustomOIDCProviderConfiguration {
+        let api = environment.walletApiUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return provider.configuration(providerRedirectURI: "\(api)/auth/waas/callback/\(provider.relayPathComponent)")
     }
 
     func oidcIdTokenSessionAuth(
@@ -490,8 +505,8 @@ extension WalletClient {
             OMSWalletOidcSessionAuth(
                 flow: .idToken,
                 issuer: resolvedIssuer,
-                provider: provider ?? builtInOidcProvider(for: resolvedIssuer),
-                providerLabel: providerLabel ?? builtInOidcProviderLabel(for: resolvedIssuer),
+                provider: provider ?? builtInOidcProvider(for: resolvedIssuer).name,
+                providerLabel: providerLabel ?? builtInOidcProvider(for: resolvedIssuer).label,
                 email: response.email
             )
         )
@@ -506,8 +521,8 @@ extension WalletClient {
             return .oauth2(
                 OMSWalletOAuth2SessionAuth(
                     issuer: resolvedIssuer,
-                    provider: pending.provider ?? builtInOidcProvider(for: resolvedIssuer),
-                    providerLabel: pending.providerLabel ?? builtInOidcProviderLabel(for: resolvedIssuer),
+                    provider: pending.provider ?? builtInOidcProvider(for: resolvedIssuer).name,
+                    providerLabel: pending.providerLabel ?? builtInOidcProvider(for: resolvedIssuer).label,
                     email: response.email
                 )
             )
@@ -516,36 +531,23 @@ extension WalletClient {
             OMSWalletOidcSessionAuth(
                 flow: .redirect,
                 issuer: resolvedIssuer,
-                provider: pending.provider ?? builtInOidcProvider(for: resolvedIssuer),
-                providerLabel: pending.providerLabel ?? builtInOidcProviderLabel(for: resolvedIssuer),
+                provider: pending.provider ?? builtInOidcProvider(for: resolvedIssuer).name,
+                providerLabel: pending.providerLabel ?? builtInOidcProvider(for: resolvedIssuer).label,
                 email: response.email
             )
         )
     }
 
-    private func builtInOidcProvider(for issuer: String) -> String? {
+    private func builtInOidcProvider(for issuer: String) -> (name: String?, label: String?) {
         switch issuer {
         case "https://accounts.google.com":
-            return "google"
+            return ("google", "Google")
         case "https://appleid.apple.com":
-            return "apple"
+            return ("apple", "Apple")
         case CustomOIDCProviderConfiguration.xIssuer:
-            return "x"
+            return ("x", "X")
         default:
-            return nil
-        }
-    }
-
-    private func builtInOidcProviderLabel(for issuer: String) -> String? {
-        switch issuer {
-        case "https://accounts.google.com":
-            return "Google"
-        case "https://appleid.apple.com":
-            return "Apple"
-        case CustomOIDCProviderConfiguration.xIssuer:
-            return "X"
-        default:
-            return nil
+            return (nil, nil)
         }
     }
 

@@ -155,24 +155,7 @@ extension WalletClient {
             guard !provider.providerRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw OIDCRedirectAuthError.missingProviderRedirectURI
             }
-            _ = try await requireActiveWalletId()
-            try requireActiveCredential()
-            guard let walletType = activeWallet?.type else {
-                throw OMSWalletError.sessionMissing()
-            }
-            let walletIds = try await linkWalletIds()
-            return try await startOIDCRedirectAuth(
-                provider: provider.resolvedConfiguration,
-                providerRedirectURI: provider.providerRedirectURI,
-                expectedCallbackURI: provider.providerRedirectURI,
-                stateRedirectURI: nil,
-                walletType: walletType,
-                loginHint: loginHint,
-                authorizeParams: authorizeParams,
-                walletSelection: nil,
-                sessionLifetimeSeconds: nil,
-                linkWalletIds: walletIds
-            )
+            return try await startRedirectLink(provider, loginHint: loginHint, authorizeParams: authorizeParams)
         }
     }
 
@@ -187,25 +170,34 @@ extension WalletClient {
             guard !omsRelayReturnURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw OIDCRedirectAuthError.missingOMSRelayReturnURI
             }
-            _ = try await requireActiveWalletId()
-            try requireActiveCredential()
-            guard let walletType = activeWallet?.type else {
-                throw OMSWalletError.sessionMissing()
-            }
-            let walletIds = try await linkWalletIds()
-            return try await startOIDCRedirectAuth(
-                provider: provider.resolvedConfiguration,
-                providerRedirectURI: derivedRelayRedirectURI(for: provider.relayPathComponent),
-                expectedCallbackURI: omsRelayReturnURI,
-                stateRedirectURI: omsRelayReturnURI,
-                walletType: walletType,
-                loginHint: loginHint,
-                authorizeParams: [:],
-                walletSelection: nil,
-                sessionLifetimeSeconds: nil,
-                linkWalletIds: walletIds
+            return try await startRedirectLink(
+                relayConfiguration(provider),
+                returnURI: omsRelayReturnURI,
+                loginHint: loginHint
             )
         }
+    }
+
+    private func startRedirectLink(
+        _ provider: CustomOIDCProviderConfiguration,
+        returnURI: String? = nil,
+        loginHint: String?,
+        authorizeParams: [String: String] = [:]
+    ) async throws -> StartOIDCRedirectAuthResult {
+        _ = try await requireActiveWalletId()
+        try requireActiveCredential()
+        guard let walletType = activeWallet?.type else {
+            throw OMSWalletError.sessionMissing()
+        }
+        let walletIds = try await linkWalletIds()
+        return try await startRedirect(
+            provider,
+            returnURI: returnURI,
+            walletType: walletType,
+            loginHint: loginHint,
+            authorizeParams: authorizeParams,
+            linkWalletIds: walletIds
+        )
     }
 
     /// Completes a redirect `startOIDCRedirectLink` started. Returns `false`, doing nothing, when
@@ -216,63 +208,22 @@ extension WalletClient {
     @discardableResult
     public func handleOIDCRedirectLinkCallback(_ callbackURL: String?) async throws -> Bool {
         try await runSessionOperation(.walletHandleOIDCRedirectLinkCallback) {
-            guard let callbackURL = callbackURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !callbackURL.isEmpty else {
+            let match = try matchRedirectCallback(callbackURL, operation: .walletHandleOIDCRedirectLinkCallback)
+            guard case .answers(let pending, let callback) = match, let walletIds = pending.linkWalletIds else {
                 return false
             }
-            let callback = OIDCRedirectAuth.parseCallbackURL(callbackURL)
-            guard callback.hasOidcResponse else {
-                return false
-            }
-            let loaded: PendingOIDCRedirectAuth?
-            do {
-                loaded = try loadPendingOIDCRedirectAuth()
-            } catch {
-                throw OMSWalletError.storageError(
-                    message: "OIDC redirect auth state restore failed.",
-                    operation: .walletHandleOIDCRedirectLinkCallback,
-                    underlyingError: error
-                )
-            }
-            guard let pending = loaded,
-                  let walletIds = pending.linkWalletIds,
-                  OIDCRedirectAuth.matchesRedirectURI(callbackURL: callbackURL, redirectURI: pending.redirectUri),
-                  let state = callback.state,
-                  (try? OIDCRedirectAuth.validateState(state, pending: pending)) != nil else {
-                return false
-            }
-            let consumed: Bool
-            do {
-                consumed = try consumeOIDCRedirectAuth(pending)
-            } catch {
-                throw OMSWalletError.storageError(
-                    message: "OIDC redirect auth state consumption failed.",
-                    operation: .walletHandleOIDCRedirectLinkCallback,
-                    underlyingError: error
-                )
-            }
-            guard consumed else {
+            guard try takeRedirect(pending, operation: .walletHandleOIDCRedirectLinkCallback) else {
                 throw OMSWalletError(code: .sessionMissing, message: "No pending OIDC redirect link found")
             }
             defer { clearPendingOIDCRedirectAuthBestEffort(pending) }
 
-            if let error = callback.error {
-                throw oidcProviderError(error, description: callback.errorDescription)
-            }
-            guard let code = callback.code else {
-                throw OIDCRedirectAuthError.missingCode
-            }
+            let code = try authorizationCode(in: callback)
             let activeWalletId = try await requireActiveWalletId()
             try requireActiveCredential()
             guard walletIds.contains(activeWalletId) else {
                 throw OMSWalletError(code: .sessionMissing, message: "The active wallet changed since the link started")
             }
-            // The verifier is bound to the key that committed it.
-            let signerCredentialId = try signer.credentialId()
-            guard signerCredentialId.lowercased() == pending.signerCredentialId.lowercased(),
-                  pending.signerKeyType == signer.alg else {
-                throw OIDCRedirectAuthError.signerMismatch
-            }
+            try requireRedirectSigner(pending)
             try await linkAccount(
                 walletIds: walletIds,
                 identityType: pending.waasIdentityType,

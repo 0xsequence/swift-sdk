@@ -112,45 +112,35 @@ public enum OMSRelayOIDCProviders {
     public static let apple = OMSRelayOIDCProvider(kind: .apple)
 }
 
-struct ResolvedOIDCProviderConfiguration: Sendable {
-    let issuer: String
-    let clientID: String
-    let authorizationURL: String
-    let provider: String?
-    let providerLabel: String?
-    let scopes: [String]
-    let authorizeParams: [String: String]
-    let authMode: OIDCAuthMode
-    var providerType: OAuthProviderType = .oidc
-}
-
 extension OMSRelayOIDCProvider {
-    var resolvedConfiguration: ResolvedOIDCProviderConfiguration {
+    /// The provider as the OMS relay is registered with it, which receives its callback at
+    /// `providerRedirectURI`.
+    func configuration(providerRedirectURI: String) -> CustomOIDCProviderConfiguration {
         switch kind {
         case .google:
-            return ResolvedOIDCProviderConfiguration(
+            return CustomOIDCProviderConfiguration(
                 issuer: "https://accounts.google.com",
                 clientID: "913882656162-7l4ofa0ou2hqo90umlkenhdop1f5inba.apps.googleusercontent.com",
                 authorizationURL: "https://accounts.google.com/o/oauth2/v2/auth",
+                providerRedirectURI: providerRedirectURI,
                 provider: "google",
                 providerLabel: "Google",
                 scopes: ["openid", "email", "profile"],
                 authorizeParams: [
                     "access_type": "offline",
                     "prompt": "consent"
-                ],
-                authMode: .authCodePKCE
+                ]
             )
         case .apple:
-            return ResolvedOIDCProviderConfiguration(
+            return CustomOIDCProviderConfiguration(
                 issuer: "https://appleid.apple.com",
                 clientID: "service.oms.polygon.technology",
                 authorizationURL: "https://appleid.apple.com/auth/authorize",
+                providerRedirectURI: providerRedirectURI,
                 provider: "apple",
                 providerLabel: "Apple",
                 scopes: ["openid", "email"],
-                authorizeParams: ["response_mode": "form_post"],
-                authMode: .authCodePKCE
+                authorizeParams: ["response_mode": "form_post"]
             )
         }
     }
@@ -162,22 +152,6 @@ extension OMSRelayOIDCProvider {
         case .apple:
             return "apple"
         }
-    }
-}
-
-extension CustomOIDCProviderConfiguration {
-    var resolvedConfiguration: ResolvedOIDCProviderConfiguration {
-        ResolvedOIDCProviderConfiguration(
-            issuer: issuer,
-            clientID: clientID,
-            authorizationURL: authorizationURL,
-            provider: provider,
-            providerLabel: providerLabel,
-            scopes: scopes,
-            authorizeParams: authorizeParams,
-            authMode: authMode,
-            providerType: providerType
-        )
     }
 }
 
@@ -378,7 +352,7 @@ enum OIDCRedirectAuth {
     }
 
     static func buildAuthorizationURL(
-        provider: ResolvedOIDCProviderConfiguration,
+        provider: CustomOIDCProviderConfiguration,
         redirectURI: String,
         state: String,
         challenge: String,
