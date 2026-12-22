@@ -1229,7 +1229,7 @@ symbol	swift.property	Wallet.keyOrigin	let keyOrigin: WalletKeyOrigin
 symbol	swift.property	Wallet.reference	let reference: String?
 symbol	swift.property	Wallet.type	let type: WalletType
 symbol	swift.property	WalletActivationResult.wallet	let wallet: Wallet
-symbol	swift.property	WalletClient.activeWallet	var activeWallet: Wallet? { get set }
+symbol	swift.property	WalletClient.activeWallet	var activeWallet: Wallet? { get }
 symbol	swift.property	WalletClient.session	var session: OMSWalletSession? { get }
 symbol	swift.property	WalletCredential.credentialId	let credentialId: String
 symbol	swift.property	WalletCredential.expiresAt	let expiresAt: String

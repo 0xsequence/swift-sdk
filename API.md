@@ -49,7 +49,7 @@ public final class WalletClient: @unchecked Sendable
 ### `WalletClient.activeWallet`
 
 ```swift
-public internal(set) var activeWallet: Wallet? { get set }
+public var activeWallet: Wallet? { get }
 ```
 
 The active wallet, or `nil` until auth completes or a session is restored, while a manual
