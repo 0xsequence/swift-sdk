@@ -188,6 +188,7 @@ extension WalletClient {
         statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendTransaction) {
+            try requireAddressChecksum(to, field: "to")
             try await requireActiveEthereumWallet()
             let walletId = try await requireActiveWalletId()
             let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
@@ -218,6 +219,7 @@ extension WalletClient {
         statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendTransaction) {
+            try requireAddressChecksum(request.to, field: "to")
             try await requireActiveEthereumWallet()
             let walletId = try await requireActiveWalletId()
             let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
@@ -404,6 +406,10 @@ extension WalletClient {
         statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletCallContract) {
+            try requireAddressChecksum(contractAddress, field: "contractAddress")
+            for (index, arg) in (args ?? []).enumerated() {
+                try requireAddressChecksums(type: arg.type, value: arg.value, field: "args[\(index)]")
+            }
             try await requireActiveEthereumWallet()
             let walletId = try await requireActiveWalletId()
             let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)

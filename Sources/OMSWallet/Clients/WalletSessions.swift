@@ -1027,6 +1027,7 @@ extension WalletClient {
         sessionId: String? = nil
     ) async throws -> AuthorizedRemoteAccess {
         try await runSessionOperation(.walletAuthorizeRemoteAccess) {
+            try requireGrantAddressChecksums(grants)
             let walletId = try await requireActiveWalletId()
             try requireActiveCredential()
             try await requireActiveWalletType(.ethereum)
@@ -1207,6 +1208,27 @@ extension WalletClient {
             throw OMSWalletError(code: .sessionMissing, message: "Active wallet session changed")
         }
         try requireActiveCredential()
+    }
+
+    private func requireGrantAddressChecksums(_ grants: [SmartSessionGrant]) throws {
+        for (index, grant) in grants.enumerated() {
+            let field = "grants[\(index)]"
+            switch grant {
+            case .nativeTransfer(let to, _):
+                for (recipient, address) in (to ?? []).enumerated() {
+                    try requireAddressChecksum(address, field: "\(field).to[\(recipient)]")
+                }
+            case .erc20Transfer(let token, let to, _, _):
+                try requireAddressChecksum(token, field: "\(field).token")
+                if let to {
+                    try requireAddressChecksum(to, field: "\(field).to")
+                }
+            case .contractCall(let to, _, _):
+                try requireAddressChecksum(to, field: "\(field).to")
+            case .typedDataSign, .unknown:
+                break
+            }
+        }
     }
 
     /// Checks the shape of each grant only; WaaS enforces the rules (limits, constraint types,
