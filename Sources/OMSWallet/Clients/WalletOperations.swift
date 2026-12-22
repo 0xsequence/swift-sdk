@@ -9,30 +9,11 @@ extension WalletClient {
     ///   - message: The plaintext message to sign.
     /// - Returns: A hex-encoded signature string.
     public func signMessage(network: Network, message: String) async throws -> String {
-        try await runSessionOperation(.walletSignMessage) {
-            try await requireActiveEthereumWallet()
-            let walletId = try await requireActiveWalletId()
-            try requireActiveCredential()
-            let params = SignMessageRequest(
-                network: network.waasChainId,
-                walletId: walletId,
-                message: message
-            )
-
-            let response = try await signedClient.signMessage(params)
-            return response.signature
-        }
+        try await sign(.walletSignMessage, walletType: .ethereum, network: network.waasChainId, message: message)
     }
 
     public func signSolanaMessage(message: String) async throws -> String {
-        try await runSessionOperation(.walletSignSolanaMessage) {
-            try await requireActiveSolanaWallet()
-            let walletId = try await requireActiveWalletId()
-            try requireActiveCredential()
-            return try await signedClient.signMessage(
-                SignMessageRequest(network: "", walletId: walletId, message: message)
-            ).signature
-        }
+        try await sign(.walletSignSolanaMessage, walletType: .solana, network: "", message: message)
     }
 
     /// Signs EIP-712 typed data.
@@ -42,19 +23,9 @@ extension WalletClient {
     ///   rejected with `validationError`: pass such an integer as a decimal `.string`, `.integer`
     ///   or `.unsignedInteger`. The other typed data signing and verification methods take the same.
     public func signTypedData(network: Network, typedData: JSONValue) async throws -> String {
-        try await runSessionOperation(.walletSignTypedData) {
-            try await requireActiveEthereumWallet()
-            let walletId = try await requireActiveWalletId()
-            try requireActiveCredential()
-            let params = SignTypedDataRequest(
-                network: network.waasChainId,
-                walletId: walletId,
-                typedData: try typedData.waasTypedData()
-            )
-
-            let response = try await signedClient.signTypedData(params)
-            return response.signature
-        }
+        try await sign(
+            .walletSignTypedData, walletType: .ethereum, network: network.waasChainId, typedData: typedData
+        )
     }
 
     public func isValidMessageSignature(
@@ -63,20 +34,10 @@ extension WalletClient {
         message: String,
         signature: String
     ) async throws -> Bool {
-        try await runOMSWalletOperation(.walletIsValidMessageSignature) {
-            let walletAddress = try await verificationWalletAddress(walletAddress, walletType: .ethereum)
-            let response = try await publicClient.isValidMessageSignature(
-                IsValidMessageSignatureRequest(
-                    network: network.waasChainId,
-                    networkFamily: .evm,
-                    walletAddress: walletAddress,
-                    message: message,
-                    signature: signature
-                )
-            )
-
-            return response.isValid
-        }
+        try await verify(
+            .walletIsValidMessageSignature, walletType: .ethereum, network: network.waasChainId,
+            walletAddress: walletAddress, message: message, signature: signature
+        )
     }
 
     public func isValidSolanaMessageSignature(
@@ -84,18 +45,10 @@ extension WalletClient {
         message: String,
         signature: String
     ) async throws -> Bool {
-        try await runOMSWalletOperation(.walletIsValidSolanaMessageSignature) {
-            let walletAddress = try await verificationWalletAddress(walletAddress, walletType: .solana)
-            let response = try await publicClient.isValidMessageSignature(
-                IsValidMessageSignatureRequest(
-                    networkFamily: .solana,
-                    walletAddress: walletAddress,
-                    message: message,
-                    signature: signature
-                )
-            )
-            return response.isValid
-        }
+        try await verify(
+            .walletIsValidSolanaMessageSignature, walletType: .solana,
+            walletAddress: walletAddress, message: message, signature: signature
+        )
     }
 
     public func isValidTypedDataSignature(
@@ -104,42 +57,18 @@ extension WalletClient {
         typedData: JSONValue,
         signature: String
     ) async throws -> Bool {
-        try await runOMSWalletOperation(.walletIsValidTypedDataSignature) {
-            let walletAddress = try await verificationWalletAddress(walletAddress, walletType: .ethereum)
-            let response = try await publicClient.isValidTypedDataSignature(
-                IsValidTypedDataSignatureRequest(
-                    network: network.waasChainId,
-                    networkFamily: .evm,
-                    walletAddress: walletAddress,
-                    typedData: try typedData.waasTypedData(),
-                    signature: signature
-                )
-            )
-
-            return response.isValid
-        }
+        try await verify(
+            .walletIsValidTypedDataSignature, walletType: .ethereum, network: network.waasChainId,
+            walletAddress: walletAddress, typedData: typedData, signature: signature
+        )
     }
 
     public func signTronMessage(message: String) async throws -> String {
-        try await runSessionOperation(.walletSignTronMessage) {
-            try await requireActiveTronWallet()
-            let walletId = try await requireActiveWalletId()
-            try requireActiveCredential()
-            return try await signedClient.signMessage(
-                SignMessageRequest(network: "", walletId: walletId, message: message)
-            ).signature
-        }
+        try await sign(.walletSignTronMessage, walletType: .tron, network: "", message: message)
     }
 
     public func signTronTypedData(typedData: JSONValue) async throws -> String {
-        try await runSessionOperation(.walletSignTronTypedData) {
-            try await requireActiveTronWallet()
-            let walletId = try await requireActiveWalletId()
-            try requireActiveCredential()
-            return try await signedClient.signTypedData(
-                SignTypedDataRequest(network: "", walletId: walletId, typedData: try typedData.waasTypedData())
-            ).signature
-        }
+        try await sign(.walletSignTronTypedData, walletType: .tron, network: "", typedData: typedData)
     }
 
     public func isValidTronMessageSignature(
@@ -147,17 +76,10 @@ extension WalletClient {
         message: String,
         signature: String
     ) async throws -> Bool {
-        try await runOMSWalletOperation(.walletIsValidTronMessageSignature) {
-            let walletAddress = try await verificationWalletAddress(walletAddress, walletType: .tron)
-            return try await publicClient.isValidMessageSignature(
-                IsValidMessageSignatureRequest(
-                    networkFamily: .tron,
-                    walletAddress: walletAddress,
-                    message: message,
-                    signature: signature
-                )
-            ).isValid
-        }
+        try await verify(
+            .walletIsValidTronMessageSignature, walletType: .tron,
+            walletAddress: walletAddress, message: message, signature: signature
+        )
     }
 
     public func isValidTronTypedDataSignature(
@@ -165,17 +87,10 @@ extension WalletClient {
         typedData: JSONValue,
         signature: String
     ) async throws -> Bool {
-        try await runOMSWalletOperation(.walletIsValidTronTypedDataSignature) {
-            let walletAddress = try await verificationWalletAddress(walletAddress, walletType: .tron)
-            return try await publicClient.isValidTypedDataSignature(
-                IsValidTypedDataSignatureRequest(
-                    networkFamily: .tron,
-                    walletAddress: walletAddress,
-                    typedData: try typedData.waasTypedData(),
-                    signature: signature
-                )
-            ).isValid
-        }
+        try await verify(
+            .walletIsValidTronTypedDataSignature, walletType: .tron,
+            walletAddress: walletAddress, typedData: typedData, signature: signature
+        )
     }
 
     /// Sends native token from the active Ethereum wallet. While the status is pending, follow up
@@ -221,19 +136,24 @@ extension WalletClient {
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendTransaction) {
             try requireAddressChecksum(request.to, field: "to")
-            try await requireActiveEthereumWallet()
-            let walletId = try await requireActiveWalletId()
-            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
-            try requireActiveCredential()
-            let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
-            return try await sendTransaction(
-                network: network,
-                request: request,
-                selectFeeOption: selectFeeOption,
+            let wallet = try await signingWallet(.ethereum)
+            let prepared = try await signedClient.prepareEthereumTransaction(
+                PrepareEthereumTransactionRequest(
+                    network: network.waasChainId,
+                    walletId: wallet.walletId,
+                    to: request.to,
+                    value: request.value,
+                    data: request.data,
+                    mode: request.mode.waasValue
+                )
+            )
+            return try await execute(
+                feeBalanceNetwork: .ethereum(network),
+                prepareResponse: prepared,
+                feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                scope: scope,
-                walletAddress: walletAddress
+                wallet: wallet
             )
         }
     }
@@ -257,15 +177,11 @@ extension WalletClient {
         statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendSolanaTransfer) {
-            try await requireActiveSolanaWallet()
-            let walletId = try await requireActiveWalletId()
-            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
-            try requireActiveCredential()
-            let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
+            let wallet = try await signingWallet(.solana)
             let prepared = try await signedClient.prepareSolanaTransfer(
                 PrepareSolanaTransferRequest(
                     network: network.rawValue,
-                    walletId: walletId,
+                    walletId: wallet.walletId,
                     asset: asset,
                     recipient: SolanaRecipient(address: to),
                     amount: amount,
@@ -278,8 +194,7 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletAddress: walletAddress,
-                scope: scope
+                wallet: wallet
             )
         }
     }
@@ -305,17 +220,13 @@ extension WalletClient {
         statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendTronTransaction) {
-            try await requireActiveTronWallet()
-            let walletId = try await requireActiveWalletId()
-            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
-            try requireActiveCredential()
-            let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
+            let wallet = try await signingWallet(.tron)
             // `data` is forwarded as given: nil omits the field (a TRX transfer), while any value,
             // even "0x", makes this a contract call.
             let prepared = try await signedClient.prepareTronTransaction(
                 PrepareTronTransactionRequest(
                     network: network.rawValue,
-                    walletId: walletId,
+                    walletId: wallet.walletId,
                     to: to,
                     value: value,
                     data: data,
@@ -330,8 +241,7 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletAddress: walletAddress,
-                scope: scope
+                wallet: wallet
             )
         }
     }
@@ -354,16 +264,12 @@ extension WalletClient {
         statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletCallTronContract) {
-            try await requireActiveTronWallet()
-            let walletId = try await requireActiveWalletId()
-            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
-            try requireActiveCredential()
+            let wallet = try await signingWallet(.tron)
             try requireContractMethodName(method)
-            let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
             let prepared = try await signedClient.prepareTronContractCall(
                 PrepareTronContractCallRequest(
                     network: network.rawValue,
-                    walletId: walletId,
+                    walletId: wallet.walletId,
                     contract: contractAddress,
                     method: method,
                     args: args?.map { $0.waasValue },
@@ -378,41 +284,9 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletAddress: walletAddress,
-                scope: scope
+                wallet: wallet
             )
         }
-    }
-
-    private func sendTransaction(
-        network: Network,
-        request: SendTransactionRequest,
-        selectFeeOption: FeeOptionSelector?,
-        waitForStatus: Bool,
-        statusPolling: TransactionStatusPollingOptions,
-        scope: SendScope,
-        walletAddress: String?
-    ) async throws -> SendTransactionResponse {
-        let prepareResponse = try await signedClient.prepareEthereumTransaction(
-            PrepareEthereumTransactionRequest(
-                network: network.waasChainId,
-                walletId: scope.walletId,
-                to: request.to,
-                value: request.value,
-                data: request.data,
-                mode: request.mode.waasValue
-            )
-        )
-
-        return try await self.execute(
-            feeBalanceNetwork: .ethereum(network),
-            prepareResponse: prepareResponse,
-            feeOptionSelector: selectFeeOption,
-            waitForStatus: waitForStatus,
-            statusPolling: statusPolling,
-            walletAddress: walletAddress,
-            scope: scope
-        )
     }
 
     /// Calls a contract method from the active Ethereum wallet. While the status is pending, follow
@@ -438,16 +312,12 @@ extension WalletClient {
             for (index, arg) in (args ?? []).enumerated() {
                 try requireAddressChecksums(type: arg.type, value: arg.value, field: "args[\(index)]")
             }
-            try await requireActiveEthereumWallet()
-            let walletId = try await requireActiveWalletId()
-            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
-            try requireActiveCredential()
+            let wallet = try await signingWallet(.ethereum)
             try requireContractMethodName(method)
-            let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
             let prepareResponse = try await signedClient.prepareEthereumContractCall(
                 PrepareEthereumContractCallRequest(
                     network: network.waasChainId,
-                    walletId: walletId,
+                    walletId: wallet.walletId,
                     contract: contractAddress,
                     method: method,
                     args: args?.map { $0.waasValue },
@@ -461,8 +331,7 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletAddress: walletAddress,
-                scope: scope
+                wallet: wallet
             )
         }
     }
@@ -495,18 +364,103 @@ extension WalletClient {
     /// re-send window.
     static let executeResendBackoffSeconds: [TimeInterval] = [1, 2, 4]
 
-    /// The session and wallet a send started with.
-    private struct SendScope: Sendable {
+    /// The session and wallet a signing or sending call started with.
+    private struct WalletScope: Sendable {
         let revision: UInt64
         let walletId: String
+        let address: String
     }
 
-    private func isCurrent(_ scope: SendScope) -> Bool {
+    /// The active wallet of `type`, with a signer that holds the session's key.
+    private func signingWallet(_ type: WalletType) async throws -> WalletScope {
+        let wallet = try await requireActiveWalletType(type)
+        let scope = WalletScope(
+            revision: sessionRevisionSnapshot(),
+            walletId: wallet.id.trimmingCharacters(in: .whitespacesAndNewlines),
+            address: wallet.address
+        )
+        try requireActiveCredential()
+        return scope
+    }
+
+    private func sign(
+        _ operation: OMSWalletOperation,
+        walletType: WalletType,
+        network: String,
+        message: String
+    ) async throws -> String {
+        try await runSessionOperation(operation) {
+            let wallet = try await signingWallet(walletType)
+            return try await signedClient.signMessage(
+                SignMessageRequest(network: network, walletId: wallet.walletId, message: message)
+            ).signature
+        }
+    }
+
+    private func sign(
+        _ operation: OMSWalletOperation,
+        walletType: WalletType,
+        network: String,
+        typedData: JSONValue
+    ) async throws -> String {
+        try await runSessionOperation(operation) {
+            let wallet = try await signingWallet(walletType)
+            return try await signedClient.signTypedData(
+                SignTypedDataRequest(network: network, walletId: wallet.walletId, typedData: try typedData.waasTypedData())
+            ).signature
+        }
+    }
+
+    private func verify(
+        _ operation: OMSWalletOperation,
+        walletType: WalletType,
+        network: String? = nil,
+        walletAddress: String?,
+        message: String,
+        signature: String
+    ) async throws -> Bool {
+        try await runOMSWalletOperation(operation) {
+            let walletAddress = try await verificationWalletAddress(walletAddress, walletType: walletType)
+            return try await publicClient.isValidMessageSignature(
+                IsValidMessageSignatureRequest(
+                    network: network,
+                    networkFamily: walletType.networkFamily,
+                    walletAddress: walletAddress,
+                    message: message,
+                    signature: signature
+                )
+            ).isValid
+        }
+    }
+
+    private func verify(
+        _ operation: OMSWalletOperation,
+        walletType: WalletType,
+        network: String? = nil,
+        walletAddress: String?,
+        typedData: JSONValue,
+        signature: String
+    ) async throws -> Bool {
+        try await runOMSWalletOperation(operation) {
+            let walletAddress = try await verificationWalletAddress(walletAddress, walletType: walletType)
+            return try await publicClient.isValidTypedDataSignature(
+                IsValidTypedDataSignatureRequest(
+                    network: network,
+                    networkFamily: walletType.networkFamily,
+                    walletAddress: walletAddress,
+                    typedData: try typedData.waasTypedData(),
+                    signature: signature
+                )
+            ).isValid
+        }
+    }
+
+    private func isCurrent(_ scope: WalletScope) -> Bool {
         sessionRevisionSnapshot() == scope.revision
             && walletId.trimmingCharacters(in: .whitespacesAndNewlines) == scope.walletId
     }
 
-    private func requireCurrent(_ scope: SendScope) throws {
+    private func requireCurrent(_ scope: WalletScope) throws {
         guard isCurrent(scope) else {
             throw OMSWalletError(code: .sessionMissing, message: "Active wallet session changed")
         }
@@ -518,7 +472,7 @@ extension WalletClient {
     /// TransactionSimulationFailed (7314), is thrown as it is; any other end is
     /// `transactionExecutionUnconfirmed` with the `txnId`. Nothing is sent, and no resend is made,
     /// once the session or the active wallet of `scope` changed.
-    private func executeWithResends(_ request: ExecuteRequest, scope: SendScope) async throws -> ExecuteResponse {
+    private func executeWithResends(_ request: ExecuteRequest, scope: WalletScope) async throws -> ExecuteResponse {
         try requireCurrent(scope)
         var lastUnconfirmed: (any Error)?
         for attempt in 0...Self.executeResendBackoffSeconds.count {
@@ -585,13 +539,12 @@ extension WalletClient {
     }
 
     private func execute(
-        feeBalanceNetwork: FeeBalanceNetwork?,
+        feeBalanceNetwork: FeeBalanceNetwork,
         prepareResponse: PrepareResponse,
         feeOptionSelector: FeeOptionSelector?,
         waitForStatus: Bool,
         statusPolling: TransactionStatusPollingOptions,
-        walletAddress: String?,
-        scope: SendScope
+        wallet: WalletScope
     ) async throws -> SendTransactionResponse {
         if waitForStatus {
             try validateTransactionStatusPollingOptions(statusPolling)
@@ -600,7 +553,7 @@ extension WalletClient {
             feeBalanceNetwork: feeBalanceNetwork,
             prepareResponse: prepareResponse,
             feeOptionSelector: feeOptionSelector,
-            walletAddress: walletAddress
+            walletAddress: wallet.address
         )
 
         let executeRequest = ExecuteRequest(
@@ -608,7 +561,7 @@ extension WalletClient {
             feeOption: feeOptionSelection?.waasValue
         )
 
-        let executeResponse = try await executeWithResends(executeRequest, scope: scope)
+        let executeResponse = try await executeWithResends(executeRequest, scope: wallet)
         if !waitForStatus {
             return SendTransactionResponse(
                 txnId: prepareResponse.txnId,
@@ -645,10 +598,10 @@ extension WalletClient {
     }
 
     private func selectFeeOption(
-        feeBalanceNetwork: FeeBalanceNetwork?,
+        feeBalanceNetwork: FeeBalanceNetwork,
         prepareResponse: PrepareResponse,
         feeOptionSelector: FeeOptionSelector?,
-        walletAddress: String?
+        walletAddress: String
     ) async throws -> FeeOptionSelection? {
         let feeOptions = prepareResponse.feeOptions.map { $0.sdkValue }
         guard !prepareResponse.sponsored else {
@@ -666,36 +619,11 @@ extension WalletClient {
             return FeeOptionSelection(feeOption: feeOptions[0], index: 0)
         }
 
-        let options: [FeeOptionWithBalance]
-        if let feeBalanceNetwork, let walletAddress {
-            switch feeBalanceNetwork {
-            case .ethereum(let network):
-                options = await enrichFeeOptionsWithBalances(
-                    network: network,
-                    walletAddress: walletAddress,
-                    feeOptions: feeOptions
-                )
-            case .solana(let network):
-                options = await enrichSolanaFeeOptionsWithBalances(
-                    network: network,
-                    walletAddress: walletAddress,
-                    feeOptions: feeOptions
-                )
-            case .tron(let network):
-                options = await enrichTronFeeOptionsWithBalances(
-                    network: network,
-                    walletAddress: walletAddress,
-                    feeOptions: feeOptions
-                )
-            }
-        } else {
-            options = feeOptions.enumerated().map { index, feeOption in
-                FeeOptionWithBalance(
-                    feeOption: feeOption,
-                    selection: FeeOptionSelection(feeOption: feeOption, index: UInt32(index))
-                )
-            }
-        }
+        let options = await feeOptionsWithBalances(
+            feeOptions,
+            network: feeBalanceNetwork,
+            walletAddress: walletAddress
+        )
         let feeOptionSelection = try await feeOptionSelector(options)
 
         guard let feeOptionSelection else {
@@ -711,59 +639,65 @@ extension WalletClient {
         return feeOptionSelection
     }
 
-    private func enrichFeeOptionsWithBalances(
-        network: Network,
-        walletAddress: String,
-        feeOptions: [FeeOption]
+    /// Pairs each fee option with what the indexer finds of its token; a failed lookup finds nothing.
+    private func feeOptionsWithBalances(
+        _ feeOptions: [FeeOption],
+        network: FeeBalanceNetwork,
+        walletAddress: String
     ) async -> [FeeOptionWithBalance] {
-        let contractAddresses = uniqued(feeOptions.compactMap { normalizedAddress($0.token.contractAddress) })
-
-        let balances = try? await indexerClient.getBalances(
-            GetBalancesParams(
-                walletAddress: walletAddress,
-                networks: [network],
-                contractAddresses: contractAddresses,
-                includeMetadata: false
-            )
-        )
-
-        let nativeBalance = feeOptions.contains(where: { $0.token.isNativeToken })
-            ? balances?.nativeBalances.first { $0.chainId == Int64(network.id) }.map(TokenBalance.native)
-            : nil
-
-        var balancesByContract: [String: TokenBalance] = [:]
-        for contractAddress in contractAddresses {
-            balancesByContract[contractAddress] = balances?.balances.first {
-                    normalizedAddress($0.contractAddress) == contractAddress
-                }.map(TokenBalance.contract)
+        let find: (FeeOption) -> FeeBalance
+        switch network {
+        case .ethereum(let network):
+            find = await ethereumFeeBalances(network: network, walletAddress: walletAddress, feeOptions: feeOptions)
+        case .solana(let network):
+            find = await solanaFeeBalances(network: network, walletAddress: walletAddress, feeOptions: feeOptions)
+        case .tron(let network):
+            find = await tronFeeBalances(network: network, walletAddress: walletAddress, feeOptions: feeOptions)
         }
-
         return feeOptions.enumerated().map { index, feeOption in
-            let balance: TokenBalance?
-            if feeOption.token.isNativeToken {
-                balance = nativeBalance
-            } else {
-                balance = normalizedAddress(feeOption.token.contractAddress)
-                    .flatMap { balancesByContract[$0] }
-            }
-
-            let decimals = feeOption.token.balanceDecimals
+            let found = find(feeOption)
             return FeeOptionWithBalance(
                 feeOption: feeOption,
                 selection: FeeOptionSelection(feeOption: feeOption, index: UInt32(index)),
-                balance: balance,
-                available: formatTokenAmount(balance?.balance, decimals: decimals),
-                availableRaw: balance?.balance,
-                decimals: decimals
+                balance: found.balance,
+                available: formatTokenAmount(found.raw, decimals: found.decimals),
+                availableRaw: found.raw,
+                decimals: found.decimals
             )
         }
     }
 
-    private func enrichSolanaFeeOptionsWithBalances(
+    private func ethereumFeeBalances(
+        network: Network,
+        walletAddress: String,
+        feeOptions: [FeeOption]
+    ) async -> (FeeOption) -> FeeBalance {
+        let balances = try? await indexerClient.getBalances(
+            GetBalancesParams(
+                walletAddress: walletAddress,
+                networks: [network],
+                contractAddresses: uniqued(feeOptions.compactMap { normalizedAddress($0.token.contractAddress) }),
+                includeMetadata: false
+            )
+        )
+        return { feeOption in
+            let balance: TokenBalance?
+            if feeOption.token.isNativeToken {
+                balance = balances?.nativeBalances.first { $0.chainId == Int64(network.id) }.map(TokenBalance.native)
+            } else {
+                balance = normalizedAddress(feeOption.token.contractAddress).flatMap { address in
+                    balances?.balances.first { normalizedAddress($0.contractAddress) == address }
+                }.map(TokenBalance.contract)
+            }
+            return FeeBalance(balance: balance, raw: balance?.balance, decimals: feeOption.token.balanceDecimals)
+        }
+    }
+
+    private func solanaFeeBalances(
         network: SolanaNetwork,
         walletAddress: String,
         feeOptions: [FeeOption]
-    ) async -> [FeeOptionWithBalance] {
+    ) async -> (FeeOption) -> FeeBalance {
         let balances = try? await indexerClient.getSolanaBalances(
             GetSolanaBalancesParams(
                 walletAddress: walletAddress,
@@ -783,14 +717,14 @@ extension WalletClient {
                 byAddress[value.mintAddress] = GatewayFeeBalance(balance: balance.balance, decimals: balance.decimals)
             }
         }
-        return feeOptionsWithGatewayBalances(feeOptions, native: native, byAddress: byAddress)
+        return gatewayFeeBalanceLookup(native: native, byAddress: byAddress)
     }
 
-    private func enrichTronFeeOptionsWithBalances(
+    private func tronFeeBalances(
         network: TronNetwork,
         walletAddress: String,
         feeOptions: [FeeOption]
-    ) async -> [FeeOptionWithBalance] {
+    ) async -> (FeeOption) -> FeeBalance {
         let balances = try? await indexerClient.getTronBalances(
             GetTronBalancesParams(
                 walletAddress: walletAddress,
@@ -810,7 +744,7 @@ extension WalletClient {
                 byAddress[value.contractAddress] = GatewayFeeBalance(balance: balance.balance, decimals: balance.decimals)
             }
         }
-        return feeOptionsWithGatewayBalances(feeOptions, native: native, byAddress: byAddress)
+        return gatewayFeeBalanceLookup(native: native, byAddress: byAddress)
     }
 
     /// Non-native fee token addresses to request from the Solana or Tron indexer gateway.
@@ -822,23 +756,15 @@ extension WalletClient {
         )
     }
 
-    private func feeOptionsWithGatewayBalances(
-        _ feeOptions: [FeeOption],
+    private func gatewayFeeBalanceLookup(
         native: GatewayFeeBalance?,
         byAddress: [String: GatewayFeeBalance]
-    ) -> [FeeOptionWithBalance] {
-        feeOptions.enumerated().map { index, feeOption in
-            let balance = feeOption.token.isNativeToken
+    ) -> (FeeOption) -> FeeBalance {
+        { feeOption in
+            let found = feeOption.token.isNativeToken
                 ? native
                 : normalizedBase58Address(feeOption.token.contractAddress).flatMap { byAddress[$0] }
-            let decimals = balance?.decimals ?? feeOption.token.decimals.map(Int.init)
-            return FeeOptionWithBalance(
-                feeOption: feeOption,
-                selection: FeeOptionSelection(feeOption: feeOption, index: UInt32(index)),
-                available: formatTokenAmount(balance?.balance, decimals: decimals),
-                availableRaw: balance?.balance,
-                decimals: decimals
-            )
+            return FeeBalance(raw: found?.balance, decimals: found?.decimals ?? feeOption.token.decimals.map(Int.init))
         }
     }
 
@@ -937,18 +863,6 @@ extension WalletClient {
         return !txnHash.isEmpty
     }
 
-    private func requireActiveEthereumWallet() async throws {
-        try await requireActiveWalletType(.ethereum)
-    }
-
-    private func requireActiveSolanaWallet() async throws {
-        try await requireActiveWalletType(.solana)
-    }
-
-    private func requireActiveTronWallet() async throws {
-        try await requireActiveWalletType(.tron)
-    }
-
     /// Returns `walletAddress` when given (it must not be blank); otherwise the active wallet's address, which must be of
     /// `walletType`. Verification never sends a wallet ID.
     private func verificationWalletAddress(_ walletAddress: String?, walletType: WalletType) async throws -> String {
@@ -983,6 +897,14 @@ extension WalletClient {
 }
 
 private extension WalletType {
+    var networkFamily: WaasGenerated.NetworkFamily {
+        switch self {
+        case .solana: .solana
+        case .tron: .tron
+        case .ethereum, .unknown: .evm
+        }
+    }
+
     var displayName: String {
         switch self {
         case .ethereum: "Ethereum"
@@ -1034,6 +956,13 @@ private func normalizedAddress(_ address: String?) -> String? {
         return nil
     }
     return trimmed.lowercased()
+}
+
+/// What was found of one fee option's token. `balance` is set for Ethereum only.
+private struct FeeBalance {
+    var balance: TokenBalance?
+    let raw: String?
+    let decimals: Int?
 }
 
 /// A Solana or Tron fee token balance in base units.

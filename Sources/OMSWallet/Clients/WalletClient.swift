@@ -566,20 +566,6 @@ public final class WalletClient: @unchecked Sendable {
         return walletId
     }
 
-    func requireActiveWalletAddress() throws -> String {
-        guard let activeWallet else {
-            throw OMSWalletError.sessionMissing()
-        }
-        return activeWallet.address
-    }
-
-    func walletAddressIfNeeded(for selectFeeOption: FeeOptionSelector?) throws -> String? {
-        guard selectFeeOption != nil else {
-            return nil
-        }
-        return try requireActiveWalletAddress()
-    }
-
     func requireActiveCredential() throws {
         try requireSessionSignerMatches()
         guard try credentialSession.signer.hasCredential() else {
