@@ -3023,9 +3023,9 @@ func TestWalletSendTransactionStopsPollingOnATerminalStatusOrHash(poll: Terminal
     } catch let error as OMSWalletError {
         #expect(error.code == .validationError)
         #expect(error.operation == .walletSendTransaction)
-        #expect(isTransactionError(error.underlyingError, .noFeeOptionsAvailable))
+        #expect(error.localizedDescription == "No fee options are available for this transaction.")
     } catch {
-        #expect(Bool(false), "Expected TransactionError.noFeeOptionsAvailable")
+        #expect(Bool(false), "Expected OMSWalletError")
     }
 
     #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 0)
@@ -3059,20 +3059,6 @@ private func expectNoEmailSignInInProgress(_ fixture: MockWalletClientFixture) a
     }
 }
 
-private func isTransactionError(_ error: (any Error)?, _ expected: TransactionError) -> Bool {
-    guard let transactionError = error as? TransactionError else {
-        return false
-    }
-
-    switch (transactionError, expected) {
-    case (.noFeeOptionsAvailable, .noFeeOptionsAvailable):
-        return true
-    case (.transactionFailed(let actual), .transactionFailed(let expected)):
-        return actual == expected
-    default:
-        return false
-    }
-}
 
 struct MockWalletClientFixture {
     let client: WalletClient

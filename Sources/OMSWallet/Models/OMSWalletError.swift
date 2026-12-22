@@ -339,10 +339,6 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
         )
     }
 
-    if let transactionError = error as? TransactionError {
-        return transactionError.toOMSWalletError(operation: operation)
-    }
-
     if let httpError = error as? HttpError {
         return httpError.toOMSWalletError(operation: operation)
     }
@@ -516,28 +512,6 @@ private extension WebRPCError {
             return true
         default:
             return error == "WebrpcBadResponse"
-        }
-    }
-}
-
-private extension TransactionError {
-    func toOMSWalletError(operation: OMSWalletOperation) -> OMSWalletError {
-        switch self {
-        case .noFeeOptionsAvailable, .invalidPollingOption:
-            return OMSWalletError(
-                code: .validationError,
-                message: localizedDescription,
-                operation: operation,
-                underlyingError: self
-            )
-        case .transactionFailed:
-            return OMSWalletError(
-                code: .requestFailed,
-                message: localizedDescription,
-                operation: operation,
-                retryable: false,
-                underlyingError: self
-            )
         }
     }
 }

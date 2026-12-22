@@ -42,7 +42,7 @@ class Constants {
     private static func environmentScopedSuffix(environment: OMSWalletEnvironment, scope: String) -> String {
         let source = "\(normalizedWalletApiOrigin(environment.walletApiUrl))\u{0}\(scope)"
         let digest = SHA256.hash(data: Data(source.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return ByteUtils.bytesToHex(data: Array(digest))
     }
 
     private static func normalizedWalletApiOrigin(_ walletApiUrl: String) -> String {

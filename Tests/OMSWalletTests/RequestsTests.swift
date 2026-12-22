@@ -7,7 +7,7 @@ import Testing
     let input = "challenge123456"
     let expected = "0x752c0acc530a06ddbccae9295f7fd287037f7e2c19272c7506adce3175075fdd"
 
-    let result = Keccak256.Keccak256(data: input)
+    let result = "0x" + ByteUtils.bytesToHex(data: Keccak256.keccak256Bytes(Array(input.utf8)))
 
     #expect(result == expected)
 }
@@ -39,26 +39,22 @@ import Testing
 }
 
 @Test(arguments: [
-    (#"{"sub":"oidc-sub-123"}"#, OidcIdTokenError.missingExpiration),
-    (#"{"exp":1e100}"#, .invalidExpiration),
+    (#"{"sub":"oidc-sub-123"}"#, "OIDC ID token is missing an exp claim."),
+    (#"{"exp":1e100}"#, "OIDC ID token exp claim is invalid."),
 ])
 func TestOidcIdTokenRequiresValidExpirationClaim(
     payloadJSON: String,
-    expectedError: OidcIdTokenError
+    expectedMessage: String
 ) throws {
     let payload = try #require(
         try JSONSerialization.jsonObject(with: Data(payloadJSON.utf8)) as? [String: Any]
     )
     let idToken = try fakeOidcIdToken(payload: payload)
 
-    do {
-        _ = try OidcIdToken.expiresAtEpochSeconds(idToken)
-        #expect(Bool(false))
-    } catch let error as OidcIdTokenError {
-        #expect(error == expectedError)
-    } catch {
-        #expect(Bool(false))
-    }
+    let error = #expect(throws: OMSWalletError.self) { try OidcIdToken.expiresAtEpochSeconds(idToken) }
+
+    #expect(error?.code == .validationError)
+    #expect(error?.localizedDescription == expectedMessage)
 }
 
 @Test func TestP256DerSignatureConvertsToRaw() throws {

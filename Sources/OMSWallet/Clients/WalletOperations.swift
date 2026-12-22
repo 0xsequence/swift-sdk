@@ -594,7 +594,11 @@ extension WalletClient {
             return response
         }
 
-        throw TransactionError.transactionFailed(status: response.status)
+        throw OMSWalletError(
+            code: .requestFailed,
+            message: "Transaction failed with status: \(response.status).",
+            retryable: false
+        )
     }
 
     private func selectFeeOption(
@@ -612,7 +616,7 @@ extension WalletClient {
         }
 
         guard !feeOptions.isEmpty else {
-            throw TransactionError.noFeeOptionsAvailable
+            throw OMSWalletError(code: .validationError, message: "No fee options are available for this transaction.")
         }
 
         guard let feeOptionSelector else {
@@ -842,13 +846,13 @@ extension WalletClient {
         _ options: TransactionStatusPollingOptions
     ) throws {
         if options.intervalMs == 0 {
-            throw TransactionError.invalidPollingOption("intervalMs must be greater than zero")
+            throw OMSWalletError(code: .validationError, message: "intervalMs must be greater than zero")
         }
         if options.fastIntervalMs == 0 {
-            throw TransactionError.invalidPollingOption("fastIntervalMs must be greater than zero")
+            throw OMSWalletError(code: .validationError, message: "fastIntervalMs must be greater than zero")
         }
         if let fastPollCount = options.fastPollCount, fastPollCount < 0 {
-            throw TransactionError.invalidPollingOption("fastPollCount must not be negative")
+            throw OMSWalletError(code: .validationError, message: "fastPollCount must not be negative")
         }
     }
 
