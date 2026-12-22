@@ -604,6 +604,30 @@ func TestGuestUpgradeWaitsForARenewalUnderWay(renewalFails: Bool) async throws {
     }
 }
 
+@Test func TestCancellingACallThatWaitsForAGuestRenewalLeavesTheRenewalRunning() async throws {
+    let now = LockedBox(Date())
+    let fixture = makeFakeWaasClient(currentDate: { now.withValue { $0 } })
+    let client = fixture.client
+    _ = try await client.signInAsGuest()
+    now.withValue { $0 = $0.addingTimeInterval(TimeInterval(WalletClient.defaultSessionLifetimeSeconds) + 60) }
+    let held = fixture.waas.hold(WaasAPI.CompleteAuth.urlPath)
+
+    let sign = Task { try await client.signMessage(network: .polygon, message: "cancelled") }
+    await held.waitForRequest()
+    sign.cancel()
+    let isAnswered = LockedBox(false)
+    Task {
+        _ = await sign.result
+        isAnswered.withValue { $0 = true }
+    }
+    try await waitUntil { isAnswered.withValue { $0 } }
+    held.release()
+
+    await #expect(throws: CancellationError.self) { _ = try await sign.value }
+    _ = try await client.signMessage(network: .polygon, message: "after the renewal")
+    #expect(client.session?.auth.isGuest == true)
+}
+
 @Test func TestGuestSessionEndsWhenItsRenewalFailsAfterAWalletSwitch() async throws {
     let now = LockedBox(Date())
     let fixture = makeFakeWaasClient(currentDate: { now.withValue { $0 } })
@@ -660,7 +684,7 @@ func TestGuestLinkSignsInAgainAfterARefusal(isStale: Bool) async throws {
     if isStale {
         fixture.waas.ageSignIn("0xguest-key")
     } else {
-        #expect(await fixture.client.reauthenticateGuest())
+        #expect(try await fixture.client.reauthenticateGuest())
     }
     let signIns = fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath)
 

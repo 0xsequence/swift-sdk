@@ -100,7 +100,8 @@ extension WalletClient {
                 var readBefore = readBefore
                 var failures = 0
                 while await isActive(), self?.isSessionReadDue(session, since: readBefore) == true {
-                    guard case .unavailable? = await self?.refreshCredentialExpiry() else {
+                    // Ending the session cancels this task, which also ends its wait for the refresh.
+                    guard case .unavailable? = await self?.refreshCredentialExpiry(), !Task.isCancelled else {
                         self?.withSessionLock { session.sessionRead = nil }
                         self?.expireSessionAfterRead(session)
                         return
@@ -400,7 +401,7 @@ extension WalletClient {
         // A guest's key signs in again instead of asking whether WaaS extended the credential.
         if session.auth.isGuest {
             // A renewal that fails ends the session.
-            if await reauthenticateGuest() {
+            if try await reauthenticateGuest() {
                 return
             }
             throw OMSWalletError.sessionExpired()
@@ -472,7 +473,11 @@ extension WalletClient {
         }
         switch start {
         case .task(let task):
-            return await task.value
+            do {
+                return try await task.sharedValue
+            } catch {
+                return .unavailable(error)
+            }
         case .outcome(let outcome):
             return outcome
         }

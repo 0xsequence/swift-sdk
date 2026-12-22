@@ -236,11 +236,11 @@ extension WalletClient {
 
     /// Signs a guest session in again with its key, joining a renewal already under way. Returns
     /// whether the session continues.
-    func reauthenticateGuest() async -> Bool {
+    func reauthenticateGuest() async throws -> Bool {
         guard let renewal = withSessionLock({ guestRenewalLocked(current) }) else {
             return false
         }
-        return await renewal.value
+        return try await renewal.sharedValue
     }
 
     /// A session that cannot continue ends before the next guest link can start, so this never ends

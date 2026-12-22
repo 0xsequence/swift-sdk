@@ -166,6 +166,38 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 0)
 }
 
+@Test @MainActor func TestCancellingACallThatWaitsForTheExpiryRefreshLeavesTheRefreshRunning() async throws {
+    let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
+    try seedSession(
+        fixture,
+        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+        expiresAt: "2026-01-01T00:00:00Z"
+    )
+    let gate = fixture.transport.holdResponses(for: WaasAPI.GetCredential.urlPath)
+    try fixture.transport.enqueue(
+        credentialResponse(expiresAt: "2026-01-11T00:00:00Z"),
+        for: WaasAPI.GetCredential.urlPath
+    )
+    let client = fixture.client
+
+    let sign = Task { try await client.signMessage(network: .polygon, message: "hello") }
+    try await waitUntil { fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1 }
+    sign.cancel()
+    let isAnswered = LockedBox(false)
+    Task {
+        _ = await sign.result
+        isAnswered.withValue { $0 = true }
+    }
+    try await waitUntil { isAnswered.withValue { $0 } }
+    #expect(isAnswered.withValue { $0 })
+    gate.open()
+
+    await #expect(throws: CancellationError.self) { _ = try await sign.value }
+    try await waitUntil { client.session?.expiresAt == "2026-01-11T00:00:00Z" }
+    #expect(client.session?.expiresAt == "2026-01-11T00:00:00Z")
+    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 0)
+}
+
 @Test func TestLocallyExpiredOperationThrowsNetworkErrorAndKeepsSessionWhenRefreshIsUnavailable() async throws {
     let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
     try seedSession(
