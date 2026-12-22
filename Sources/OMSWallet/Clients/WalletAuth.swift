@@ -30,10 +30,7 @@ extension WalletClient {
                     handle: email
                 )
 
-                let response = try await SignedRequestAttempt.$createsKey.withValue(true) {
-                    try await authClient.commitVerifier(params)
-                }
-
+                let (response, signerCredentialId) = try await commitSignInVerifier(params, in: signIn)
                 try withSessionLock {
                     try requireCurrentSession(signIn)
                     signIn.phase = .signingIn(PendingEmailAuth(
@@ -41,7 +38,7 @@ extension WalletClient {
                         challenge: response.challenge,
                         email: email,
                         sessionLifetimeSeconds: validatedSessionLifetimeSeconds,
-                        signerCredentialId: try signer.credentialId()
+                        signerCredentialId: signerCredentialId
                     ))
                 }
             } catch {
@@ -67,13 +64,23 @@ extension WalletClient {
     ) async throws -> CompleteAuthResult {
         try await runOMSWalletOperation(.walletCompleteEmailAuth) {
             let (signIn, pending) = withSessionLock { (current, current.pendingEmail) }
-            guard let pending else {
+            guard let pending,
+                  !pending.verifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !pending.challenge.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw OMSWalletError.noEmailSignInInProgress()
             }
             let response: CompleteAuthResponse
             let expiryBounds: SessionExpiryBounds?
             do {
-                (response, expiryBounds) = try await confirmEmailSignIn(pending, code: code)
+                (response, expiryBounds) = try await sendCompleteAuth(
+                    CompleteAuthRequest(
+                        identityType: .email,
+                        authMode: .otp,
+                        verifier: pending.verifier,
+                        answer: RequestUtils.hashEmailAuthAnswer(challenge: pending.challenge, code: code),
+                        lifetime: pending.sessionLifetimeSeconds
+                    )
+                )
             } catch {
                 // The answer may already be used when the response cannot be verified, so a retry
                 // must restart sign-in. A wrong code keeps the attempt.
@@ -560,26 +567,19 @@ extension WalletClient {
         return value
     }
 
-    private func confirmEmailSignIn(
-        _ pending: PendingEmailAuth,
-        code: String
-    ) async throws -> (CompleteAuthResponse, SessionExpiryBounds?) {
-        guard !pending.verifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !pending.challenge.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw OMSWalletError.noEmailSignInInProgress()
+    /// A sign-in's first request, which creates the signing key when there is none. Also returns
+    /// the key the sign-in goes on with; a sign-in superseded meanwhile stops here.
+    private func commitSignInVerifier(
+        _ request: CommitVerifierRequest,
+        in session: SessionState
+    ) async throws -> (CommitVerifierResponse, signerCredentialId: String) {
+        let response = try await SignedRequestAttempt.$createsKey.withValue(true) {
+            try await authClient.commitVerifier(request)
         }
-
-        let answer = RequestUtils.hashEmailAuthAnswer(challenge: pending.challenge, code: code)
-
-        let params = CompleteAuthRequest(
-            identityType: IdentityType.email,
-            authMode: AuthMode.otp,
-            verifier: pending.verifier,
-            answer: answer,
-            lifetime: pending.sessionLifetimeSeconds
-        )
-
-        return try await sendCompleteAuth(params)
+        return try withSessionLock {
+            try requireCurrentSession(session)
+            return (response, try signer.credentialId())
+        }
     }
 
     private func confirmOidcIdTokenSignIn(
