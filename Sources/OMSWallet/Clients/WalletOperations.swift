@@ -35,6 +35,12 @@ extension WalletClient {
         }
     }
 
+    /// Signs EIP-712 typed data.
+    ///
+    /// - Parameter typedData: The typed data as a JSON value, or as a `.string` holding its JSON
+    ///   text, which is sent as it is. A `.number` of 2^53 or more may have been rounded, so it is
+    ///   rejected with `validationError`: pass such an integer as a decimal `.string`, `.integer`
+    ///   or `.unsignedInteger`. The other typed data signing and verification methods take the same.
     public func signTypedData(network: Network, typedData: JSONValue) async throws -> String {
         try await runSessionOperation(.walletSignTypedData) {
             try await requireActiveEthereumWallet()
@@ -43,7 +49,7 @@ extension WalletClient {
             let params = SignTypedDataRequest(
                 network: network.waasChainId,
                 walletId: walletId,
-                typedData: typedData.waasValue
+                typedData: try typedData.waasTypedData()
             )
 
             let response = try await signedClient.signTypedData(params)
@@ -105,7 +111,7 @@ extension WalletClient {
                     network: network.waasChainId,
                     networkFamily: .evm,
                     walletAddress: walletAddress,
-                    typedData: typedData.waasValue,
+                    typedData: try typedData.waasTypedData(),
                     signature: signature
                 )
             )
@@ -131,7 +137,7 @@ extension WalletClient {
             let walletId = try await requireActiveWalletId()
             try requireActiveCredential()
             return try await signedClient.signTypedData(
-                SignTypedDataRequest(network: "", walletId: walletId, typedData: typedData.waasValue)
+                SignTypedDataRequest(network: "", walletId: walletId, typedData: try typedData.waasTypedData())
             ).signature
         }
     }
@@ -165,7 +171,7 @@ extension WalletClient {
                 IsValidTypedDataSignatureRequest(
                     networkFamily: .tron,
                     walletAddress: walletAddress,
-                    typedData: typedData.waasValue,
+                    typedData: try typedData.waasTypedData(),
                     signature: signature
                 )
             ).isValid

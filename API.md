@@ -1098,6 +1098,8 @@ public func signSolanaMessage(message: String) async throws -> String
 public func signTypedData(network: Network, typedData: JSONValue) async throws -> String
 ```
 
+Signs EIP-712 typed data.
+
 ### `WalletClient.signTronMessage(message:)`
 
 ```swift

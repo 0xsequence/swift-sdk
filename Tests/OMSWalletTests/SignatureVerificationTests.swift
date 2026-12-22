@@ -113,7 +113,7 @@ enum SignatureVerificationMethod: CaseIterable, CustomTestStringConvertible {
             body["networkFamily"] = "tron"
         }
         if isTypedData {
-            body["typedData"] = ["primaryType": "Mail"]
+            body["typedData"] = #"{"primaryType":"Mail"}"#
         } else {
             body["message"] = "hello"
         }
@@ -216,4 +216,77 @@ func TestSignatureVerificationRejectsBlankAddress(
         #expect(error.localizedDescription == "walletAddress must not be empty")
     }
     #expect(fixture.transport.requestCount(for: method.path) == 0)
+}
+
+/// Signs and verifies `typedData` on both typed-data families and returns the four `typedData`
+/// values sent.
+private func sendTypedData(_ typedData: JSONValue) async throws -> [Any] {
+    var sent: [Any] = []
+    for (type, address) in [(WalletType.ethereum, ethereumAddress), (WalletType.tron, tronAddress)] {
+        let fixture = makeMockWalletClient()
+        activate(fixture, type: type, address: address)
+        try fixture.transport.enqueue(SignTypedDataResponse(signature: "0xsig"), for: WaasAPI.SignTypedData.urlPath)
+        try fixture.transport.enqueue(
+            IsValidTypedDataSignatureResponse(isValid: true),
+            for: WaasPublicAPI.IsValidTypedDataSignature.urlPath
+        )
+        if type == .ethereum {
+            _ = try await fixture.client.signTypedData(network: .polygon, typedData: typedData)
+            _ = try await fixture.client.isValidTypedDataSignature(network: .polygon, typedData: typedData, signature: "0xsig")
+        } else {
+            _ = try await fixture.client.signTronTypedData(typedData: typedData)
+            _ = try await fixture.client.isValidTronTypedDataSignature(typedData: typedData, signature: "0xsig")
+        }
+        for path in [WaasAPI.SignTypedData.urlPath, WaasPublicAPI.IsValidTypedDataSignature.urlPath] {
+            sent.append(try #require(try fixture.transport.requestObject(for: path)["typedData"]))
+        }
+    }
+    return sent
+}
+
+@Test func TestTypedDataIsSentAsAJSONStringWithExactIntegers() async throws {
+    let sent = try await sendTypedData(.object(["message": .array([
+        .integer(9_007_199_254_740_993),
+        .integer(Int64.min),
+        .unsignedInteger(UInt64.max),
+        .string("115792089237316195423570985008687907853269984665640564039457584007913129639935"),
+        .number(1.5)
+    ])]))
+
+    let expected = #"{"message":[9007199254740993,-9223372036854775808,18446744073709551615,"115792089237316195423570985008687907853269984665640564039457584007913129639935",1.5]}"#
+    #expect(sent.map { $0 as? String } == Array(repeating: expected, count: 4))
+}
+
+@Test func TestTypedDataGivenAsAJSONStringIsNotEncodedAgain() async throws {
+    let text = #"{"primaryType":"Mail","message":{"amount":100000000000000000000000000001}}"#
+
+    let sent = try await sendTypedData(.string(text))
+
+    #expect(sent.map { $0 as? String } == Array(repeating: text, count: 4))
+}
+
+@Test(arguments: [
+    "1e30",
+    "18446744073709551616",
+    "-9223372036854775809",
+    "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+])
+func TestTypedDataWithANumberThatMayHaveBeenRoundedIsNotSent(literal: String) async throws {
+    let decoded = try JSONDecoder().decode(
+        JSONValue.self,
+        from: Data(#"{"message":{"amount":[\#(literal)]}}"#.utf8)
+    )
+    let fixture = makeMockWalletClient()
+    activate(fixture, type: .ethereum, address: ethereumAddress)
+
+    for typedData in [decoded, .object(["amount": .number(1e20)]), .number(.infinity)] {
+        do {
+            _ = try await fixture.client.signTypedData(network: .polygon, typedData: typedData)
+            Issue.record("Expected a validation error for \(typedData)")
+        } catch let error as OMSWalletError {
+            #expect(error.code == .validationError)
+            #expect(error.operation == .walletSignTypedData)
+        }
+    }
+    #expect(fixture.transport.totalRequestCount == 0)
 }

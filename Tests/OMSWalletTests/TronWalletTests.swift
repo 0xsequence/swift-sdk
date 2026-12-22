@@ -371,7 +371,8 @@ func TestContractCallsRejectNonBareMethodNamesBeforeAnyRequest(method: String) a
     #expect(signMessage == (["network": "", "walletId": "wallet-id", "message": "hello"] as NSDictionary))
     #expect(signTypedData["network"] as? String == "")
     #expect(signTypedData["walletId"] as? String == "wallet-id")
-    #expect(signTypedData["typedData"] as? NSDictionary == expectedTypedData)
+    let sentTypedData = try #require(signTypedData["typedData"] as? String)
+    #expect(try JSONSerialization.jsonObject(with: Data(sentTypedData.utf8)) as? NSDictionary == expectedTypedData)
 }
 
 @Test(arguments: [

@@ -612,6 +612,11 @@ let typedDataValid = try await omsWallet.wallet.isValidTypedDataSignature(
 )
 ```
 
+Integers in `typedData` are signed exactly. A `uint256` above `UInt64.max` must be a decimal
+`.string`: a `.number` of 2^53 or more may already be rounded, so the SDK rejects it with
+`validationError`. This includes a larger integer decoded from JSON text into `JSONValue`. If you
+have the typed data as JSON text, pass `.string(text)` instead of decoding it.
+
 ### Query Balances
 
 ```swift

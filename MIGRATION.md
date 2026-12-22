@@ -66,6 +66,12 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
   An `Execute` with no answer, a 5xx or `TransactionBroadcastFailed` (`7311`) is sent again with
   the same `txnId` up to three times before it is reported as `.transactionExecutionUnconfirmed`.
 
+### Typed data numbers
+
+The typed data signing and verification methods send `typedData` as JSON text, so integers are
+signed exactly. A `.number` of 2^53 or more, which may already be rounded, now throws
+`.validationError`. Pass such an integer as a decimal `.string`.
+
 ### Tron `maxBurn`
 
 `sendTronTransaction` and `callTronContract` gain an optional `maxBurn: String? = nil`, the most

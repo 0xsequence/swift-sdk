@@ -23,6 +23,37 @@ extension JSONValue {
     }
 }
 
+extension JSONValue {
+    /// EIP-712 and TIP-712 typed data as the JSON text that is signed, which keeps every integer
+    /// exact. A `.string` is taken to be that text already.
+    func waasTypedData() throws -> WaasGenerated.WebRPCJSONValue {
+        if case .string = self {
+            return waasValue
+        }
+        try requireExactNumbers()
+        return .string(String(decoding: try JSONEncoder().encode(self), as: UTF8.self))
+    }
+
+    private func requireExactNumbers() throws {
+        switch self {
+        case .object(let value):
+            try value.values.forEach { try $0.requireExactNumbers() }
+        case .array(let value):
+            try value.forEach { try $0.requireExactNumbers() }
+        case .number(let value):
+            // From 2^53 on a `Double` may be a rounded integer. NaN fails the comparison too.
+            guard abs(value) < 0x1p53 else {
+                throw OMSWalletError(
+                    code: .validationError,
+                    message: "Typed data has a number too large to be exact. Pass it as a decimal string."
+                )
+            }
+        case .string, .integer, .unsignedInteger, .bool, .null:
+            break
+        }
+    }
+}
+
 extension WaasGenerated.WebRPCJSONValue {
     var sdkValue: JSONValue {
         switch self {
