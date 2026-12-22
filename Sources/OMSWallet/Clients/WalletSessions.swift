@@ -125,10 +125,10 @@ extension WalletClient {
 
     private func expireSessionAfterRead(_ session: SessionState) {
         withSessionLock {
-            guard current === session, let snapshot = session.snapshot else {
+            guard current === session, let snapshot = session.snapshot, isSessionExpired(snapshot) else {
                 return
             }
-            expireSessionFromTimer(snapshot)
+            _ = endOrRenewLocked(session, rejected: false)
         }
     }
 
@@ -188,9 +188,13 @@ extension WalletClient {
         restoreStoredWalletSession(expected: session)
     }
 
-    func expireSession(_ session: WalletSessionSnapshot) {
+    /// Ends `state` as expired, reporting `session`, unless a sign-in or sign-out replaced it.
+    func expireSession(_ state: SessionState, reporting session: WalletSessionSnapshot) {
         withSessionLock {
-            _ = expireLocked(session)
+            guard current === state else {
+                return
+            }
+            expireLocked(session)
         }
     }
 
@@ -317,29 +321,30 @@ extension WalletClient {
         return matches ? nil : .signedOut
     }
 
-    /// Schedules the expiry timer for `session` at its expiry.
-    func scheduleSessionExpiry(_ session: WalletSessionSnapshot) {
-        let delay = max(0, session.expiryDate.timeIntervalSince(currentDate()))
-        // A far-future expiry (for example a bad server value) must not overflow the conversion.
-        let sleepSeconds = delay.isFinite
-            ? min(delay, Self.sessionExpiryMaxTimerDelaySeconds)
-            : Self.sessionExpiryMaxTimerDelaySeconds
-        let sleep = self.sleep
+    /// Schedules the expiry timer of the active session at its expiry.
+    func scheduleSessionExpiry() {
         withSessionLock {
-            guard isCurrentSessionSnapshotLocked(session) else {
+            let state = current
+            guard let session = state.snapshot else {
                 return
             }
-            current.expiryTask?.cancel()
+            let delay = max(0, session.expiryDate.timeIntervalSince(currentDate()))
+            // A far-future expiry (for example a bad server value) must not overflow the conversion.
+            let sleepSeconds = delay.isFinite
+                ? min(delay, Self.sessionExpiryMaxTimerDelaySeconds)
+                : Self.sessionExpiryMaxTimerDelaySeconds
+            let sleep = self.sleep
+            state.expiryTask?.cancel()
             // Created and stored under the lock: with no delay the task can run at once, and the
             // timer handler, which takes this lock, must not reschedule before this one is stored.
-            current.expiryTask = Task { [weak self] in
+            state.expiryTask = Task { [weak self, weak state] in
                 if sleepSeconds > 0 {
                     await sleep(sleepSeconds)
                 }
-                guard !Task.isCancelled else {
+                guard !Task.isCancelled, let state else {
                     return
                 }
-                self?.handleSessionExpiryTimer(session)
+                self?.handleSessionExpiryTimer(state)
             }
         }
     }
@@ -351,43 +356,23 @@ extension WalletClient {
 
     /// At local expiry, ends a session whose lifetime cap has passed, or whose expiry cannot be
     /// read, and otherwise reads its expiry once the app is active: WaaS may have extended it.
-    private func handleSessionExpiryTimer(_ session: WalletSessionSnapshot) {
-        enum Step {
-            case superseded
-            case notExpired
-            case end
-            case read
-        }
-        let step = withSessionLock { () -> Step in
-            guard isCurrentSessionSnapshotLocked(session) else {
-                return .superseded
+    private func handleSessionExpiryTimer(_ state: SessionState) {
+        let readsExpiry = withSessionLock { () -> Bool in
+            guard current === state, let session = state.snapshot else {
+                return false
             }
             guard isSessionExpired(session) else {
-                return .notExpired
+                scheduleSessionExpiry()
+                return false
             }
-            if current.signedIn?.expiryBounds?.hasPassed(at: currentDate()) == true {
-                return .end
+            guard state.signedIn?.expiryBounds?.hasPassed(at: currentDate()) == true else {
+                return true
             }
-            return .read
+            _ = endOrRenewLocked(state, rejected: false)
+            return false
         }
-        switch step {
-        case .superseded:
-            return
-        case .notExpired:
-            scheduleSessionExpiry(session)
-        case .end:
-            expireSessionFromTimer(session)
-        case .read:
+        if readsExpiry {
             readSessionExpiryWhenActive()
-        }
-    }
-
-    private func expireSessionFromTimer(_ session: WalletSessionSnapshot) {
-        withSessionLock {
-            guard isCurrentSessionSnapshotLocked(session), isSessionExpired(session) else {
-                return
-            }
-            _ = endOrRenewLocked(current, rejected: false)
         }
     }
 
@@ -396,7 +381,8 @@ extension WalletClient {
     /// unreachable server throws its error and keeps the session. A session past its lifetime cap
     /// ends without a request.
     func refreshLocallyExpiredSession() async throws {
-        guard let session = currentSessionSnapshot(), isSessionExpired(session) else {
+        let (state, snapshot) = withSessionLock { (current, current.snapshot) }
+        guard let session = snapshot, isSessionExpired(session) else {
             return
         }
         // A guest's key signs in again instead of asking whether WaaS extended the credential.
@@ -407,8 +393,14 @@ extension WalletClient {
             }
             throw OMSWalletError.sessionExpired()
         }
-        if withSessionLock({ current.signedIn?.expiryBounds?.hasPassed(at: currentDate()) == true }) {
-            expireSessionFromTimer(session)
+        let isPastCap = withSessionLock { () -> Bool in
+            guard state.signedIn?.expiryBounds?.hasPassed(at: currentDate()) == true else {
+                return false
+            }
+            endCredentialLocked(state, rejected: false)
+            return true
+        }
+        guard !isPastCap else {
             throw OMSWalletError.sessionExpired()
         }
         // A missing or replaced signer key ends the session without a request (see
@@ -627,13 +619,6 @@ extension WalletClient {
                 underlyingError: error
             )
         }
-    }
-
-    private func isCurrentSessionSnapshotLocked(_ session: WalletSessionSnapshot) -> Bool {
-        guard session.wallet != nil else {
-            return false
-        }
-        return current.snapshot == session
     }
 
     func reauthenticationSessionEmail() -> String? {

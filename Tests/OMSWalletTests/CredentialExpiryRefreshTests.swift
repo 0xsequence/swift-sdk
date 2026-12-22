@@ -553,7 +553,8 @@ private let hour: TimeInterval = 60 * 60
 
 /// Fires the expiry timer at the current mock time; a scheduled timer sleeps in real time.
 private func fireExpiryTimer(_ client: WalletClient) throws {
-    client.scheduleSessionExpiry(try #require(client.currentSessionSnapshot()))
+    _ = try #require(client.currentSessionSnapshot())
+    client.scheduleSessionExpiry()
 }
 
 @MainActor

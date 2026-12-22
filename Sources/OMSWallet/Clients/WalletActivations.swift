@@ -74,8 +74,8 @@ extension WalletClient {
     func requireActivePendingWalletSelection(
         _ selectionSession: PendingWalletSelectionSession
     ) throws {
-        let signedIn = withSessionLock {
-            current.pendingSelection?.id == selectionSession.id ? current.signedIn : nil
+        let (state, signedIn) = withSessionLock {
+            (current, current.pendingSelection?.id == selectionSession.id ? current.signedIn : nil)
         }
         guard let signedIn else {
             throw OMSWalletError.walletSelectionStale()
@@ -86,7 +86,7 @@ extension WalletClient {
             auth: signedIn.auth
         ) {
             guard !isSessionExpired(selectionSessionState) else {
-                expireSession(selectionSessionState)
+                expireSession(state, reporting: selectionSessionState)
                 throw OMSWalletError.sessionExpired()
             }
         }

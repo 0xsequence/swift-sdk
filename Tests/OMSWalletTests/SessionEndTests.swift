@@ -132,3 +132,84 @@ func TestEndedSessionLeavesWhatItsKindAndEndCallFor(_ kind: SessionKind, _ endin
     ) == expectedAftermath(kind, ending))
     #expect(fixture.client.session == nil)
 }
+
+/// A client clock that runs `onNextRead` inside its next read, to place a change between a check
+/// and the end that follows it.
+private final class InterruptibleClock: @unchecked Sendable {
+    let now = LockedBox(Date(timeIntervalSince1970: 1_900_000_000))
+    let onNextRead = LockedBox<(() -> Void)?>(nil)
+
+    func read() -> Date {
+        let interruption = onNextRead.withValue { pending -> (() -> Void)? in
+            defer { pending = nil }
+            return pending
+        }
+        interruption?()
+        return now.withValue { $0 }
+    }
+}
+
+@Test func TestSessionPastItsCapEndsThoughTheWalletWasSwitchedMeanwhile() async throws {
+    let clock = InterruptibleClock()
+    let fixture = makeMockWalletClient(currentDate: clock.read)
+    let expiresAt = clock.now.withValue { $0.addingTimeInterval(60 * 60) }
+    try seedSession(fixture, record: StorableCredentials(
+        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+        signerCredentialId: try fixture.signer.credentialId(),
+        alg: fixture.signer.alg,
+        expiresAt: ISO8601DateFormatter().string(from: expiresAt),
+        auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+        expiryBounds: SessionExpiryBounds(ceilingEpochSeconds: expiresAt.timeIntervalSince1970)
+    ))
+    clock.now.withValue { $0 = expiresAt.addingTimeInterval(1) }
+    clock.onNextRead.withValue {
+        $0 = {
+            switchTestWallet(
+                fixture.client,
+                to: activeTestWallet("0x2222222222222222222222222222222222222222", id: "wallet-other")
+            )
+        }
+    }
+
+    await #expect(throws: OMSWalletError.self) {
+        try await fixture.client.signMessage(network: .polygon, message: "message")
+    }
+
+    #expect(fixture.client.session == nil)
+}
+
+@Test func TestExpiredWalletSelectionDoesNotEndTheSignInThatReplacedIt() throws {
+    let clock = InterruptibleClock()
+    let fixture = makeMockWalletClient(currentDate: clock.read)
+    let client = fixture.client
+    let expiresAt = clock.now.withValue { $0.addingTimeInterval(60 * 60) }
+    try client.withSessionLock {
+        try client.authenticateLocked(SignedIn(
+            expiresAt: ISO8601DateFormatter().string(from: expiresAt),
+            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+            expiryBounds: testExpiryBounds,
+            signerCredentialId: try fixture.signer.credentialId()
+        ))
+    }
+    let selection = try client.beginPendingWalletSelection(
+        walletType: .ethereum,
+        signerCredentialId: try fixture.signer.credentialId(),
+        requiredSession: client.current
+    )
+    clock.now.withValue { $0 = expiresAt.addingTimeInterval(1) }
+    clock.onNextRead.withValue {
+        $0 = {
+            try? client.signOut()
+            try? activateTestWallet(
+                activeTestWallet("0x2222222222222222222222222222222222222222", id: "wallet-newer"),
+                in: fixture
+            )
+        }
+    }
+
+    #expect(throws: OMSWalletError.self) {
+        try client.requireActivePendingWalletSelection(selection)
+    }
+
+    #expect(client.walletId == "wallet-newer")
+}

@@ -193,9 +193,7 @@ extension WalletClient {
     /// change; with no `change` the caller publishes it later.
     func commitLocked(_ signedIn: SignedIn, wallet: Wallet, as change: SessionChange?) {
         current.phase = .active(signedIn, wallet)
-        if let snapshot = current.snapshot {
-            scheduleSessionExpiry(snapshot)
-        }
+        scheduleSessionExpiry()
         if let change {
             publishLocked(change)
         }
