@@ -1223,8 +1223,11 @@ extension WalletClient {
                 if let to {
                     try requireAddressChecksum(to, field: "\(field).to")
                 }
-            case .contractCall(let to, _, _):
+            case .contractCall(let to, _, let params):
                 try requireAddressChecksum(to, field: "\(field).to")
+                for (position, param) in (params ?? []).enumerated() where param.type == "address" {
+                    try requireAddressChecksum(param.value, field: "\(field).params[\(position)].value")
+                }
             case .typedDataSign, .unknown:
                 break
             }

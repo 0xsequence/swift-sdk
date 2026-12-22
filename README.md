@@ -762,8 +762,9 @@ the SDK rejects any other value with `.validationError` before sending a request
 
 The SDK checks the [EIP-55](https://eips.ethereum.org/EIPS/eip-55) checksum of every EVM address
 that receives funds, is called or is granted access: the `sendTransaction` recipient, the
-`callContract` `contractAddress` and `address` arguments (also inside arrays and tuples), and the
-token, recipient and contract of `authorizeRemoteAccess` grants. A mixed-case address with a wrong
+`callContract` `contractAddress` and `address` arguments (also inside arrays, including an array
+passed as JSON text, and tuples), and the token, recipient, contract and `address` parameter
+constraint values of `authorizeRemoteAccess` grants. A mixed-case address with a wrong
 checksum throws `.validationError` before any request. All-lowercase and all-uppercase addresses
 carry no checksum and are accepted.
 

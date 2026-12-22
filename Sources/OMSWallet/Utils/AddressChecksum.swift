@@ -1,3 +1,5 @@
+import Foundation
+
 /// Refuses an EVM address whose mixed-case letters do not match its EIP-55 checksum. A value in one
 /// letter case, or that is not 40 hex digits with or without `0x`, passes.
 func requireAddressChecksum(_ value: String, field: String) throws {
@@ -27,10 +29,15 @@ func requireAddressChecksum(_ value: String, field: String) throws {
 }
 
 /// Applies `requireAddressChecksum` to every `address` in a contract call argument, inside arrays
-/// and tuples too.
+/// and tuples too. An address array may also be JSON text; text that does not parse is left to WaaS.
 func requireAddressChecksums(type: String, value: JSONValue, field: String) throws {
     if type.hasSuffix("]"), let bracket = type.lastIndex(of: "[") {
-        guard case .array(let elements) = value else { return }
+        var list = value
+        if type.hasPrefix("address["), case .string(let text) = value,
+           let parsed = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) {
+            list = parsed
+        }
+        guard case .array(let elements) = list else { return }
         let elementType = String(type[..<bracket])
         for element in elements {
             try requireAddressChecksums(type: elementType, value: element, field: field)

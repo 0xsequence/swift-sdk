@@ -88,6 +88,8 @@ private func expectChecksumRefusal(
             "args[1]"
         ),
         ([AbiArg(type: "address[1][]", value: .array([.array([.string(badAddress)])]))], "args[0]"),
+        ([AbiArg(type: "address[]", value: .string("[\"\(goodAddress)\",\"\(badAddress)\"]"))], "args[0]"),
+        ([AbiArg(type: "address[1][]", value: .string("[[\"\(badAddress)\"]]"))], "args[0]"),
         ([AbiArg(type: "tuple", value: .array([address(badAddress)]))], "args[0]"),
         ([AbiArg(type: "tuple[]", value: .array([.array([address(goodAddress)]), .array([address(badAddress)])]))], "args[0]")
     ]
@@ -115,7 +117,18 @@ private func expectChecksumRefusal(
         (.nativeTransfer(to: [goodAddress, badAddress], limit: "1"), "grants[1].to[1]"),
         (.erc20Transfer(token: badAddress, limit: "1"), "grants[1].token"),
         (.erc20Transfer(token: goodAddress, to: badAddress, limit: "1"), "grants[1].to"),
-        (.contractCall(to: badAddress, signature: "mint()"), "grants[1].to")
+        (.contractCall(to: badAddress, signature: "mint()"), "grants[1].to"),
+        (
+            .contractCall(
+                to: goodAddress,
+                signature: "transfer(address to,uint256 amount)",
+                params: [
+                    ContractCallParamConstraint(name: "amount", type: "uint256", operation: .lte, value: "1"),
+                    ContractCallParamConstraint(name: "to", type: "address", operation: .equal, value: badAddress)
+                ]
+            ),
+            "grants[1].params[1].value"
+        )
     ]
 
     for testCase in cases {

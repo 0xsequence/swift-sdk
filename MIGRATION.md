@@ -73,8 +73,8 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
 
 A mixed-case EVM address whose EIP-55 checksum does not match now throws `.validationError` before
 any request, when it is a `sendTransaction` recipient, a `callContract` `contractAddress` or
-`address` argument, or the token, recipient or contract of an `authorizeRemoteAccess` grant. All
-lowercase and all uppercase addresses are accepted as before.
+`address` argument, or the token, recipient, contract or `address` parameter constraint value of an
+`authorizeRemoteAccess` grant. All-lowercase and all-uppercase addresses are accepted as before.
 
 ### Indexer network errors
 
