@@ -379,9 +379,12 @@ struct SessionCredentialTransport: WebRPCTransport {
             gate.release(credentialId: credentialId)
             throw error
         }
-        // Before the next request gets its turn: this response may end the session.
+        // Before the next request gets its turn: this response may end the session. Requests this
+        // starts are not this caller's.
         if let revision {
-            onResponse(response, path, revision)
+            RequestSendRecord.$current.withValue(nil) {
+                onResponse(response, path, revision)
+            }
         }
         gate.release(credentialId: credentialId)
         return response

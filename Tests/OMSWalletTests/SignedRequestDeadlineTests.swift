@@ -182,6 +182,45 @@ private func sessionTransport(
     _ = try await request.value
 }
 
+@Test func TestRequestStartedByAResponseIsNotHeldToTheAnsweredRequestsSender() async throws {
+    let base = MockWaasTransport()
+    try base.enqueue(SignMessageResponse(signature: "0xfirst"), for: WaasAPI.SignMessage.urlPath)
+    try base.enqueue(SignMessageResponse(signature: "0xfollowing"), for: WaasAPI.SignMessage.urlPath)
+    let gate = SignedRequestGate()
+    let following = sessionTransport(base: base, gate: gate, deadlineSeconds: 10)
+    let followUp = LockedBox<Task<WebRPCHTTPResponse, any Error>?>(nil)
+    let transport = SessionCredentialTransport(
+        base: base,
+        gate: gate,
+        activeSessionRevision: { 0 },
+        // As the session does when an answer shows the credential has to be renewed.
+        onResponse: { _, path, _ in
+            followUp.withValue {
+                $0 = Task {
+                    try await following.post(baseURL: "https://waas.test", path: path, body: Data("{}".utf8), headers: [:])
+                }
+            }
+        }
+    )
+    let asked = LockedBox(0)
+    // The sender's condition holds for its own request only.
+    let record = RequestSendRecord {
+        asked.withValue { count in
+            count += 1
+            return count == 1
+        }
+    }
+
+    _ = try await RequestSendRecord.$current.withValue(record) {
+        try await transport.post(baseURL: "https://waas.test", path: WaasAPI.SignMessage.urlPath, body: Data("{}".utf8), headers: [:])
+    }
+    let task = try #require(followUp.withValue { $0 })
+
+    #expect(try await task.value.statusCode == 200)
+    #expect(!record.failedBeforeSending)
+    #expect(asked.withValue { $0 } == 1)
+}
+
 // MARK: - A signer that blocks past the deadline
 
 /// Counts the HTTP requests sent to its host, per path, and answers them from `responses`.
