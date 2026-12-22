@@ -281,7 +281,8 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     let first = Task { try await client.signMessage(network: .polygon, message: "first") }
     try await waitUntil { fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 1 }
     let refresh = Task { await client.refreshCredentialExpiry() }
-    try await Task.sleep(nanoseconds: 50_000_000)
+    try await waitUntil { client.signedRequestGate.hasWaiters }
+    #expect(client.signedRequestGate.hasWaiters)
     let second = Task { try await client.signMessage(network: .polygon, message: "second") }
     try await Task.sleep(nanoseconds: 150_000_000)
     #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
