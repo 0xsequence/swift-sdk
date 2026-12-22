@@ -1,24 +1,9 @@
 import Foundation
 
-private enum WalletImportActivationContext {
-    case active(walletId: String, metadata: SessionMetadata, session: SessionState)
-    case pending(selection: PendingWalletSelectionSession, session: SessionState)
-
-    var metadata: SessionMetadata {
-        switch self {
-        case .active(_, let metadata, _):
-            return metadata
-        case .pending(let selection, _):
-            return selection.metadata
-        }
-    }
-
-    var session: SessionState {
-        switch self {
-        case .active(_, _, let session), .pending(_, let session):
-            return session
-        }
-    }
+/// What an import started from; it must still hold when the imported wallet is activated.
+private enum WalletImportStart {
+    case activeWallet(id: String)
+    case pendingSelection(PendingWalletSelectionSession)
 }
 
 @available(macOS 12.0, iOS 15.0, *)
@@ -33,7 +18,7 @@ extension WalletClient {
         reference: String? = nil
     ) async throws -> WalletActivationResult {
         try await runSessionOperation(.walletImportWallet) {
-            let context = try await walletImportActivationContext(for: privateKey.walletType)
+            let (session, start) = try await walletImportStart(for: privateKey.walletType)
             try WalletImportValidation.validateReference(reference)
             var plaintext = try WalletImportValidation.plaintext(privateKey)
             defer { plaintext.resetBytes(in: plaintext.indices) }
@@ -66,8 +51,9 @@ extension WalletClient {
                 ),
                 reference: reference
             )
-            try await requireWalletImportActivationContextStillActive(context)
-            return try activateImportedWallet(wallet, context: context)
+            try await requireWalletImportStart(start, in: session)
+            try commitWallet(wallet, to: session)
+            return WalletActivationResult(wallet: wallet)
         }
     }
 
@@ -93,15 +79,16 @@ extension WalletClient {
         reference: String? = nil
     ) async throws -> WalletActivationResult {
         try await runSessionOperation(.walletImportEncryptedWallet) {
-            let context = try await walletImportActivationContext(for: walletType)
+            let (session, start) = try await walletImportStart(for: walletType)
             try WalletImportValidation.validateReference(reference)
             let wallet = try await requestImportWallet(
                 walletType: walletType,
                 keyMaterial: keyMaterial,
                 reference: reference
             )
-            try await requireWalletImportActivationContextStillActive(context)
-            return try activateImportedWallet(wallet, context: context)
+            try await requireWalletImportStart(start, in: session)
+            try commitWallet(wallet, to: session)
+            return WalletActivationResult(wallet: wallet)
         }
     }
 
@@ -163,9 +150,9 @@ extension WalletClient {
         return wallet
     }
 
-    private func walletImportActivationContext(
+    private func walletImportStart(
         for walletType: WalletType
-    ) async throws -> WalletImportActivationContext {
+    ) async throws -> (SessionState, WalletImportStart) {
         if let pending = activePendingWalletSelection {
             try requireActivePendingWalletSelection(pending)
             guard pending.walletType == walletType else {
@@ -174,41 +161,27 @@ extension WalletClient {
                     message: "Pending wallet selection requires a \(pending.walletType.wireValue) wallet"
                 )
             }
-            return .pending(selection: pending, session: withSessionLock { current })
+            return (withSessionLock { current }, .pendingSelection(pending))
         }
 
         try await requireWalletSelectionOrActiveSession()
         try requireActiveCredential()
-        return .active(
-            walletId: try await requireActiveWalletId(),
-            metadata: try currentSessionMetadata(),
-            session: withSessionLock { current }
-        )
+        let walletId = try await requireActiveWalletId()
+        return (withSessionLock { current }, .activeWallet(id: walletId))
     }
 
-    private func requireWalletImportActivationContextStillActive(
-        _ context: WalletImportActivationContext
+    private func requireWalletImportStart(
+        _ start: WalletImportStart,
+        in session: SessionState
     ) async throws {
-        try requireCurrentSession(context.session)
-        switch context {
-        case .active(let walletId, _, _):
-            guard try await requireActiveWalletId() == walletId else {
+        try requireCurrentSession(session)
+        switch start {
+        case .activeWallet(let id):
+            guard try await requireActiveWalletId() == id else {
                 throw OMSWalletError(code: .sessionMissing, message: "Active wallet session changed")
             }
-        case .pending(let selection, _):
+        case .pendingSelection(let selection):
             try requireActivePendingWalletSelection(selection)
         }
-    }
-
-    private func activateImportedWallet(
-        _ wallet: Wallet,
-        context: WalletImportActivationContext
-    ) throws -> WalletActivationResult {
-        try createSequenceWallet(
-            wallet: wallet,
-            sessionMetadata: context.metadata,
-            requiredSession: context.session
-        )
-        return WalletActivationResult(wallet: wallet)
     }
 }

@@ -720,6 +720,34 @@ private func waitForExpiredSession(
     #expect(createWalletRequest.reference == "reference-1")
 }
 
+@Test func TestPendingWalletSelectionIsStaleOnceTheClientActivatesAWalletItself() async throws {
+    let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
+    let wallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
+    try fixture.transport.enqueue(completeAuthResponse(wallets: [wallet]), for: WaasAPI.CompleteAuth.urlPath)
+    try fixture.transport.enqueue(UseWalletResponse(wallet: wallet), for: WaasAPI.UseWallet.urlPath)
+
+    let result = try await fixture.client.completeEmailAuth(code: "123456", walletSelection: .manual)
+    guard case .walletSelection(let pendingSelection) = result else {
+        #expect(Bool(false))
+        return
+    }
+    try await fixture.client.useWallet(walletId: wallet.id)
+
+    let selecting = await #expect(throws: OMSWalletError.self) {
+        _ = try await pendingSelection.selectWallet(walletId: wallet.id)
+    }
+    let creating = await #expect(throws: OMSWalletError.self) {
+        _ = try await pendingSelection.createAndSelectWallet()
+    }
+
+    #expect(selecting?.code == .walletSelectionStale)
+    #expect(creating?.code == .walletSelectionStale)
+    #expect(fixture.transport.requestCount(for: WaasAPI.UseWallet.urlPath) == 1)
+    #expect(fixture.transport.requestCount(for: WaasAPI.CreateWallet.urlPath) == 0)
+    #expect(fixture.client.activeWallet?.id == wallet.id)
+}
+
 @Test func TestStalePendingWalletSelectionCannotCreateWalletAfterNewAuth() async throws {
     let fixture = makeMockWalletClient()
     try await startTestEmailSignIn(fixture)
@@ -3120,6 +3148,27 @@ func seedSession(
         auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
         expiryBounds: testExpiryBounds
     ))
+}
+
+/// Activates `wallet` as a sign-in or a wallet switch does, authenticating the client's session
+/// first when it is not.
+func activateTestWallet(
+    _ wallet: Wallet,
+    in fixture: MockWalletClientFixture,
+    expiresAt: String = "2099-01-01T00:00:00Z"
+) throws {
+    let client = fixture.client
+    try client.withSessionLock {
+        if client.current.signedIn == nil {
+            try client.authenticateLocked(SignedIn(
+                expiresAt: expiresAt,
+                auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+                expiryBounds: testExpiryBounds,
+                signerCredentialId: try fixture.signer.credentialId()
+            ))
+        }
+    }
+    try client.commitWallet(wallet, to: client.current)
 }
 
 /// Makes `wallet` the session's active wallet while one of its requests is in flight, which a

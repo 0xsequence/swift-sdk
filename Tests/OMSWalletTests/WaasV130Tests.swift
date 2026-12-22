@@ -544,11 +544,7 @@ func TestGuestRenewalKeepsAWalletSwitchedToMeanwhile(_ moment: SwitchedDuringRen
     await held.waitForRequest()
 
     // What `useWallet` does with its answer; a request of its own would queue behind the held one.
-    try client.createSequenceWallet(
-        wallet: otherWallet,
-        sessionMetadata: try client.currentSessionMetadata(),
-        requiredSession: client.current
-    )
+    try client.commitWallet(otherWallet, to: client.current)
     if moment == .failingToBindTheOldWallet {
         fixture.waas.failUseWallet(active, .transport(.timedOut))
     }

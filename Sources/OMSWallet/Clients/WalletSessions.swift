@@ -711,19 +711,6 @@ extension WalletClient {
         }
     }
 
-    func currentSessionMetadata() throws -> SessionMetadata {
-        try withSessionLock {
-            guard let signedIn = current.signedIn else {
-                throw OMSWalletError.sessionMissing()
-            }
-            return SessionMetadata(
-                expiresAt: signedIn.expiresAt,
-                auth: signedIn.auth,
-                expiryBounds: signedIn.expiryBounds
-            )
-        }
-    }
-
     /// Clears the wallet session from the device keychain.
     ///
     /// After calling this, any attempt to restore the session on the next launch will fail and the

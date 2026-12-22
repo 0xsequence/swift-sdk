@@ -5,5 +5,4 @@ struct PendingWalletSelectionSession {
     let signerCredentialId: String
     let signerKeyType: SigningAlgorithm
     let walletType: WalletType
-    let metadata: SessionMetadata
 }

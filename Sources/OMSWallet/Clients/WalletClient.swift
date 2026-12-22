@@ -385,14 +385,10 @@ public final class WalletClient: @unchecked Sendable {
         }
     }
 
-    /// Persists the given wallet and signer metadata to the keychain
-    /// so the session can be restored on a later launch.
-    ///
-    /// - Parameter wallet: The wallet returned by `createWallet`, `useWallet`, or wallet import.
-    func createSequenceWallet(
-        wallet: Wallet,
-        sessionMetadata: SessionMetadata,
-        requiredSession: SessionState,
+    /// Stores `wallet` with `session` and makes it the active wallet, ending a pending selection.
+    func commitWallet(
+        _ wallet: Wallet,
+        to session: SessionState,
         oidcRedirectAuthOwnership: PendingOIDCRedirectAuth? = nil
     ) throws {
         guard StorableCredentials.isValidStoredWallet(wallet) else {
@@ -403,15 +399,10 @@ public final class WalletClient: @unchecked Sendable {
         }
         let persist = {
             try self.withSessionLock {
-                try self.requireCurrentSession(requiredSession)
-                // Within the same session only the wallet changes: the session's current expiry
-                // and auth win over `sessionMetadata`, captured before the activation request, so
-                // an expiry read applied meanwhile is not rolled back.
-                var signedIn = self.current.signedIn ?? SignedIn(
-                    expiresAt: sessionMetadata.expiresAt,
-                    auth: sessionMetadata.auth,
-                    expiryBounds: sessionMetadata.expiryBounds
-                )
+                try self.requireCurrentSession(session)
+                guard var signedIn = session.signedIn else {
+                    throw OMSWalletError.sessionMissing()
+                }
                 try self.persistSessionLocked(wallet: wallet, signedIn)
                 // The credential `persist` just recorded with the wallet.
                 signedIn.signerCredentialId = try? self.signer.credentialId()

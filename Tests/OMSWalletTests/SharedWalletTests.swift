@@ -173,20 +173,16 @@ private final class ApiKeyRecordingURLProtocol: URLProtocol, @unchecked Sendable
 
 // MARK: - A key replaced by another process
 
-/// A wallet session signed in through `createSequenceWallet`, which records its signer credential.
+/// A signed-in wallet session, which records its signer credential.
 private func signedInFixture(
     expiresAt: String = "2099-01-01T00:00:00Z",
     currentDate: @escaping () -> Date = Date.init
 ) throws -> MockWalletClientFixture {
     let fixture = makeMockWalletClient(currentDate: currentDate)
-    try fixture.client.createSequenceWallet(
-        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
-        sessionMetadata: SessionMetadata(
-            expiresAt: expiresAt,
-            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
-            expiryBounds: testExpiryBounds
-        ),
-        requiredSession: fixture.client.current
+    try activateTestWallet(
+        activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+        in: fixture,
+        expiresAt: expiresAt
     )
     return fixture
 }

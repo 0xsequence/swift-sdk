@@ -38,17 +38,12 @@ extension WalletClient {
                 guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
                     throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
                 }
-                let metadata = SessionMetadata(
-                    expiresAt: response.credential.expiresAt,
-                    auth: .guest,
-                    expiryBounds: expiryBounds
-                )
                 try withSessionLock {
                     try requireCurrentSession(signIn)
                     try authenticateLocked(SignedIn(
-                        expiresAt: metadata.expiresAt,
-                        auth: metadata.auth,
-                        expiryBounds: metadata.expiryBounds,
+                        expiresAt: response.credential.expiresAt,
+                        auth: .guest,
+                        expiryBounds: expiryBounds,
                         signerCredentialId: signerCredentialId,
                         lastReadAt: currentDate()
                     ))
@@ -58,26 +53,14 @@ extension WalletClient {
                 if let storedWalletId = record?.walletIds[walletType.wireValue] {
                     // Never a new wallet in its place: the guest's funds are in this one.
                     do {
-                        result = try await useWallet(
-                            walletId: storedWalletId,
-                            sessionMetadata: metadata,
-                            requiredSession: signIn
-                        )
+                        result = try await activate(.use(walletId: storedWalletId), in: signIn)
                     } catch where isWalletUnreachableAnswer(error) {
                         throw guestWalletUnreachableError(error)
                     }
                 } else if let owned = try await walletsFromAuthResponse(response).first(where: { $0.type == walletType }) {
-                    result = try await useWallet(
-                        walletId: owned.id,
-                        sessionMetadata: metadata,
-                        requiredSession: signIn
-                    )
+                    result = try await activate(.use(walletId: owned.id), in: signIn)
                 } else {
-                    result = try await createWallet(
-                        walletType: walletType,
-                        sessionMetadata: metadata,
-                        requiredSession: signIn
-                    )
+                    result = try await activate(.create(walletType, reference: nil), in: signIn)
                 }
 
                 var walletIds = record?.walletIds ?? [:]
