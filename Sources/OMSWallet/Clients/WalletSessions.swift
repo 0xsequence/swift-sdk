@@ -719,49 +719,29 @@ extension WalletClient {
     /// cannot be changed; the session then stays active.
     public func signOut() throws {
         try runOMSWalletOperation(.walletSignOut) {
-            _ = try clearSession(clearOidcRedirectAuth: true)
+            try clearSession()
         }
     }
 
     /// Signs out and returns the session of the sign-in that starts now, taken in the same step, so
     /// that only one of two overlapping starts is current.
     func beginSignIn() throws -> SessionState {
-        guard let session = try clearSession(clearOidcRedirectAuth: true) else {
-            throw OMSWalletError.sessionMissing()
-        }
-        return session
+        try clearSession()
     }
 
-    /// Signs out, and returns the session that follows, or `nil`, doing nothing, when
-    /// `requiredSession` is no longer current.
+    /// Signs out, including a pending redirect, and returns the session that follows.
     @discardableResult
-    func clearSession(
-        clearOidcRedirectAuth: Bool,
-        requiredSession: SessionState? = nil
-    ) throws -> SessionState? {
-        let clearState = {
+    func clearSession() throws -> SessionState {
+        try withSessionLock {
             do {
-                return try self.withSessionLock { () -> SessionState? in
-                    if let requiredSession, (try? self.requireCurrentSession(requiredSession)) == nil {
-                        return nil
-                    }
-                    try self.signOutLocked()
-                    return self.current
-                }
+                try signOutLocked()
             } catch {
                 throw OMSWalletError.storageError(
                     message: "Wallet session cleanup failed.",
                     underlyingError: error
                 )
             }
-        }
-        guard clearOidcRedirectAuth else {
-            return try clearState()
-        }
-        return try withSessionLock {
-            guard let session = try clearState() else {
-                return nil
-            }
+            let session = current
             do {
                 try oidcRedirectAuthStore.clear()
             } catch {

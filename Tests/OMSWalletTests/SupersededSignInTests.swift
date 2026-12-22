@@ -194,3 +194,56 @@ func TestSignInOvertakenAsItStartsFails(_ method: SignInMethod) async throws {
     #expect(fixture.oidcRedirectAuthStore.pending == nil)
     await #expect(throws: OMSWalletError.self) { try await client.completeEmailAuth(code: "123456") }
 }
+
+@Test(arguments: SignInMethod.allCases)
+func TestFailedSignInKeepsWhatAnotherProcessStored(_ method: SignInMethod) async throws {
+    let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
+    let client = fixture.client
+    try fixture.transport.enqueueCommit(verifier: "verifier", challenge: "challenge")
+    let completion = fixture.transport.holdNextResponse(for: WaasAPI.CompleteAuth.urlPath)
+    // An answer that cannot be verified ends the attempt of every method.
+    fixture.transport.enqueueTransportError(
+        WebRPCTransportError(message: WalletImportAttestationError.transportPrefix + "no document"),
+        for: WaasAPI.CompleteAuth.urlPath
+    )
+    var redirectCallback = ""
+    if method == .redirect {
+        let started = try await client.startOIDCRedirectAuth(provider: testOIDCProvider)
+        redirectCallback = "omsclientswiftdemo://auth/callback?code=auth-code&state=\(try oidcState(started))"
+    }
+    let signIn = Task { [redirectCallback] in
+        switch method {
+        case .email:
+            try await client.startEmailAuth(email: "user@example.com")
+            _ = try await client.completeEmailAuth(code: "123456")
+        case .idToken:
+            try await signInWithIdToken(client)
+        case .redirect:
+            _ = try await client.handleOIDCRedirectCallback(redirectCallback)
+        case .guest:
+            _ = try await client.signInAsGuest()
+        }
+    }
+    await completion.waitForRequest()
+
+    // Another process sharing the keychain signs in to an account.
+    fixture.signer.replaceKey(credentialId: "0xnewer-sign-in")
+    let newer = StorableCredentials(
+        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-newer"),
+        signerCredentialId: "0xnewer-sign-in",
+        alg: fixture.signer.alg,
+        expiresAt: "2099-01-01T00:00:00Z",
+        auth: .email(OMSWalletEmailSessionAuth(email: "newer@example.com")),
+        expiryBounds: testExpiryBounds
+    )
+    try fixture.keychain.set(
+        try newer.jsonString(),
+        forKey: Constants.credentialsStorageKey(environment: fixture.environment, scope: fixture.projectId)
+    )
+    completion.open()
+
+    await #expect(throws: OMSWalletError.self) { try await signIn.value }
+    #expect(client.session == nil)
+    #expect(try fixture.storedCredentials()?.signerCredentialId == "0xnewer-sign-in")
+    #expect(fixture.signer.hasStoredCredential)
+}

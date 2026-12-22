@@ -191,6 +191,7 @@ extension WalletClient {
     //
     //   end                 stored record   signing keys                             reported
     //   sign-out            deleted         the main key; the guest key if upgraded  signed out
+    //   failed sign-in      its own only    its own, unless a guest's                signed out
     //   expiry, rejection   kept            the session's own; a guest key if        expired
     //                                       upgraded
     //   replaced elsewhere  left            left                                     expired or
@@ -202,6 +203,16 @@ extension WalletClient {
     func signOutLocked() throws {
         try credentialSession.clear(clearGuestKey: current.signerSlot == .guest && isUpgradedGuestLocked)
         replaceSessionLocked(reporting: .signedOut)
+    }
+
+    /// Ends a sign-in that failed, unless a newer sign-in or sign-out already replaced it.
+    /// `credentialId` is the key the attempt went on with, `nil` before it had one.
+    func abandonSignIn(_ session: SessionState, signedWith credentialId: String?) {
+        try? withSessionLock {
+            try requireCurrentSession(session)
+            try credentialSession.discardSignIn(signedWith: credentialId, slot: session.signerSlot)
+            replaceSessionLocked(reporting: .signedOut)
+        }
     }
 
     /// Ends a session that expired or whose credential WaaS rejected, reporting `session`. Returns

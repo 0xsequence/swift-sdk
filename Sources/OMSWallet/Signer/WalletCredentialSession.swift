@@ -187,6 +187,26 @@ final class WalletCredentialSession: @unchecked Sendable {
         }
     }
 
+    /// Deletes what a failed sign-in left: the stored session and, unless it is a guest's, the key
+    /// `credentialId` it went on with (the main key when it failed before it had one). A session
+    /// another sign-in sharing the keychain stored since stays, as does a key that replaced it.
+    func discardSignIn(signedWith credentialId: String?, slot: SignerSlot) throws {
+        try withLock {
+            if let stored = try record(),
+               stored.signerCredentialId.lowercased() != credentialId?.lowercased() {
+                return
+            }
+            if slot == .main {
+                if let credentialId {
+                    try mainSigner.clear(ifCredentialId: credentialId)
+                } else {
+                    try mainSigner.clear()
+                }
+            }
+            try keychain.delete(forKey: credentialsStorageKey)
+        }
+    }
+
     /// Deletes the main key and the stored session. The guest key is deleted only with
     /// `clearGuestKey`.
     func clear(clearGuestKey: Bool = false) throws {

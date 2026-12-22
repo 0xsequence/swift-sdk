@@ -27,6 +27,7 @@ extension WalletClient {
                 try requireCurrentSession(signIn)
                 signIn.signerSlot = .guest
             }
+            var signerCredentialId: String?
             do {
                 let record: WalletCredentialSession.GuestRecord?
                 do {
@@ -34,7 +35,8 @@ extension WalletClient {
                 } catch {
                     throw OMSWalletError.storageError(message: "Guest account read failed.", underlyingError: error)
                 }
-                let (response, expiryBounds, signerCredentialId) = try await authenticateGuest(createsKey: true)
+                let (response, expiryBounds, guestCredentialId) = try await authenticateGuest(createsKey: true)
+                signerCredentialId = guestCredentialId
                 guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
                     throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
                 }
@@ -44,7 +46,7 @@ extension WalletClient {
                         expiresAt: response.credential.expiresAt,
                         auth: .guest,
                         expiryBounds: expiryBounds,
-                        signerCredentialId: signerCredentialId,
+                        signerCredentialId: guestCredentialId,
                         lastReadAt: currentDate()
                     ))
                 }
@@ -73,7 +75,7 @@ extension WalletClient {
                 return result
             } catch {
                 // The guest key stays: it is the guest's only way back to its wallet.
-                clearSessionIfStillCurrent(signIn)
+                abandonSignIn(signIn, signedWith: signerCredentialId)
                 throw error
             }
         }
@@ -88,7 +90,7 @@ extension WalletClient {
             // With the guest key in use and no wallet yet, a guest sign-in is still under way.
             let isGuestSignIn = withSessionLock { current.signerSlot == .guest && current.wallet == nil }
             if sessionAuth?.isGuest == true || isGuestSignIn {
-                try clearSession(clearOidcRedirectAuth: true)
+                try clearSession()
             }
             do {
                 // A session upgraded from a guest may still be waiting to be restored.

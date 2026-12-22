@@ -45,7 +45,7 @@ extension WalletClient {
                     ))
                 }
             } catch {
-                clearSessionIfStillCurrent(signIn)
+                abandonSignIn(signIn, signedWith: nil)
                 throw error
             }
         }
@@ -78,7 +78,7 @@ extension WalletClient {
                 // The answer may already be used when the response cannot be verified, so a retry
                 // must restart sign-in. A wrong code keeps the attempt.
                 if toOMSWalletError(error, operation: .walletCompleteEmailAuth).code == .attestationVerificationFailed {
-                    clearSessionIfStillCurrent(signIn)
+                    abandonSignIn(signIn, signedWith: pending.signerCredentialId)
                 }
                 throw emailCodeError(error, operation: .walletCompleteEmailAuth, startCall: "startEmailAuth(email:)")
             }
@@ -117,6 +117,7 @@ extension WalletClient {
         try await runOMSWalletOperation(.walletSignInWithOidcIdToken) {
             let validatedSessionLifetimeSeconds = try requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
             let signIn = try beginSignIn()
+            var signerCredentialId: String?
 
             do {
                 let expiresAt = try OidcIdToken.expiresAtEpochSeconds(idToken)
@@ -136,7 +137,7 @@ extension WalletClient {
                 }
 
                 // The key the sign-in goes on with. A superseded one fails its session check later.
-                let signerCredentialId = try withSessionLock {
+                signerCredentialId = try withSessionLock {
                     current === signIn ? try signer.credentialId() : nil
                 }
                 let (auth, expiryBounds) = try await confirmOidcIdTokenSignIn(
@@ -161,7 +162,7 @@ extension WalletClient {
             } catch let error as CancellationError {
                 throw error
             } catch {
-                clearSessionIfStillCurrent(signIn)
+                abandonSignIn(signIn, signedWith: signerCredentialId)
                 throw error
             }
         }
@@ -253,9 +254,11 @@ extension WalletClient {
         let previousSessionEmail = isLink ? nil : reauthenticationSessionEmail()
         let signIn = try isLink ? withSessionLock { current } : beginSignIn()
         var pendingAuth: PendingOIDCRedirectAuth?
+        var startedWith: String?
 
         do {
             let signerCredentialId = try signer.credentialId()
+            startedWith = signerCredentialId
             let authMode = provider.authMode
             let response = try await authClient.commitVerifier(
                 CommitVerifierRequest(
@@ -331,10 +334,7 @@ extension WalletClient {
                 clearPendingOIDCRedirectAuthBestEffort(pendingAuth)
             }
             if !isLink {
-                _ = try? clearSession(
-                    clearOidcRedirectAuth: false,
-                    requiredSession: signIn
-                )
+                abandonSignIn(signIn, signedWith: startedWith)
             }
             throw error
         }
@@ -450,7 +450,7 @@ extension WalletClient {
                     requiredSession: callbackSession
                 )
             } catch {
-                clearSessionIfStillCurrent(callbackSession)
+                abandonSignIn(callbackSession, signedWith: pending.signerCredentialId)
                 throw error
             }
 
@@ -627,7 +627,7 @@ extension WalletClient {
         requiredSession: SessionState
     ) async throws -> CompleteAuthResult {
         guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
-            clearSessionIfStillCurrent(requiredSession)
+            abandonSignIn(requiredSession, signedWith: signerCredentialId)
             throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
         }
         try withSessionLock {
@@ -642,7 +642,7 @@ extension WalletClient {
             ))
         }
 
-        let (wallets, claimableWallets) = try await signOutOnFailure(requiredSession) {
+        let (wallets, claimableWallets) = try await abandonOnFailure(requiredSession, signedWith: signerCredentialId) {
             (
                 try await walletsFromAuthResponse(response),
                 try claimableWalletsFromAuthResponse(response)
@@ -680,7 +680,7 @@ extension WalletClient {
         } else {
             activation = .create(walletType, reference: nil)
         }
-        let activated = try await signOutOnFailure(requiredSession) {
+        let activated = try await abandonOnFailure(requiredSession, signedWith: signerCredentialId) {
             try await activate(activation, in: requiredSession)
         }
 
@@ -764,9 +764,10 @@ extension WalletClient {
         }
     }
 
-    /// Signs `session` out when `operation` fails.
-    private func signOutOnFailure<T>(
+    /// Ends the sign-in when `operation` fails, except by being cancelled.
+    private func abandonOnFailure<T>(
         _ session: SessionState,
+        signedWith credentialId: String?,
         _ operation: () async throws -> T
     ) async throws -> T {
         do {
@@ -774,15 +775,9 @@ extension WalletClient {
         } catch let error as CancellationError {
             throw error
         } catch {
-            clearSessionIfStillCurrent(session)
+            abandonSignIn(session, signedWith: credentialId)
             throw error
         }
-    }
-
-    /// Clears the session after a failed auth attempt, unless a newer sign-in or sign-out has
-    /// already replaced the session this attempt started from.
-    func clearSessionIfStillCurrent(_ requiredSession: SessionState) {
-        _ = try? clearSession(clearOidcRedirectAuth: true, requiredSession: requiredSession)
     }
 
     /// Activates an existing wallet by its wallet ID and persists the wallet and signer metadata to
