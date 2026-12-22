@@ -939,6 +939,13 @@ extension WalletClient {
                        self._sessionRevision != requiredSessionRevision {
                         return false
                     }
+                    // The guest key outlives a guest session: it is the guest's only way back in.
+                    // Once the guest was upgraded it is an ordinary session key, and goes with it.
+                    let clearGuestKey = self.credentialSession.slot == .guest
+                        && self.sessionAuth.map { !$0.isGuest } == true
+                    // Before any state changes: a sign-out that fails leaves the session as it was,
+                    // with its expiry timer.
+                    try self.credentialSession.clear(clearGuestKey: clearGuestKey)
                     self._sessionRevision += 1
                     self._sessionSignerCredentialId = nil
                     self._lastCredentialRefreshAt = nil
@@ -957,14 +964,9 @@ extension WalletClient {
                     self._cancelDeferredRestore?()
                     self._cancelDeferredRestore = nil
                     self.activePendingWalletSelection = nil
-                    // The guest key outlives a guest session: it is the guest's only way back in.
-                    // Once the guest was upgraded it is an ordinary session key, and goes with it.
-                    let clearGuestKey = self.credentialSession.slot == .guest
-                        && self.sessionAuth.map { !$0.isGuest } == true
                     self._guestReauthentication?.cancel()
                     self._guestReauthentication = nil
                     self._pendingEmailLink = nil
-                    try self.credentialSession.clear(clearGuestKey: clearGuestKey)
                     self.activeWallet = nil
                     self.verifier = ""
                     self.challenge = ""

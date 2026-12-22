@@ -612,6 +612,53 @@ private func waitForExpiredSession(
     #expect(try fixture.storedCredentials()?.wallet.id == wallet.id)
 }
 
+@Test @MainActor func TestWalletFailedSignOutKeepsTheSessionAndItsExpiryTimer() async throws {
+    let now = LockedBox(Date(timeIntervalSince1970: 1_767_225_599.5))
+    let fixture = makeMockWalletClient(
+        currentDate: { now.withValue { $0 } }
+    )
+    let wallet = testWallet(id: "wallet-sign-out", address: "0x2222222222222222222222222222222222222222")
+    let credential = WaasCredentialInfo(
+        credentialId: "0xcredential",
+        type: .direct,
+        expiresAt: "2026-01-01T00:00:00Z",
+        isCaller: true
+    )
+    try fixture.transport.enqueue(
+        completeAuthResponse(wallets: [wallet], credential: credential),
+        for: WaasAPI.CompleteAuth.urlPath
+    )
+    try fixture.transport.enqueue(
+        UseWalletResponse(wallet: wallet),
+        for: WaasAPI.UseWallet.urlPath
+    )
+    fixture.transport.enqueueRawHTTPError(
+        statusCode: 400,
+        body: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8),
+        for: WaasAPI.GetCredential.urlPath
+    )
+
+    var changes: [OMSWalletSessionChangeEvent] = []
+    let observation = fixture.client.addSessionChangeObserver { event in
+        changes.append(event)
+    }
+    defer { observation.cancel() }
+
+    _ = try await fixture.client.completeEmailAuth(code: "123456")
+
+    fixture.signer.isLocked = true
+    #expect(throws: OMSWalletError.self) { try fixture.client.signOut() }
+    fixture.signer.isLocked = false
+    #expect(fixture.client.activeWallet?.id == wallet.id)
+
+    now.withValue { $0 = Date(timeIntervalSince1970: 1_767_225_601) }
+    let expiredEvent = try await waitForExpiredSession { changes.last?.expiredSession }
+
+    #expect(expiredEvent?.wallet?.id == wallet.id)
+    #expect(changes.map(\.name) == ["signedIn", "expired"])
+    #expect(fixture.client.session == nil)
+}
+
 @Test func TestWalletCompleteEmailAuthFetchesPaginatedWallets() async throws {
     let fixture = makeMockWalletClient()
     let firstWallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
