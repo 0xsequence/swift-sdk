@@ -649,6 +649,84 @@ func TestGuestUpgradeWaitsForARenewalUnderWay(renewalFails: Bool) async throws {
     #expect(client.session == nil)
 }
 
+// MARK: - Guest renewal after an upgrade whose outcome is unknown
+
+/// Why the check of the upgrade, made before the guest would sign in again, gets no answer.
+enum UpgradeCheck: CaseIterable, Sendable {
+    case answersUpgraded, answersNotUpgraded, credentialEnded, fails
+}
+
+@Test(arguments: UpgradeCheck.allCases)
+func TestGuestRenewalChecksAnUnsettledUpgradeBeforeSigningIn(_ check: UpgradeCheck) async throws {
+    let fixture = makeFakeWaasClient()
+    let client = fixture.client
+    let wallet = try await guestLinkingAnEmail(fixture)
+    let committed = check == .answersUpgraded || check == .fails
+    if committed {
+        fixture.waas.loseAnswer(.transport(.timedOut), for: WaasAPI.LinkAndSwitchAccount.urlPath)
+    } else {
+        fixture.waas.inject(503, name: "Unavailable", code: 0, for: WaasAPI.LinkAndSwitchAccount.urlPath)
+    }
+    // The check right after the lost answer cannot reach WaaS.
+    fixture.waas.failUseWallet(wallet.id, .transport(.notConnectedToInternet))
+    #expect(await captureOMSError { try await client.completeEmailLink(code: FakeWaas.emailCode) } != nil)
+    #expect(client.session?.auth.isGuest == true)
+    let signIns = fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath)
+    if check == .credentialEnded {
+        fixture.waas.expireCredential("0xguest-key")
+    }
+    if check == .fails {
+        fixture.waas.failUseWallet(wallet.id, .transport(.notConnectedToInternet))
+    }
+
+    let renewal = try startGuestRenewal(client)
+
+    switch check {
+    case .answersUpgraded:
+        #expect(await renewal.value)
+        #expect(fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath) == signIns)
+        try await expectUpgraded(fixture)
+    case .answersNotUpgraded, .credentialEnded:
+        #expect(await renewal.value)
+        #expect(fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath) == signIns + 1)
+        #expect(client.session?.auth.isGuest == true)
+        _ = try await client.signMessage(network: .polygon, message: "guest")
+    case .fails:
+        #expect(await renewal.value == false)
+        #expect(fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath) == signIns)
+        #expect(client.session == nil)
+        #expect(fixture.guestSigner.hasStoredCredential)
+    }
+}
+
+@Test func TestGuestRenewalKeepsAnUpgradeThatStandsWhenBindingASwitchedWalletFails() async throws {
+    let fixture = makeFakeWaasClient()
+    let client = fixture.client
+    let (active, other) = try await guestWithTwoWallets(fixture)
+    let otherWallet = try #require(try await client.listWallets().first { $0.id == other })
+    try await client.startEmailLink(email: "user@example.com")
+    fixture.waas.loseAnswer(.transport(.timedOut), for: WaasAPI.LinkAndSwitchAccount.urlPath)
+    fixture.waas.failUseWallet(active, .transport(.notConnectedToInternet))
+    #expect(await captureOMSError { try await client.completeEmailLink(code: FakeWaas.emailCode) } != nil)
+    let held = fixture.waas.hold(WaasAPI.ListAccounts.urlPath)
+    let renewal = try startGuestRenewal(client)
+    let isChecking = LockedBox(false)
+    Task {
+        await held.waitForRequest()
+        isChecking.withValue { $0 = true }
+    }
+    try await waitUntil { isChecking.withValue { $0 } }
+
+    try client.commitWallet(otherWallet, to: client.current)
+    for _ in 0..<3 {
+        fixture.waas.failUseWallet(other, .status(503, name: "Unavailable", code: 0))
+    }
+    held.release()
+
+    #expect(await renewal.value)
+    #expect(client.session?.auth.email == "user@example.com")
+}
+
 // MARK: - Linked accounts
 
 @Test func TestGuestUpgradesByLinkingAnEmail() async throws {

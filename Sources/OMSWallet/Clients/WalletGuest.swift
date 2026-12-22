@@ -243,6 +243,24 @@ extension WalletClient {
         return try await renewal.sharedValue
     }
 
+    /// Signs the guest in again, unless an upgrade whose answer was lost made its key the account's,
+    /// which a guest sign-in would take back. Returns whether the session continues.
+    private func renewWithGuestKey(_ session: SessionState) async -> Bool {
+        if let upgrade = withSessionLock({ session.unsettledGuestUpgrade }) {
+            do {
+                if try await settleGuestUpgrade(upgrade) {
+                    return true
+                }
+            } catch where isCredentialRejectedByServer(error) {
+                // An upgraded key would have a fresh credential.
+            } catch {
+                // The upgrade stands when only binding the wallet failed afterwards.
+                return withSessionLock { current === session && sessionAuth?.isGuest == false }
+            }
+        }
+        return (try? await refreshGuestSession(bindingOwnedWallets: false)) != nil
+    }
+
     /// A session that cannot continue ends before the next guest link can start, so this never ends
     /// a session that link made.
     private func renewGuestSession(_ session: SessionState) async -> Bool {
@@ -259,7 +277,7 @@ extension WalletClient {
             return (try? sessionSignerMatchesLocked(credentialId)) == true
         }
         if !isUpgraded, keyMatches {
-            continued = (try? await refreshGuestSession(bindingOwnedWallets: false)) != nil
+            continued = await renewWithGuestKey(session)
         }
         withSessionLock {
             guard current === session else {

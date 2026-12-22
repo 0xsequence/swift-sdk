@@ -425,7 +425,7 @@ extension WalletClient {
     /// Asks WaaS whose key signs this session, after an upgrade whose answer was lost, and finishes
     /// the upgrade if it is the account's. Returns whether it is. The requests are attested like
     /// the upgrade itself: believing a false answer would end with the guest key deleted.
-    private func settleGuestUpgrade(_ upgrade: UnsettledGuestUpgrade) async throws -> Bool {
+    func settleGuestUpgrade(_ upgrade: UnsettledGuestUpgrade) async throws -> Bool {
         let walletId = self.walletId
         _ = try await authClient.useWallet(UseWalletRequest(walletId: walletId))
         var caller: WaasGenerated.Account?
