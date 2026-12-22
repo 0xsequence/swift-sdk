@@ -412,3 +412,53 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     try await Task.sleep(nanoseconds: 100_000_000)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/SignMessage") == 0)
 }
+
+enum SessionEndWhileQueued: CaseIterable {
+    case signOut, serverRejection, keyReplacedElsewhere
+}
+
+@Test(arguments: SessionEndWhileQueued.allCases)
+func TestRequestStillQueuedWhenItsSessionEndsIsNotSent(_ end: SessionEndWhileQueued) async throws {
+    let fixture = makeMockWalletClient()
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    if end == .serverRejection {
+        fixture.transport.enqueueRawHTTPError(
+            statusCode: 400,
+            body: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8),
+            for: WaasAPI.SignMessage.urlPath
+        )
+    } else {
+        try fixture.transport.enqueue(SignMessageResponse(signature: "0xsigned"), for: WaasAPI.SignMessage.urlPath)
+    }
+    try fixture.transport.enqueue(SignMessageResponse(signature: "0xqueued"), for: WaasAPI.SignMessage.urlPath)
+    let held = fixture.transport.holdNextResponse(for: WaasAPI.SignMessage.urlPath)
+    let client = fixture.client
+    let sent = Task { try await client.signMessage(network: .polygon, message: "sent") }
+    await held.waitForRequest()
+    let queued = Task { try await client.signMessage(network: .polygon, message: "queued") }
+    while !client.signedRequestGate.hasWaiters {
+        await Task.yield()
+    }
+
+    switch end {
+    case .signOut:
+        try client.signOut()
+    case .serverRejection:
+        break
+    case .keyReplacedElsewhere:
+        fixture.signer.replaceKey(credentialId: "0xnewer-sign-in")
+    }
+    held.open()
+
+    let error = await #expect(throws: OMSWalletError.self) { try await queued.value }
+    #expect(error?.code == (end == .serverRejection ? .sessionExpired : .sessionMissing))
+    #expect(error?.operation == .walletSignMessage)
+    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 1)
+    #expect(fixture.signer.hasStoredCredential == (end == .keyReplacedElsewhere))
+    // The request already sent keeps its own answer.
+    if end == .serverRejection {
+        await #expect(throws: OMSWalletError.self) { try await sent.value }
+    } else {
+        #expect(try await sent.value == "0xsigned")
+    }
+}

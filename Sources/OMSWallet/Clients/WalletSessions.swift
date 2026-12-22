@@ -470,6 +470,25 @@ extension WalletClient {
         return try signer.credentialId().lowercased() == credentialId.lowercased()
     }
 
+    /// How the session of `revision` ended: expired or signed out. Also `signedOut` when the signer
+    /// no longer holds `credentialId`, because another sign-in sharing the keychain replaced it.
+    func sessionEnd(since revision: UInt64, signingWith credentialId: String?) -> SessionEndedBeforeSending? {
+        let end = withSessionLock { () -> SessionEndedBeforeSending? in
+            guard _sessionRevision != revision else {
+                return nil
+            }
+            return _latestExpiredChange == nil ? .signedOut : .expired
+        }
+        if let end {
+            return end
+        }
+        // A key that cannot be read is left for signing to report.
+        guard let credentialId, let matches = try? sessionSignerMatchesLocked(credentialId) else {
+            return nil
+        }
+        return matches ? nil : .signedOut
+    }
+
     /// Writes the record of this client's session. When the signer no longer holds the key the
     /// session signed in with, another sign-in sharing the keychain wrote its own record: this
     /// client's session ends instead, and nothing is written.

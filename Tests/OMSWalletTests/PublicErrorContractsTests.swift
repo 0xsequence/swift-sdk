@@ -508,13 +508,13 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
     }
     defer { observation.cancel() }
 
-    // Two calls are rejected while both are in flight; the session ends only once.
+    // The second call waits behind the first: the rejection ends both, and only the first is sent.
     let gate = fixture.transport.holdResponses(for: WaasAPI.SignMessage.urlPath)
     let client = fixture.client
     let first = Task { try await client.signMessage(network: .polygon, message: "first") }
     let second = Task { try await client.signMessage(network: .polygon, message: "second") }
-    for _ in 0..<40 where fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) < 2 {
-        try await Task.sleep(nanoseconds: 10_000_000)
+    while !client.signedRequestGate.hasWaiters {
+        await Task.yield()
     }
     gate.open()
 
@@ -534,7 +534,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
     try await Task.sleep(nanoseconds: 50_000_000)
 
     let events = changes.withValue { $0 }
-    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 2)
+    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 1)
     #expect(events.map(\.name) == ["expired"])
     #expect(events.last?.expiredSession?.wallet?.id == "wallet-main")
     #expect(fixture.client.session == nil)

@@ -449,6 +449,10 @@ public final class WalletClient: @unchecked Sendable {
             transport: SessionCredentialTransport(
                 base: client.transport,
                 gate: signedRequestGate,
+                sessionRevision: { [weak self] in self?.sessionRevisionSnapshot() ?? 0 },
+                sessionEnd: { [weak self] revision, credentialId in
+                    self?.sessionEnd(since: revision, signingWith: credentialId)
+                },
                 activeSessionRevision: { [weak self] in self?.activeWalletSessionRevision() },
                 onResponse: { [weak self] response, path, revision in
                     self?.handleSessionCredentialResponse(response, path: path, revision: revision)

@@ -317,6 +317,9 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
     }
 
     if let transportError = error as? WebRPCTransportError {
+        if let end = SessionEndedBeforeSending(rawValue: transportError.message) {
+            return toOMSWalletError(end.error, operation: operation)
+        }
         if let attestationMessage = transportError.attestationVerificationMessage {
             return OMSWalletError(
                 code: .attestationVerificationFailed,

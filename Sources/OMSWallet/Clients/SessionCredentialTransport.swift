@@ -83,6 +83,18 @@ struct RequestNotSentError: Error {
     let underlying: any Error
 }
 
+/// A request that was not sent because its session ended while it waited for its turn. The
+/// generated client keeps a transport error only as `WebRPCTransportError`, so the session error
+/// travels as its message.
+enum SessionEndedBeforeSending: String, CaseIterable {
+    case signedOut = "The wallet session ended before the request was sent"
+    case expired = "The wallet session expired before the request was sent"
+
+    var error: OMSWalletError {
+        self == .expired ? .sessionExpired() : .sessionMissing()
+    }
+}
+
 /// Tells the caller of a signed request whether it failed before being sent. The generated client
 /// keeps only a description of a transport's error, so `RequestNotSentError` cannot reach the
 /// caller as a type; `SessionCredentialTransport` records it here, in the caller's task.
@@ -238,6 +250,10 @@ struct SessionCredentialTransport: WebRPCTransport {
     /// Signs and sends one request; each call takes a fresh nonce.
     let base: any WebRPCTransport
     let gate: SignedRequestGate
+    /// The current session revision, which every sign-in, sign-out and end of a session changes.
+    var sessionRevision: @Sendable () -> UInt64 = { 0 }
+    /// Why a request made in `revision`, to be signed with `credentialId`, must no longer be sent.
+    var sessionEnd: @Sendable (_ revision: UInt64, _ credentialId: String?) -> SessionEndedBeforeSending? = { _, _ in nil }
     /// The session revision when a wallet session is active, or `nil` (for example during sign-in).
     let activeSessionRevision: @Sendable () -> UInt64?
     let onResponse: @Sendable (_ response: WebRPCHTTPResponse, _ path: String, _ revision: UInt64) -> Void
@@ -257,6 +273,8 @@ struct SessionCredentialTransport: WebRPCTransport {
         body: Data,
         headers: [String: String]
     ) async throws -> WebRPCHTTPResponse {
+        // Read now: the request belongs to the session it was made in, however long it waits.
+        let madeIn = sessionRevision()
         let attempt = SignedRequestAttempt(reportsSendStart: base is ReportsSendStart)
         let sendRecord = RequestSendRecord.current
         // An unstructured task, so the caller gets its result at the deadline, or at once when it is
@@ -265,7 +283,9 @@ struct SessionCredentialTransport: WebRPCTransport {
         // cancellation check).
         let send = Task {
             try await SignedRequestAttempt.$current.withValue(attempt) {
-                try await self.send(baseURL: baseURL, path: path, body: body, headers: headers, attempt: attempt)
+                try await self.send(
+                    baseURL: baseURL, path: path, body: body, headers: headers, attempt: attempt, madeIn: madeIn
+                )
             }
         }
         let deadlineSeconds = self.deadlineSeconds
@@ -310,10 +330,10 @@ struct SessionCredentialTransport: WebRPCTransport {
         path: String,
         body: Data,
         headers: [String: String],
-        attempt: SignedRequestAttempt
+        attempt: SignedRequestAttempt,
+        madeIn: UInt64
     ) async throws -> WebRPCHTTPResponse {
-        // Read before queueing; a request signed with a key that replaced it meanwhile is ordered
-        // with the old credential's, which WaaS no longer accepts anyway.
+        // Read before queueing: the key the request is to be signed with, and its queue.
         let signingCredentialId = self.signingCredentialId
         let credentialId = try await SignerWork.run { signingCredentialId() }
         try await gate.acquire(credentialId: credentialId)
@@ -325,6 +345,12 @@ struct SessionCredentialTransport: WebRPCTransport {
             record.recordFailedBeforeSending()
             gate.release(credentialId: credentialId)
             throw RequestNotSentError(underlying: CancellationError())
+        }
+        let sessionEnd = self.sessionEnd
+        if let end = try await SignerWork.run({ sessionEnd(madeIn, credentialId) }) {
+            RequestSendRecord.current?.recordFailedBeforeSending()
+            gate.release(credentialId: credentialId)
+            throw WebRPCTransportError(message: end.rawValue)
         }
         let revision = activeSessionRevision()
         var response: WebRPCHTTPResponse
@@ -350,10 +376,11 @@ struct SessionCredentialTransport: WebRPCTransport {
             gate.release(credentialId: credentialId)
             throw error
         }
-        gate.release(credentialId: credentialId)
+        // Before the next request gets its turn: this response may end the session.
         if let revision {
             onResponse(response, path, revision)
         }
+        gate.release(credentialId: credentialId)
         return response
     }
 
