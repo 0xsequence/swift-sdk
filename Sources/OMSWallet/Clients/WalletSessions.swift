@@ -415,6 +415,16 @@ extension WalletClient {
         )
     }
 
+    /// Makes `credentialId`, the key a sign-in sent `CompleteAuth` with, the session's. When another
+    /// process replaced it meanwhile, the sign-in ends and the newer key is kept.
+    func adoptSessionSignerLocked(_ credentialId: String?) throws {
+        guard let credentialId, try sessionSignerMatchesLocked(credentialId) else {
+            clearSessionWithReplacedSignerLocked()
+            throw OMSWalletError.sessionMissing()
+        }
+        _sessionSignerCredentialId = credentialId
+    }
+
     /// Ends this client's session in memory only. The keychain key and stored record are left
     /// alone: they belong to the session that replaced this one, or are already gone.
     private func clearSessionWithReplacedSignerLocked() {

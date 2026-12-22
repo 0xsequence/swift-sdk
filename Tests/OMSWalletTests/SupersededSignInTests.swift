@@ -36,6 +36,8 @@ private func signInWithIdToken(_ client: WalletClient) async throws {
     await completion.waitForRequest()
 
     try enqueueIdTokenSignIn(fixture, wallet: newerWallet)
+    // Each sign-in has a new key, so its requests do not wait behind the held one.
+    fixture.signer.replaceKey(credentialId: "0xnewer-credential")
     try await signInWithIdToken(client)
     completion.open()
     await #expect(throws: OMSWalletError.self) { try await first.value }
@@ -109,4 +111,51 @@ private func signInWithIdToken(_ client: WalletClient) async throws {
     #expect(client.session != nil)
     #expect(client.activeWallet?.id == "wallet-newer")
     #expect(fixture.transport.requestCount(for: WaasAPI.CompleteAuth.urlPath) == 1)
+}
+
+enum ReplacedDuringCompleteAuth: CaseIterable {
+    case email, idToken, guest
+}
+
+@Test(arguments: ReplacedDuringCompleteAuth.allCases)
+func TestSignInWhoseKeyIsReplacedDuringCompleteAuthKeepsTheNewerKey(_ method: ReplacedDuringCompleteAuth) async throws {
+    let fixture = makeMockWalletClient()
+    let client = fixture.client
+    let signer = method == .guest ? fixture.guestSigner : fixture.signer
+    let wallet = testWallet(id: "wallet-older", address: "0x2222222222222222222222222222222222222222")
+    try fixture.transport.enqueueCommit(verifier: "verifier", challenge: "challenge")
+    if method == .guest {
+        try fixture.transport.enqueue(
+            completeAuthResponse(identity: Identity(type: .device, sub: "device:key"), wallets: [wallet], email: nil),
+            for: WaasAPI.CompleteAuth.urlPath
+        )
+        try fixture.transport.enqueue(UseWalletResponse(wallet: wallet), for: WaasAPI.UseWallet.urlPath)
+    } else {
+        try fixture.transport.enqueueSignIn(wallet)
+    }
+    let completion = fixture.transport.holdNextResponse(for: WaasAPI.CompleteAuth.urlPath)
+    let signIn = Task {
+        switch method {
+        case .email:
+            try await client.startEmailAuth(email: "user@example.com")
+            try await client.completeEmailAuth(code: "123456")
+        case .idToken:
+            try await signInWithIdToken(client)
+        case .guest:
+            try await client.signInAsGuest()
+        }
+    }
+    await completion.waitForRequest()
+
+    // Another process sharing the keychain signs in.
+    signer.replaceKey(credentialId: "0xnewer-sign-in")
+    completion.open()
+
+    let error = await #expect(throws: OMSWalletError.self) { try await signIn.value }
+    #expect(error?.code == .sessionMissing)
+    #expect(client.session == nil)
+    #expect(try fixture.storedCredentials() == nil)
+    #expect(try signer.credentialId() == "0xnewer-sign-in")
+    #expect(signer.hasStoredCredential)
+    #expect(fixture.transport.requestCount(for: WaasAPI.UseWallet.urlPath) == 0)
 }

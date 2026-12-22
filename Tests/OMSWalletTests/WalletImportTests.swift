@@ -331,8 +331,6 @@ private func syntheticAttestationDocument(
         )
     )
     try await fixture.client.startEmailAuth(email: "user@example.com")
-    // The stubbed commit does not sign; a sent one creates the key `CompleteAuth` is signed with.
-    _ = try signer.credentialId()
 
     do {
         try await fixture.client.completeEmailAuth(code: "123456")

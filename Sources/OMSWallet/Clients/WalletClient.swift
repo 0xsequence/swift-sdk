@@ -3,6 +3,8 @@ import Foundation
 struct PendingEmailAuth: Sendable {
     let email: String
     let sessionLifetimeSeconds: UInt32
+    /// The key that committed the verifier.
+    let signerCredentialId: String
 }
 
 struct PendingEmailLink: Sendable {

@@ -200,9 +200,9 @@ func TestDiscardsStoredSessionsWithInvalidWallets(walletJSON: String) throws {
     // While the first completion is in flight, a second sign-in starts and completes.
     try fixture.transport.enqueueCommit(verifier: "newer-verifier", challenge: "newer-challenge")
     try fixture.transport.enqueueSignIn(newerWallet)
-    try await fixture.client.startEmailAuth(email: "newer@example.com")
     // Each sign-in has a new key, so its requests do not wait behind the held one.
     fixture.signer.replaceKey(credentialId: "0xnewer-credential")
+    try await fixture.client.startEmailAuth(email: "newer@example.com")
     _ = try await fixture.client.completeEmailAuth(code: "654321")
     held.open()
 
