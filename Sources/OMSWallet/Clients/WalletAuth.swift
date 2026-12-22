@@ -128,29 +128,19 @@ extension WalletClient {
 
             do {
                 let expiresAt = try OidcIdToken.expiresAtEpochSeconds(idToken)
-                let response = try await SignedRequestAttempt.$createsKey.withValue(true) {
-                    try await authClient.commitVerifier(
-                        CommitVerifierRequest(
-                            identityType: .oidc,
-                            authMode: .idToken,
-                            metadata: [
-                                "iss": issuer,
-                                "aud": audience,
-                                "exp": String(expiresAt)
-                            ],
-                            handle: OidcIdToken.handleHash(idToken)
-                        )
+                let (commitment, committedWith) = try await commitSignInVerifier(
+                    idTokenCommitRequest(idToken, issuer: issuer, audience: audience, expiresAt: expiresAt),
+                    in: signIn
+                )
+                signerCredentialId = committedWith
+                let (auth, expiryBounds) = try await sendCompleteAuth(
+                    CompleteAuthRequest(
+                        identityType: .oidc,
+                        authMode: .idToken,
+                        verifier: commitment.verifier,
+                        answer: idToken,
+                        lifetime: validatedSessionLifetimeSeconds
                     )
-                }
-
-                // The key the sign-in goes on with. A superseded one fails its session check later.
-                signerCredentialId = try withSessionLock {
-                    current === signIn ? try signer.credentialId() : nil
-                }
-                let (auth, expiryBounds) = try await confirmOidcIdTokenSignIn(
-                    idToken: idToken,
-                    verifier: response.verifier,
-                    sessionLifetimeSeconds: validatedSessionLifetimeSeconds
                 )
                 return try await completeWalletAuth(
                     auth,
@@ -582,20 +572,26 @@ extension WalletClient {
         }
     }
 
-    private func confirmOidcIdTokenSignIn(
-        idToken: String,
-        verifier: String,
-        sessionLifetimeSeconds: UInt32
-    ) async throws -> (CompleteAuthResponse, SessionExpiryBounds?) {
-        let params = CompleteAuthRequest(
-            identityType: IdentityType.oidc,
-            authMode: AuthMode.idToken,
-            verifier: verifier,
-            answer: idToken,
-            lifetime: sessionLifetimeSeconds
+    /// The request that commits an ID token, to sign in with it or with `purpose` `.link` to link
+    /// its identity.
+    func idTokenCommitRequest(
+        _ idToken: String,
+        issuer: String,
+        audience: String,
+        expiresAt: Int64,
+        purpose: WaasGenerated.AuthPurpose? = nil
+    ) -> CommitVerifierRequest {
+        CommitVerifierRequest(
+            identityType: .oidc,
+            authMode: .idToken,
+            metadata: [
+                "iss": issuer,
+                "aud": audience,
+                "exp": String(expiresAt)
+            ],
+            handle: OidcIdToken.handleHash(idToken),
+            purpose: purpose
         )
-
-        return try await sendCompleteAuth(params)
     }
 
     /// Sends `CompleteAuth` and derives the session's expiry bounds from the exchange (`nil` when

@@ -122,17 +122,7 @@ extension WalletClient {
             let walletIds = try await linkWalletIds()
             let session = withSessionLock { current }
             let commitment = try await authClient.commitVerifier(
-                CommitVerifierRequest(
-                    identityType: .oidc,
-                    authMode: .idToken,
-                    metadata: [
-                        "iss": issuer,
-                        "aud": audience,
-                        "exp": String(expiresAt)
-                    ],
-                    handle: OidcIdToken.handleHash(idToken),
-                    purpose: .link
-                )
+                idTokenCommitRequest(idToken, issuer: issuer, audience: audience, expiresAt: expiresAt, purpose: .link)
             )
             try requireCurrentSession(session)
             try await linkAccount(
