@@ -610,6 +610,7 @@ public final class WalletClient: @unchecked Sendable {
     }
 
     func requireActiveWalletId() async throws -> String {
+        let calledFor = self.walletId
         try await refreshLocallyExpiredSession()
         if expireCurrentSessionIfNeeded() {
             throw OMSWalletError.sessionExpired()
@@ -617,6 +618,10 @@ public final class WalletClient: @unchecked Sendable {
         let walletId = self.walletId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !walletId.isEmpty else {
             throw OMSWalletError.sessionMissing()
+        }
+        // The call is for the wallet that was active before the refresh, not one switched to meanwhile.
+        guard self.walletId == calledFor else {
+            throw OMSWalletError(code: .sessionMissing, message: "Active wallet session changed")
         }
         return walletId
     }

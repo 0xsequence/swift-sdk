@@ -137,6 +137,32 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
 }
 
+@Test @MainActor func TestLocallyExpiredOperationDoesNotUseAWalletSwitchedToDuringTheRefresh() async throws {
+    let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
+    activateTestSession(
+        fixture,
+        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-first"),
+        expiresAt: "2026-01-01T00:00:00Z"
+    )
+    let gate = fixture.transport.holdResponses(for: WaasAPI.GetCredential.urlPath)
+    try fixture.transport.enqueue(
+        credentialResponse(expiresAt: "2026-01-11T00:00:00Z"),
+        for: WaasAPI.GetCredential.urlPath
+    )
+    try fixture.transport.enqueue(SignMessageResponse(signature: "0xsigned"), for: WaasAPI.SignMessage.urlPath)
+    let client = fixture.client
+
+    let sign = Task { try await client.signMessage(network: .polygon, message: "hello") }
+    try await waitUntil { fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1 }
+    client.activeWallet = activeTestWallet("0x2222222222222222222222222222222222222222", id: "wallet-second")
+    gate.open()
+
+    let error = await #expect(throws: OMSWalletError.self) { try await sign.value }
+    #expect(error?.code == .sessionMissing)
+    #expect(error?.operation == .walletSignMessage)
+    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 0)
+}
+
 @Test func TestLocallyExpiredOperationThrowsNetworkErrorAndKeepsSessionWhenRefreshIsUnavailable() async throws {
     let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
     activateTestSession(
