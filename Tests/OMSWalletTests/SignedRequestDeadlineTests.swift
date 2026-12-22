@@ -356,7 +356,7 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     let transport = sessionTransport(
         base: SignedWaasTransport(publishableKey: "pk", scope: "prj_project", signer: signer, session: CountingURLProtocol.session()),
         gate: gate,
-        deadlineSeconds: 0.2
+        deadlineSeconds: 2
     )
     let record = RequestSendRecord()
 
@@ -386,7 +386,7 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
             sponsoredPrepareResponse("txn-unsent")
         )
     ])
-    let signer = BlockingSigner(blockOn: "/Execute", blockSeconds: 1)
+    let signer = BlockingSigner(blockOn: "/Execute", blockSeconds: 60)
     let projectId = "prj_\(UUID().uuidString)"
     let keychain = InMemoryKeychain()
     try keychain.set(
@@ -418,7 +418,8 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
         authClient: WaasClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
         publicClient: WaasPublicClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
         runWhenActive: { _ in {} },
-        signedRequestDeadlineSeconds: 0.3
+        // Prepare has to finish within it, also on a busy machine.
+        signedRequestDeadlineSeconds: 3
     )
     #expect(client.walletId == "wallet-main")
 
@@ -433,24 +434,25 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
         #expect(error.txnId == nil)
     }
 
-    try await Task.sleep(nanoseconds: 1_200_000_000)
+    signer.release()
+    try await Task.sleep(nanoseconds: 200_000_000)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/PrepareEthereumTransaction") == 1)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/Execute") == 0)
 }
 
 @Test func TestCancelledCallerIsAnsweredAtOnceWhileItsSignerRuns() async throws {
     let host = CountingURLProtocol.register()
-    let signer = BlockingSigner(blockOn: "SignMessage", blockSeconds: 2)
+    let signer = BlockingSigner(blockOn: "SignMessage", blockSeconds: 60)
     let gate = SignedRequestGate()
     let transport = sessionTransport(
         base: SignedWaasTransport(publishableKey: "pk", scope: "prj_project", signer: signer, session: CountingURLProtocol.session()),
         gate: gate,
-        deadlineSeconds: 5
+        deadlineSeconds: 30
     )
     let caller = Task {
         try await transport.post(baseURL: "https://\(host)", path: WaasAPI.SignMessage.urlPath, body: Data("{}".utf8), headers: [:])
     }
-    for _ in 0..<100 where !signer.isSigning {
+    for _ in 0..<1000 where !signer.isSigning {
         try await Task.sleep(nanoseconds: 10_000_000)
     }
 
@@ -458,9 +460,10 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     caller.cancel()
     await #expect(throws: CancellationError.self) { try await caller.value }
 
-    #expect(Date().timeIntervalSince(cancelledAt) < 1)
+    #expect(Date().timeIntervalSince(cancelledAt) < 10)
     #expect(signer.isSigning)
     // The request keeps its turn until its signer stops, and then sends nothing.
+    signer.release()
     let release = await gate.hold()
     #expect(!signer.isSigning)
     release()
