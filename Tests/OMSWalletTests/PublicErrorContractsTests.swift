@@ -352,7 +352,7 @@ func TestPublicErrorContractsEmailCodeRefusals(
         )
     )
 
-    selectionFixture.client.activePendingWalletSelection = nil
+    try selectionFixture.client.signOut()
     await expectPublicError(
         try await pendingSelection.createAndSelectWallet(),
         equals: error(

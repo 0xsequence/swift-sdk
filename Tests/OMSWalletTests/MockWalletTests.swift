@@ -3125,7 +3125,11 @@ func seedSession(
 /// Makes `wallet` the session's active wallet while one of its requests is in flight, which a
 /// wallet activation cannot do at a chosen moment: its own request queues behind that one.
 func switchTestWallet(_ client: WalletClient, to wallet: Wallet) {
-    client.activeWallet = wallet
+    client.withSessionLock {
+        if case .active(let signedIn, _) = client.current.phase {
+            client.current.phase = .active(signedIn, wallet)
+        }
+    }
 }
 
 /// Starts an email sign-in as an app does, leaving the request it made out of the recorded ones.

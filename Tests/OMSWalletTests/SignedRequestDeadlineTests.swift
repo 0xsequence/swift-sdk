@@ -82,7 +82,7 @@ private func sessionTransport(
     SessionCredentialTransport(
         base: base,
         gate: gate,
-        activeSessionRevision: { nil },
+        activeSession: { nil },
         onResponse: { _, _, _ in },
         deadlineSeconds: deadlineSeconds
     )
@@ -209,7 +209,7 @@ private func sessionTransport(
     let transport = SessionCredentialTransport(
         base: base,
         gate: gate,
-        activeSessionRevision: { 0 },
+        activeSession: { SessionState() },
         // As the session does when an answer shows the credential has to be renewed.
         onResponse: { _, path, _ in
             followUp.withValue {

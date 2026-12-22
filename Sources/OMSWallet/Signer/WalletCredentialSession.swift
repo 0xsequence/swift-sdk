@@ -1,7 +1,7 @@
 import Foundation
 
-/// The stored session and the two keys that can sign it. Only `currentSlot` changes, under `lock`,
-/// which also keeps each read of the record together with what follows from it.
+/// The stored session and the two keys that can sign it. `lock` keeps each read of the record
+/// together with what follows from it.
 @available(macOS 12.0, iOS 15.0, *)
 final class WalletCredentialSession: @unchecked Sendable {
     /// Which key signs the session. A guest has a key of its own that sign-in and sign-out leave
@@ -29,26 +29,9 @@ final class WalletCredentialSession: @unchecked Sendable {
     private let mainSigner: any CredentialSigner
     private let guestSigner: any CredentialSigner
     private let lock = NSRecursiveLock()
-    private var currentSlot = SignerSlot.main
 
-    var signer: any CredentialSigner {
-        signer(for: slot)
-    }
-
-    /// The slot whose key signs requests now.
-    var slot: SignerSlot {
-        withLock { currentSlot }
-    }
-
-    private func signer(for slot: SignerSlot) -> any CredentialSigner {
+    func signer(for slot: SignerSlot) -> any CredentialSigner {
         slot == .guest ? guestSigner : mainSigner
-    }
-
-    /// Makes `slot`'s key the one that signs requests made from now on.
-    func useSlot(_ slot: SignerSlot) {
-        withLock {
-            currentSlot = slot
-        }
     }
 
     init(
@@ -76,7 +59,7 @@ final class WalletCredentialSession: @unchecked Sendable {
         case locked
         /// The session is over; its record stays as the sign-in hint.
         case ended(StorableCredentials)
-        /// Its key is present and signs from now on.
+        /// Its key is present.
         case usable(StorableCredentials)
     }
 
@@ -140,7 +123,6 @@ final class WalletCredentialSession: @unchecked Sendable {
                     try keychain.delete(forKey: credentialsStorageKey)
                     return .absent
                 }
-                currentSlot = record.slot
                 return .usable(record)
             } catch {
                 return .locked
@@ -170,10 +152,11 @@ final class WalletCredentialSession: @unchecked Sendable {
         wallet: Wallet,
         expiresAt: String,
         auth: OMSWalletSessionAuth,
-        expiryBounds: SessionExpiryBounds?
+        expiryBounds: SessionExpiryBounds?,
+        slot: SignerSlot
     ) throws {
         try withLock {
-            let signer = self.signer
+            let signer = signer(for: slot)
             let credentials = StorableCredentials(
                 wallet: wallet,
                 signerCredentialId: try signer.credentialId(),
@@ -181,7 +164,7 @@ final class WalletCredentialSession: @unchecked Sendable {
                 expiresAt: expiresAt,
                 auth: auth,
                 expiryBounds: expiryBounds,
-                signerSlot: currentSlot
+                signerSlot: slot
             )
 
             try keychain.set(credentials.jsonString(), forKey: credentialsStorageKey)
@@ -189,26 +172,23 @@ final class WalletCredentialSession: @unchecked Sendable {
     }
 
     /// Deletes the signer's key for a session that ended on its own, keeping the record as the
-    /// sign-in hint, and returns to the main key. Only a key that is still `credentialId` is
-    /// deleted: another process sharing the keychain may already hold a newer sign-in's key under
+    /// sign-in hint. Only a key that is still `credentialId` is deleted: another process sharing the keychain may already hold a newer sign-in's key under
     /// the same tag. A guest's key is kept unless `clearGuestKey` (the guest was upgraded to a linked
     /// account, whose session it signed).
     func clearSignerKeepingCredentials(
         ifCredentialId credentialId: String?,
-        slot: SignerSlot? = nil,
+        slot: SignerSlot,
         clearGuestKey: Bool = false
     ) throws {
         try withLock {
-            let slot = slot ?? currentSlot
             if let credentialId, slot == .main || clearGuestKey {
                 try signer(for: slot).clear(ifCredentialId: credentialId)
             }
-            currentSlot = .main
         }
     }
 
-    /// Deletes the main key and the stored session, and returns to the main key. The guest key is
-    /// deleted only with `clearGuestKey`.
+    /// Deletes the main key and the stored session. The guest key is deleted only with
+    /// `clearGuestKey`.
     func clear(clearGuestKey: Bool = false) throws {
         try withLock {
             try mainSigner.clear()
@@ -216,7 +196,6 @@ final class WalletCredentialSession: @unchecked Sendable {
                 try guestSigner.clear()
             }
             try keychain.delete(forKey: credentialsStorageKey)
-            currentSlot = .main
         }
     }
 

@@ -53,7 +53,7 @@ func TestEndedSessionLeavesWhatItsKindAndEndCallFor(_ kind: SessionKind, _ endin
         alg: signer.alg,
         expiresAt: ISO8601DateFormatter().string(from: expiresAt),
         auth: kind == .guest ? .guest : .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
-        expiryBounds: try #require(SessionExpiryBounds(ceilingEpochSeconds: expiresAt.timeIntervalSince1970)),
+        expiryBounds: SessionExpiryBounds(ceilingEpochSeconds: expiresAt.timeIntervalSince1970),
         signerSlot: kind == .account ? .main : .guest
     ))
     var events: [String] = []

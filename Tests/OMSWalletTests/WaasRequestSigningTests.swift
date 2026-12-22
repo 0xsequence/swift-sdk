@@ -331,7 +331,7 @@ private let staleNonceBody = Data(
                 session: URLSession(configuration: configuration)
             ),
             gate: SignedRequestGate(),
-            activeSessionRevision: { nil },
+            activeSession: { nil },
             onResponse: { _, _, _ in }
         )
     )

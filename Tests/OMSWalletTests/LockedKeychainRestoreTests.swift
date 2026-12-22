@@ -210,11 +210,11 @@ private func launch(
 }
 
 @Test @MainActor func TestDeferredRestoreDoesNotRunAfterTheSessionChanged() async throws {
-    // A sign-out or sign-in between the trigger's claim and the restore bumps the revision first.
+    // A sign-out or sign-in between the trigger's claim and the restore replaces the session first.
     let launched = try launch()
     defer { launched.observation.cancel() }
     launched.unlock()
-    let staleRevision = launched.fixture.client.sessionRevisionSnapshot()
+    let deferredFor = launched.fixture.client.current
     let record = try #require(try launched.storedRecord)
     try launched.fixture.client.signOut()
     // A record is there again, as after another sign-in.
@@ -224,7 +224,7 @@ private func launch(
     ))
     launched.signer.resetClearCallCount()
 
-    launched.fixture.client.restoreStoredWalletSession(expectedRevision: staleRevision)
+    launched.fixture.client.restoreStoredWalletSession(expected: deferredFor)
 
     #expect(launched.fixture.client.walletId.isEmpty)
     #expect(try launched.storedRecord != nil)
@@ -337,7 +337,7 @@ private func waitForSessionExpiry(_ client: WalletClient, _ expiresAt: String) a
 
     #expect(fixture.client.walletId == wallet.id)
     #expect(fixture.client.session?.auth.isGuest == true)
-    #expect(fixture.client.credentialSession.slot == .guest)
+    #expect(fixture.client.current.signerSlot == .guest)
 }
 
 @Test func TestDeletingTheGuestAccountBeforeARestoreKeepsTheUpgradedSessionsKey() throws {

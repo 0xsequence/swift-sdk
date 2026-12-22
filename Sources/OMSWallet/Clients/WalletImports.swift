@@ -1,22 +1,22 @@
 import Foundation
 
 private enum WalletImportActivationContext {
-    case active(walletId: String, metadata: SessionMetadata, revision: UInt64)
-    case pending(session: PendingWalletSelectionSession, revision: UInt64)
+    case active(walletId: String, metadata: SessionMetadata, session: SessionState)
+    case pending(selection: PendingWalletSelectionSession, session: SessionState)
 
     var metadata: SessionMetadata {
         switch self {
         case .active(_, let metadata, _):
             return metadata
-        case .pending(let session, _):
-            return session.metadata
+        case .pending(let selection, _):
+            return selection.metadata
         }
     }
 
-    var revision: UInt64 {
+    var session: SessionState {
         switch self {
-        case .active(_, _, let revision), .pending(_, let revision):
-            return revision
+        case .active(_, _, let session), .pending(_, let session):
+            return session
         }
     }
 }
@@ -174,7 +174,7 @@ extension WalletClient {
                     message: "Pending wallet selection requires a \(pending.walletType.wireValue) wallet"
                 )
             }
-            return .pending(session: pending, revision: sessionRevisionSnapshot())
+            return .pending(selection: pending, session: withSessionLock { current })
         }
 
         try await requireWalletSelectionOrActiveSession()
@@ -182,21 +182,21 @@ extension WalletClient {
         return .active(
             walletId: try await requireActiveWalletId(),
             metadata: try currentSessionMetadata(),
-            revision: sessionRevisionSnapshot()
+            session: withSessionLock { current }
         )
     }
 
     private func requireWalletImportActivationContextStillActive(
         _ context: WalletImportActivationContext
     ) async throws {
-        try requireCurrentSessionRevision(context.revision)
+        try requireCurrentSession(context.session)
         switch context {
         case .active(let walletId, _, _):
             guard try await requireActiveWalletId() == walletId else {
                 throw OMSWalletError(code: .sessionMissing, message: "Active wallet session changed")
             }
-        case .pending(let session, _):
-            try requireActivePendingWalletSelection(session)
+        case .pending(let selection, _):
+            try requireActivePendingWalletSelection(selection)
         }
     }
 
@@ -207,7 +207,7 @@ extension WalletClient {
         try createSequenceWallet(
             wallet: wallet,
             sessionMetadata: context.metadata,
-            requiredSessionRevision: context.revision
+            requiredSession: context.session
         )
         return WalletActivationResult(wallet: wallet)
     }

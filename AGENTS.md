@@ -43,6 +43,8 @@ typed-data signing, signature verification, token balances, and unit formatting.
 - `Sources/OMSWallet/Clients/` contains `WalletClient` and `IndexerClient`, plus
   `SessionCredentialTransport`, which wraps the session-signed WaaS clients to order their
   requests around the SDK's expiry refresh and end the session when WaaS rejects its credential.
+  `SessionState` is the client's current session: every sign-out, sign-in and end of a session
+  replaces the object, and results and requests apply only while it is still the current one.
 - `Sources/OMSWallet/Signer/` contains Keychain/P-256 signing and credential
   session code.
 - `Sources/OMSWallet/Models/` contains public model types and auth/session

@@ -186,7 +186,7 @@ private func signedInFixture(
             auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
             expiryBounds: testExpiryBounds
         ),
-        requiredSessionRevision: fixture.client.sessionRevisionSnapshot()
+        requiredSession: fixture.client.current
     )
     return fixture
 }
@@ -333,7 +333,7 @@ private final class ConditionalWriteWaas: WebRPCTransport, @unchecked Sendable {
     let transport = SessionCredentialTransport(
         base: waas,
         gate: SignedRequestGate(),
-        activeSessionRevision: { nil },
+        activeSession: { nil },
         onResponse: { _, _, _ in }
     )
 
@@ -402,7 +402,7 @@ private final class HoldingTransport: WebRPCTransport, @unchecked Sendable {
     let transport = SessionCredentialTransport(
         base: waas,
         gate: SignedRequestGate(),
-        activeSessionRevision: { nil },
+        activeSession: { nil },
         onResponse: { _, _, _ in },
         deadlineSeconds: 2,
         signer: { signer }

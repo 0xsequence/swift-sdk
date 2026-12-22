@@ -193,13 +193,13 @@ struct SessionCredentialTransport: WebRPCTransport {
     /// Signs and sends one request; each call takes a fresh nonce.
     let base: any WebRPCTransport
     let gate: SignedRequestGate
-    /// The current session revision, which every sign-in, sign-out and end of a session changes.
-    var sessionRevision: @Sendable () -> UInt64 = { 0 }
-    /// Why a request made in `revision`, to be signed with `credentialId`, must no longer be sent.
-    var sessionEnd: @Sendable (_ revision: UInt64, _ credentialId: String?) -> SessionEndedBeforeSending? = { _, _ in nil }
-    /// The session revision when a wallet session is active, or `nil` (for example during sign-in).
-    let activeSessionRevision: @Sendable () -> UInt64?
-    let onResponse: @Sendable (_ response: WebRPCHTTPResponse, _ path: String, _ revision: UInt64) -> Void
+    /// The client's current session.
+    var currentSession: @Sendable () -> SessionState? = { nil }
+    /// Why a request made in `session`, to be signed with `credentialId`, must no longer be sent.
+    var sessionEnd: @Sendable (_ session: SessionState?, _ credentialId: String?) -> SessionEndedBeforeSending? = { _, _ in nil }
+    /// The current session while a wallet is active, or `nil` (for example during sign-in).
+    let activeSession: @Sendable () -> SessionState?
+    let onResponse: @Sendable (_ response: WebRPCHTTPResponse, _ path: String, _ session: SessionState) -> Void
 
     /// The most a signed request may take in all, from waiting for its turn through signing to its
     /// last response (resends included). URLSession's request timeout only limits the time between
@@ -217,7 +217,7 @@ struct SessionCredentialTransport: WebRPCTransport {
         headers: [String: String]
     ) async throws -> WebRPCHTTPResponse {
         // Read now: the request belongs to the session it was made in, however long it waits.
-        let madeIn = sessionRevision()
+        let madeIn = currentSession()
         let attempt = SignedRequestAttempt(reportsSendStart: base is ReportsSendStart, signer: signer())
         let sendRecord = RequestSendRecord.current
         // An unstructured task, so the caller gets its result at the deadline, or at once when it is
@@ -276,7 +276,7 @@ struct SessionCredentialTransport: WebRPCTransport {
         body: Data,
         headers: [String: String],
         attempt: SignedRequestAttempt,
-        madeIn: UInt64
+        madeIn: SessionState?
     ) async throws -> WebRPCHTTPResponse {
         // Read before queueing: the key the request is to be signed with, and its queue.
         let signer = attempt.signer
@@ -295,7 +295,7 @@ struct SessionCredentialTransport: WebRPCTransport {
                 RequestSendRecord.current?.recordFailedBeforeSending()
                 throw WebRPCTransportError(message: end.rawValue)
             }
-            let revision = activeSessionRevision()
+            let activeIn = activeSession()
             var response: WebRPCHTTPResponse
             do {
                 // The turn is held across resends, so each fresh nonce is still taken in order.
@@ -322,9 +322,9 @@ struct SessionCredentialTransport: WebRPCTransport {
             }
             // Before the next request gets its turn: this response may end the session. Requests
             // this starts are not this caller's.
-            if let revision {
+            if let activeIn {
                 RequestSendRecord.$current.withValue(nil) {
-                    onResponse(response, path, revision)
+                    onResponse(response, path, activeIn)
                 }
             }
             return response

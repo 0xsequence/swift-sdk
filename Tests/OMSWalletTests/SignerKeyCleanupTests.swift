@@ -76,11 +76,11 @@ private struct SharedTag {
     var changes: [OMSWalletSessionChangeEvent] = []
     let observation = fixture.client.addSessionChangeObserver { changes.append($0) }
     defer { observation.cancel() }
-    let revision = fixture.client.sessionRevisionSnapshot()
+    let session = fixture.client.current
 
     // While this session's request was in flight, another process signed in with a new key.
     fixture.signer.replaceKey(credentialId: "0xnewer-sign-in")
-    fixture.client.endSessionRejectedByServer(revision: revision)
+    fixture.client.endSessionRejectedByServer(session)
     for _ in 0..<40 where changes.last?.name != "expired" {
         try await Task.sleep(nanoseconds: 25_000_000)
     }

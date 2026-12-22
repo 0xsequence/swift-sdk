@@ -13,6 +13,18 @@ enum CredentialRefreshOutcome: @unchecked Sendable {
     case superseded
 }
 
+extension SignedIn {
+    /// The session a stored record describes; its expiry has not been read from WaaS yet.
+    init(_ record: StorableCredentials) {
+        self.init(
+            expiresAt: record.expiresAt,
+            auth: record.auth,
+            expiryBounds: record.expiryBounds,
+            signerCredentialId: record.signerCredentialId
+        )
+    }
+}
+
 @available(macOS 12.0, iOS 15.0, *)
 extension WalletClient {
     /// Expiry and auth metadata for the active wallet session. Non-`nil` exactly when
@@ -20,7 +32,7 @@ extension WalletClient {
     public var session: OMSWalletSession? {
         retryDeferredRestore(throttled: true)
         return withSessionLock {
-            currentSessionLocked()?.session
+            current.snapshot?.session
         }
     }
 
@@ -28,28 +40,32 @@ extension WalletClient {
     /// while the device is locked during a background launch) defers the restore instead of
     /// treating the session as absent: nothing is deleted and no expiry is reported, and the
     /// restore runs again once protected data may be available, or when the app next reads
-    /// `activeWallet` or `session`. A deferred attempt passes `expectedRevision` and restores only
-    /// while no sign-out or new sign-in has happened since the restore was deferred.
-    func restoreStoredWalletSession(expectedRevision: UInt64? = nil) {
+    /// `activeWallet` or `session`. A deferred attempt passes the session it was deferred for and
+    /// restores only while no sign-out or new sign-in has replaced it.
+    func restoreStoredWalletSession(expected: SessionState? = nil) {
         // Under the session lock, so a sign-out or new sign-in cannot interleave with what the load
         // discards.
         let loaded = withSessionLock { () -> WalletCredentialSession.Load? in
-            guard isExpectedRevisionLocked(expectedRevision) else {
+            if let expected, current !== expected {
                 return nil
             }
             let loaded = credentialSession.load(now: currentDate())
             switch loaded {
             case .ended(let record):
-                expireStoredSessionLocked(record)
+                current.phase = .choosingWallet(SignedIn(record), selection: nil)
+                current.signerSlot = record.slot
+                if let session = WalletSessionSnapshot(
+                    wallet: record.wallet, expiresAt: record.expiresAt, auth: record.auth
+                ) {
+                    expireLocked(session)
+                }
             case .usable(let record):
-                activeWallet = record.wallet
-                sessionExpiresAt = record.expiresAt
-                sessionAuth = record.auth
-                _sessionExpiryBounds = record.expiryBounds
+                current.signerSlot = record.slot
+                var signedIn = SignedIn(record)
                 // The load matched the signer's key to the stored record's credential.
-                _sessionSignerCredentialId = try? credentialSession.signer.credentialId()
+                signedIn.signerCredentialId = try? signer.credentialId()
                 // At init nobody observes yet; a deferred restore (after unlock) reaches observers.
-                publishSessionChangeLocked(.restored)
+                commitLocked(signedIn, wallet: record.wallet, as: .restored)
             case .absent, .locked:
                 break
             }
@@ -57,13 +73,10 @@ extension WalletClient {
         }
         switch loaded {
         case .locked:
-            deferRestore(afterFailedRetry: expectedRevision != nil)
+            deferRestore(afterFailedRetry: expected != nil)
         case .usable:
-            if let snapshot = currentSessionSnapshot() {
-                scheduleSessionExpiry(snapshot)
-                // The stored expiry may be stale: the server slides it forward with use.
-                readSessionExpiryWhenActive()
-            }
+            // The stored expiry may be stale: the server slides it forward with use.
+            readSessionExpiryWhenActive()
         case .ended, .absent, nil:
             break
         }
@@ -74,61 +87,61 @@ extension WalletClient {
     /// the foreground: a background launch or an app extension is not user activity. Used after a
     /// restore and by the expiry timer.
     func readSessionExpiryWhenActive() {
-        let request = withSessionLock { () -> (revision: UInt64, readBefore: Date?)? in
-            guard currentSessionLocked() != nil, !_sessionReadPending else {
+        let request = withSessionLock { () -> (session: SessionState, readBefore: Date?)? in
+            guard current.snapshot != nil, !current.sessionReadPending else {
                 return nil
             }
-            _sessionReadPending = true
-            return (_sessionRevision, _lastCredentialRefreshAt)
+            current.sessionReadPending = true
+            return (current, current.signedIn?.lastReadAt)
         }
         if let request {
-            readSessionExpiryWhenActive(revision: request.revision, readBefore: request.readBefore)
+            readSessionExpiryWhenActive(of: request.session, readBefore: request.readBefore)
         }
     }
 
     /// Ending the session cancels the wait, so an app extension or a launch that never becomes
     /// active does not keep the observer registered. A read that succeeded since `readBefore` (for
     /// example a wallet call's) has already applied the expiry, so this one is skipped.
-    private func readSessionExpiryWhenActive(revision: UInt64, readBefore: Date?) {
+    private func readSessionExpiryWhenActive(of session: SessionState, readBefore: Date?) {
         let cancel = runWhenActive { [weak self] in
-            guard let self, self.activeWalletSessionRevision() == revision else {
+            guard let self, self.activeSession() === session else {
                 return
             }
-            guard self.withSessionLock({ self._lastCredentialRefreshAt == readBefore }) else {
-                self.finishSessionRead(revision: revision)
+            guard self.withSessionLock({ session.signedIn?.lastReadAt == readBefore }) else {
+                self.finishSessionRead(of: session)
                 return
             }
             Task { [weak self] in
-                await self?.readSessionExpiry(revision: revision)
+                await self?.readSessionExpiry(of: session)
             }
         }
-        storeSessionReadCancel(cancel, revision: revision)
+        storeSessionReadCancel(cancel, of: session)
     }
 
     /// A read that could not reach the wallet API keeps the session and is retried with backoff,
     /// each time once the app is active, so a session read offline is settled soon after the
     /// network returns.
-    private func readSessionExpiry(revision: UInt64) async {
+    private func readSessionExpiry(of session: SessionState) async {
         if case .unavailable = await refreshCredentialExpiry() {
-            retrySessionRead(revision: revision)
+            retrySessionRead(of: session)
             return
         }
-        finishSessionRead(revision: revision)
-        guard activeWalletSessionRevision() == revision,
-              let current = currentSessionSnapshot(),
-              isSessionExpired(current) else {
+        finishSessionRead(of: session)
+        guard activeSession() === session,
+              let snapshot = currentSessionSnapshot(),
+              isSessionExpired(snapshot) else {
             return
         }
-        expireSessionFromTimer(current)
+        expireSessionFromTimer(snapshot)
     }
 
-    private func retrySessionRead(revision: UInt64) {
+    private func retrySessionRead(of session: SessionState) {
         let retry = withSessionLock { () -> (delay: TimeInterval, readBefore: Date?)? in
-            guard _sessionRevision == revision, currentSessionLocked() != nil else {
+            guard current === session, current.snapshot != nil else {
                 return nil
             }
-            _sessionReadRetryAttempt += 1
-            return (Self.sessionExpiryRetryDelay(attempt: _sessionReadRetryAttempt), _lastCredentialRefreshAt)
+            session.sessionReadRetryAttempt += 1
+            return (Self.sessionExpiryRetryDelay(attempt: session.sessionReadRetryAttempt), session.signedIn?.lastReadAt)
         }
         guard let retry else {
             return
@@ -139,28 +152,25 @@ extension WalletClient {
             guard !Task.isCancelled else {
                 return
             }
-            self?.readSessionExpiryWhenActive(revision: revision, readBefore: retry.readBefore)
+            self?.readSessionExpiryWhenActive(of: session, readBefore: retry.readBefore)
         }
-        storeSessionReadCancel({ task.cancel() }, revision: revision)
+        storeSessionReadCancel({ task.cancel() }, of: session)
     }
 
-    private func finishSessionRead(revision: UInt64) {
+    private func finishSessionRead(of session: SessionState) {
         withSessionLock {
-            guard _sessionRevision == revision else {
-                return
-            }
-            _sessionReadPending = false
-            _sessionReadRetryAttempt = 0
-            _cancelSessionRead = nil
+            session.sessionReadPending = false
+            session.sessionReadRetryAttempt = 0
+            session.cancelSessionRead = nil
         }
     }
 
-    private func storeSessionReadCancel(_ cancel: @escaping ForegroundActivation.Cancel, revision: UInt64) {
+    private func storeSessionReadCancel(_ cancel: @escaping ForegroundActivation.Cancel, of session: SessionState) {
         let isCurrent = withSessionLock {
-            guard _sessionRevision == revision else {
+            guard current === session else {
                 return false
             }
-            _cancelSessionRead = cancel
+            session.cancelSessionRead = cancel
             return true
         }
         if !isCurrent {
@@ -172,22 +182,17 @@ extension WalletClient {
         currentDate() >= session.expiryDate
     }
 
-    /// Whether a deferred restore (`expected` set) still belongs to the current session revision.
-    private func isExpectedRevisionLocked(_ expected: UInt64?) -> Bool {
-        expected.map { $0 == _sessionRevision } ?? true
-    }
-
     /// Waits for the keychain to become readable, then restores again. Only one wait is pending at a
-    /// time; a sign-out or new sign-in cancels it (`clearSession`).
+    /// time; a sign-out or new sign-in cancels it.
     private func deferRestore(afterFailedRetry: Bool) {
-        let revision = withSessionLock { () -> UInt64? in
-            guard !_restoreDeferred else {
+        let session = withSessionLock { () -> SessionState? in
+            guard case .signedOut = current.phase else {
                 return nil
             }
-            _restoreDeferred = true
-            return _sessionRevision
+            current.phase = .restoring(cancelWait: nil)
+            return current
         }
-        guard let revision else {
+        guard let session else {
             return
         }
         // Right after a failed retry the keychain is not checked again at once, so a keychain that
@@ -195,14 +200,14 @@ extension WalletClient {
         let cancel = runWhenProtectedDataAvailable(!afterFailedRetry) { [weak self] in
             self?.retryDeferredRestore()
         }
-        let isCurrent = withSessionLock { () -> Bool in
-            guard _restoreDeferred, _sessionRevision == revision else {
+        let isWaiting = withSessionLock { () -> Bool in
+            guard current === session, case .restoring = session.phase else {
                 return false
             }
-            _cancelDeferredRestore = cancel
+            session.phase = .restoring(cancelWait: cancel)
             return true
         }
-        if !isCurrent {
+        if !isWaiting {
             cancel()
         }
     }
@@ -210,107 +215,53 @@ extension WalletClient {
     /// Retries a deferred restore. The first of several triggers claims it; `throttled` (a session
     /// read) retries at most once a second.
     func retryDeferredRestore(throttled: Bool = false) {
-        let revision = withSessionLock { () -> UInt64? in
-            guard _restoreDeferred else {
+        let session = withSessionLock { () -> SessionState? in
+            guard case .restoring(let cancelWait) = current.phase else {
                 return nil
             }
             let now = Date()
-            if throttled, let last = _lastDeferredRestoreAttempt, now.timeIntervalSince(last) < 1 {
+            if throttled, let last = lastDeferredRestoreAttempt, now.timeIntervalSince(last) < 1 {
                 return nil
             }
-            _lastDeferredRestoreAttempt = now
-            _restoreDeferred = false
-            _cancelDeferredRestore?()
-            _cancelDeferredRestore = nil
-            return _sessionRevision
+            lastDeferredRestoreAttempt = now
+            current.phase = .signedOut(expired: nil)
+            cancelWait?()
+            return current
         }
-        guard let revision else {
+        guard let session else {
             return
         }
-        restoreStoredWalletSession(expectedRevision: revision)
-    }
-
-    private func expireStoredSessionLocked(_ record: StorableCredentials) {
-        // Only a session upgraded from a guest ends here with the guest key, which then goes.
-        try? credentialSession.clearSignerKeepingCredentials(
-            ifCredentialId: record.signerCredentialId,
-            slot: record.slot,
-            clearGuestKey: true
-        )
-        if let session = WalletSessionSnapshot(wallet: record.wallet, expiresAt: record.expiresAt, auth: record.auth) {
-            publishExpiredLocked(session)
-        }
+        restoreStoredWalletSession(expected: session)
     }
 
     func expireSession(_ session: WalletSessionSnapshot) {
         withSessionLock {
-            clearActiveSessionForExpiryLocked()
-            publishExpiredLocked(session)
+            _ = expireLocked(session)
         }
     }
 
     func currentSessionSnapshot() -> WalletSessionSnapshot? {
         withSessionLock {
-            currentSessionLocked()
+            current.snapshot
         }
-    }
-
-    func currentSessionLocked() -> WalletSessionSnapshot? {
-        guard let activeWallet = _activeWallet, let sessionAuth else {
-            return nil
-        }
-
-        return WalletSessionSnapshot(
-            wallet: activeWallet,
-            expiresAt: sessionExpiresAt,
-            auth: sessionAuth
-        )
     }
 
     /// Ends the session as expired when its local expiry has passed; returns whether it did.
     func expireCurrentSessionIfNeeded() -> Bool {
         withSessionLock {
-            guard let currentSession = currentSessionLocked(),
-                  isSessionExpired(currentSession) else {
+            guard let session = current.snapshot, isSessionExpired(session) else {
                 return false
             }
             // A guest signs in again in the background; the call goes on and joins it if WaaS
             // refuses the credential.
-            if divertGuestSessionEndLocked(revision: _sessionRevision, end: { [weak self] in
-                self?.endExpiredSession(currentSession)
+            if divertGuestSessionEndLocked(of: current, end: { [weak self] in
+                self?.endExpiredSession(session)
             }) {
                 return false
             }
-            clearActiveSessionForExpiryLocked()
-            publishExpiredLocked(currentSession)
+            expireLocked(session)
             return true
         }
-    }
-
-    private func clearActiveSessionForExpiryLocked() {
-        let sessionCredentialId = _sessionSignerCredentialId ?? activePendingWalletSelection?.signerCredentialId
-        _sessionRevision += 1
-        _sessionSignerCredentialId = nil
-        _lastCredentialRefreshAt = nil
-        _sessionExpiryBounds = nil
-        sessionExpiryTask?.cancel()
-        sessionExpiryTask = nil
-        _cancelSessionRead?()
-        _cancelSessionRead = nil
-        _sessionReadPending = false
-        _sessionReadRetryAttempt = 0
-        activePendingWalletSelection = nil
-        // A guest's key outlives its session; one upgraded from a guest goes with it.
-        try? credentialSession.clearSignerKeepingCredentials(
-            ifCredentialId: sessionCredentialId,
-            clearGuestKey: sessionAuth.map { !$0.isGuest } ?? false
-        )
-        activeWallet = nil
-        verifier = ""
-        challenge = ""
-        pendingEmailAuth = nil
-        sessionExpiresAt = nil
-        sessionAuth = nil
     }
 
     /// Throws, after ending this client's session, when the keychain no longer holds the key the
@@ -319,7 +270,7 @@ extension WalletClient {
     /// with the other key.
     func requireSessionSignerMatches() throws {
         let ended = try withSessionLock { () -> SessionChange? in
-            guard let session = currentSessionLocked(), let credentialId = _sessionSignerCredentialId,
+            guard let session = current.snapshot, let credentialId = current.signedIn?.signerCredentialId,
                   !(try sessionSignerMatchesLocked(credentialId)) else {
                 return nil
             }
@@ -335,20 +286,18 @@ extension WalletClient {
         }
     }
 
-    /// Ends a session whose signer no longer holds its key, in memory only (the keychain key and
-    /// record are already gone or belong to a newer session), and publishes how it ended: expired
-    /// when it ended on its own (its stored record is still its own while the signer holds no key,
-    /// after an expiry or a rejection elsewhere) or its expiry had passed, otherwise signed out
-    /// (another sign-in replaced its key).
+    /// Ends a session whose signer no longer holds its key, and returns how it ended: expired when
+    /// it ended on its own (its stored record is still its own while the signer holds no key, after
+    /// an expiry or a rejection elsewhere) or its expiry had passed, otherwise signed out (another
+    /// sign-in replaced its key).
     @discardableResult
     private func endSessionWithReplacedSignerLocked(
         _ session: WalletSessionSnapshot,
         credentialId: String
     ) -> SessionChange {
         let now = currentDate()
-        let keyIsGone = (try? credentialSession.signer.hasCredential()) == false
+        let keyIsGone = (try? signer.hasCredential()) == false
         let recordIsOwn = (try? credentialSession.record())?.signerCredentialId.lowercased() == credentialId.lowercased()
-        clearSessionWithReplacedSignerLocked()
         let change: SessionChange
         if (keyIsGone && recordIsOwn) || now >= session.expiryDate {
             // It ended when that was found, unless its expiry passed first.
@@ -359,97 +308,40 @@ extension WalletClient {
         } else {
             change = .signedOut
         }
-        publishSessionChangeLocked(change)
+        replaceSessionLocked(reporting: change)
         return change
     }
 
     /// Whether the signer still holds the key with `credentialId`. Checks for a key first, because
     /// reading the credential ID of a missing key would create one.
     func sessionSignerMatchesLocked(_ credentialId: String) throws -> Bool {
-        let signer = credentialSession.signer
+        let signer = self.signer
         guard try signer.hasCredential() else {
             return false
         }
         return try signer.credentialId().lowercased() == credentialId.lowercased()
     }
 
-    /// How the session of `revision` ended: expired or signed out. Also `signedOut` when the signer
-    /// no longer holds `credentialId`, because another sign-in sharing the keychain replaced it.
-    func sessionEnd(since revision: UInt64, signingWith credentialId: String?) -> SessionEndedBeforeSending? {
+    /// How `session` ended: expired or signed out. Also `signedOut` when the signer no longer holds
+    /// `credentialId`, because another sign-in sharing the keychain replaced it.
+    func sessionEnd(of session: SessionState?, signingWith credentialId: String?) -> SessionEndedBeforeSending? {
         let end = withSessionLock { () -> SessionEndedBeforeSending? in
-            guard _sessionRevision != revision else {
+            guard current !== session else {
                 return nil
             }
-            return _latestExpiredChange == nil ? .signedOut : .expired
+            if case .signedOut(.some) = current.phase {
+                return .expired
+            }
+            return .signedOut
         }
         if let end {
             return end
         }
         // A key that cannot be read is left for signing to report.
-        guard let credentialId, let matches = try? sessionSignerMatchesLocked(credentialId) else {
+        guard let credentialId, let matches = try? withSessionLock({ try sessionSignerMatchesLocked(credentialId) }) else {
             return nil
         }
         return matches ? nil : .signedOut
-    }
-
-    /// Writes the record of this client's session. When the signer no longer holds the key the
-    /// session signed in with, another sign-in sharing the keychain wrote its own record: this
-    /// client's session ends instead, and nothing is written.
-    func persistSessionLocked(
-        wallet: Wallet,
-        expiresAt: String,
-        auth: OMSWalletSessionAuth,
-        expiryBounds: SessionExpiryBounds?
-    ) throws {
-        try requireSessionSignerMatches()
-        // A sign-in that has no wallet yet.
-        if let credentialId = _sessionSignerCredentialId, !(try sessionSignerMatchesLocked(credentialId)) {
-            clearSessionWithReplacedSignerLocked()
-            throw OMSWalletError.sessionMissing()
-        }
-        try credentialSession.persist(
-            wallet: wallet,
-            expiresAt: expiresAt,
-            auth: auth,
-            expiryBounds: expiryBounds
-        )
-    }
-
-    /// Makes `credentialId`, the key a sign-in sent `CompleteAuth` with, the session's. When another
-    /// process replaced it meanwhile, the sign-in ends and the newer key is kept.
-    func adoptSessionSignerLocked(_ credentialId: String?) throws {
-        guard let credentialId, try sessionSignerMatchesLocked(credentialId) else {
-            clearSessionWithReplacedSignerLocked()
-            throw OMSWalletError.sessionMissing()
-        }
-        _sessionSignerCredentialId = credentialId
-    }
-
-    /// Ends this client's session in memory only. The keychain key and stored record are left
-    /// alone: they belong to the session that replaced this one, or are already gone.
-    private func clearSessionWithReplacedSignerLocked() {
-        _sessionRevision += 1
-        _sessionSignerCredentialId = nil
-        _lastCredentialRefreshAt = nil
-        _sessionExpiryBounds = nil
-        sessionExpiryTask?.cancel()
-        sessionExpiryTask = nil
-        _cancelSessionRead?()
-        _cancelSessionRead = nil
-        _sessionReadPending = false
-        _sessionReadRetryAttempt = 0
-        activePendingWalletSelection = nil
-        activeWallet = nil
-        sessionExpiresAt = nil
-        sessionAuth = nil
-        credentialSession.useSlot(.main)
-    }
-
-    /// Publishes that `session` expired at its expiry.
-    private func publishExpiredLocked(_ session: WalletSessionSnapshot) {
-        publishSessionChangeLocked(
-            .expired(OMSWalletExpiredSession(wallet: session.wallet, session: session.session, expiredAt: session.expiresAt))
-        )
     }
 
     /// Schedules the expiry timer for `session` at its expiry.
@@ -464,10 +356,10 @@ extension WalletClient {
             guard isCurrentSessionSnapshotLocked(session) else {
                 return
             }
-            sessionExpiryTask?.cancel()
+            current.expiryTask?.cancel()
             // Created and stored under the lock: with no delay the task can run at once, and the
             // timer handler, which takes this lock, must not reschedule before this one is stored.
-            sessionExpiryTask = Task { [weak self] in
+            current.expiryTask = Task { [weak self] in
                 if sleepSeconds > 0 {
                     await sleep(sleepSeconds)
                 }
@@ -500,7 +392,7 @@ extension WalletClient {
             guard isSessionExpired(session) else {
                 return .notExpired
             }
-            if _sessionExpiryBounds?.hasPassed(at: currentDate()) == true {
+            if current.signedIn?.expiryBounds?.hasPassed(at: currentDate()) == true {
                 return .end
             }
             return .read
@@ -522,13 +414,12 @@ extension WalletClient {
             guard isCurrentSessionSnapshotLocked(session), isSessionExpired(session) else {
                 return
             }
-            if divertGuestSessionEndLocked(revision: _sessionRevision, end: { [weak self] in
+            if divertGuestSessionEndLocked(of: current, end: { [weak self] in
                 self?.endExpiredSession(session)
             }) {
                 return
             }
-            clearActiveSessionForExpiryLocked()
-            publishExpiredLocked(session)
+            expireLocked(session)
         }
     }
 
@@ -539,8 +430,7 @@ extension WalletClient {
             guard isCurrentSessionSnapshotLocked(session), isSessionExpired(session) else {
                 return
             }
-            clearActiveSessionForExpiryLocked()
-            publishExpiredLocked(session)
+            expireLocked(session)
         }
     }
 
@@ -560,7 +450,7 @@ extension WalletClient {
             endExpiredSession(session)
             throw OMSWalletError.sessionExpired()
         }
-        if withSessionLock({ _sessionExpiryBounds?.hasPassed(at: currentDate()) == true }) {
+        if withSessionLock({ current.signedIn?.expiryBounds?.hasPassed(at: currentDate()) == true }) {
             expireSessionFromTimer(session)
             throw OMSWalletError.sessionExpired()
         }
@@ -587,25 +477,24 @@ extension WalletClient {
             case outcome(CredentialRefreshOutcome)
         }
         let start = withSessionLock { () -> Start in
-            if let inFlight = _credentialRefresh, inFlight.revision == _sessionRevision {
-                return .task(inFlight.task)
+            if let inFlight = current.credentialRefresh {
+                return .task(inFlight)
             }
             // Checked before anything else touches the session: ending it as expired would also
             // delete the keychain key, which now belongs to the session that replaced it. A keychain
             // error leaves the check to the request, which then fails.
-            if let session = currentSessionLocked(),
-               let credentialId = _sessionSignerCredentialId,
+            if let session = current.snapshot,
+               let credentialId = current.signedIn?.signerCredentialId,
                (try? sessionSignerMatchesLocked(credentialId)) == false {
                 if case .expired = endSessionWithReplacedSignerLocked(session, credentialId: credentialId) {
                     return .outcome(.ended)
                 }
                 return .outcome(.superseded)
             }
-            guard currentSessionLocked() != nil else {
+            guard current.snapshot != nil else {
                 return .outcome(.superseded)
             }
-            let id = UUID()
-            let revision = _sessionRevision
+            let session = current
             let client = signedClient
             let task = Task { [weak self] () -> CredentialRefreshOutcome in
                 let outcome: CredentialRefreshOutcome
@@ -613,15 +502,17 @@ extension WalletClient {
                     let response = try await client.getCredential()
                     outcome = self?.applyRefreshedCredentialExpiry(
                         response.credential.expiresAt,
-                        revision: revision
+                        of: session
                     ) ?? .superseded
                 } catch {
-                    outcome = self?.handleCredentialRefreshFailure(error, revision: revision) ?? .superseded
+                    outcome = self?.handleCredentialRefreshFailure(error, of: session) ?? .superseded
                 }
-                self?.finishCredentialRefresh(id)
+                self?.withSessionLock {
+                    session.credentialRefresh = nil
+                }
                 return outcome
             }
-            _credentialRefresh = (id, revision, task)
+            session.credentialRefresh = task
             return .task(task)
         }
         switch start {
@@ -632,85 +523,58 @@ extension WalletClient {
         }
     }
 
-    private func finishCredentialRefresh(_ id: UUID) {
-        withSessionLock {
-            if _credentialRefresh?.id == id {
-                _credentialRefresh = nil
-            }
-        }
-    }
-
     private func applyRefreshedCredentialExpiry(
         _ expiresAt: String,
-        revision: UInt64
+        of session: SessionState
     ) -> CredentialRefreshOutcome {
         guard OMSWalletSession.parseDate(expiresAt) != nil else {
             return .unavailable(
                 OMSWalletError(code: .invalidResponse, message: "Credential response has an invalid expiresAt")
             )
         }
-        enum Applied {
-            case superseded
-            case extended(WalletSessionSnapshot)
-            case expired
-        }
-        let applied = withSessionLock { () -> Applied in
-            guard _sessionRevision == revision,
-                  let wallet = _activeWallet,
-                  let auth = sessionAuth,
-                  let session = WalletSessionSnapshot(wallet: wallet, expiresAt: expiresAt, auth: auth) else {
+        return withSessionLock { () -> CredentialRefreshOutcome in
+            guard current === session,
+                  let wallet = current.wallet,
+                  var signedIn = current.signedIn,
+                  let snapshot = WalletSessionSnapshot(wallet: wallet, expiresAt: expiresAt, auth: signedIn.auth) else {
                 return .superseded
             }
+            signedIn.expiresAt = expiresAt
             // The in-memory session follows the server even if the keychain write fails; a stale
             // stored expiry only means the next launch refreshes again.
-            try? persistSessionLocked(
-                wallet: wallet,
-                expiresAt: expiresAt,
-                auth: auth,
-                expiryBounds: _sessionExpiryBounds
-            )
-            guard _sessionRevision == revision else {
+            try? persistSessionLocked(wallet: wallet, signedIn)
+            guard current === session else {
                 return .superseded
             }
-            sessionExpiresAt = expiresAt
-            _lastCredentialRefreshAt = currentDate()
-            guard !isSessionExpired(session) else {
+            signedIn.lastReadAt = currentDate()
+            guard !isSessionExpired(snapshot) else {
                 // The server's expiry has already passed by the local clock; end it as local
                 // expiry does rather than refreshing again. A guest signs in again instead.
-                if divertGuestSessionEndLocked(revision: revision, end: { [weak self] in
-                    self?.endExpiredSession(session)
+                current.phase = .active(signedIn, wallet)
+                if divertGuestSessionEndLocked(of: session, end: { [weak self] in
+                    self?.endExpiredSession(snapshot)
                 }) {
                     return .superseded
                 }
-                clearActiveSessionForExpiryLocked()
-                publishExpiredLocked(session)
-                return .expired
+                expireLocked(snapshot)
+                return .ended
             }
-            publishSessionChangeLocked(.expiryUpdated)
-            return .extended(session)
-        }
-        switch applied {
-        case .superseded:
-            return .superseded
-        case .extended(let session):
-            scheduleSessionExpiry(session)
+            commitLocked(signedIn, wallet: wallet, as: .expiryUpdated)
             return .refreshed
-        case .expired:
-            return .ended
         }
     }
 
     private func handleCredentialRefreshFailure(
         _ error: any Error,
-        revision: UInt64
+        of session: SessionState
     ) -> CredentialRefreshOutcome {
         // `GetCredential` involves no wallet, so `Unauthorized` (7207) from it can only mean the
         // credential was revoked.
         let isCredentialRevoked = (error as? WebRPCError)?.code == WebRPCErrorKind.unauthorized.code
         if isCredentialRejectedByServer(error) || isCredentialRevoked {
             // For 7202 and 7203, `SessionCredentialTransport` has normally ended the session already.
-            endSessionRejectedByServer(revision: revision)
-            return wasSessionRejectedByServer(revision) ? .ended : .superseded
+            endSessionRejectedByServer(session)
+            return withSessionLock { session.rejectedByServer } ? .ended : .superseded
         }
         return .unavailable(error)
     }
@@ -719,10 +583,10 @@ extension WalletClient {
     /// `credentialRefreshIntervalSeconds` old.
     func refreshCredentialExpiryInBackgroundIfStale() {
         let isStale = withSessionLock { () -> Bool in
-            guard currentSessionLocked() != nil else {
+            guard current.snapshot != nil else {
                 return false
             }
-            guard let lastRefresh = _lastCredentialRefreshAt else {
+            guard let lastRefresh = current.signedIn?.lastReadAt else {
                 return true
             }
             return currentDate().timeIntervalSince(lastRefresh) >= Self.credentialRefreshIntervalSeconds
@@ -735,19 +599,19 @@ extension WalletClient {
         }
     }
 
-    /// The session revision while a wallet session is active, or `nil` (for example during
-    /// sign-in, before a wallet is activated).
-    func activeWalletSessionRevision() -> UInt64? {
-        withSessionLock { currentSessionLocked() == nil ? nil : _sessionRevision }
+    /// The current session while a wallet is active, or `nil` (for example during sign-in, before a
+    /// wallet is activated).
+    func activeSession() -> SessionState? {
+        withSessionLock { current.snapshot == nil ? nil : current }
     }
 
     /// Called by `SessionCredentialTransport` for every response to a request signed with the
-    /// session credential while `revision` was active.
-    func handleSessionCredentialResponse(_ response: WebRPCHTTPResponse, path: String, revision: UInt64) {
+    /// session credential while `session` was active.
+    func handleSessionCredentialResponse(_ response: WebRPCHTTPResponse, path: String, session: SessionState) {
         guard (200...299).contains(response.statusCode) else {
             let error = WaasGenerated.decodeWebRPCError(statusCode: response.statusCode, data: response.body)
             if isCredentialRejectedByServer(error) {
-                endSessionRejectedByServer(revision: revision)
+                endSessionRejectedByServer(session)
             } else if error.code == WebRPCErrorKind.unauthorized.code, path != WaasAPI.GetCredential.urlPath {
                 // A wallet call's 7207 may mean no access to that wallet or a revoked credential.
                 // `GetCredential` tells them apart: it ends a revoked session and only refreshes
@@ -763,36 +627,30 @@ extension WalletClient {
         }
     }
 
-    /// Ends the session as local expiry does when the server reported its credential gone or
+    /// Ends `session` as local expiry does when the server reported its credential gone or
     /// expired, unless a newer sign-in or sign-out already replaced it.
-    func endSessionRejectedByServer(revision: UInt64) {
+    func endSessionRejectedByServer(_ session: SessionState) {
         withSessionLock {
-            guard _sessionRevision == revision, currentSessionLocked() != nil else {
+            guard current === session, current.snapshot != nil else {
                 return
             }
-            if divertGuestSessionEndLocked(revision: revision, end: nil) {
+            if divertGuestSessionEndLocked(of: session, end: nil) {
                 // The sign-in under way may have been started by local expiry, which does not
                 // report a rejection.
-                _guestCredentialRejectedRevision = revision
+                session.guestCredentialRejected = true
                 return
             }
-            endSessionRejectedByServerWithoutGuestReauth(revision: revision)
+            endSessionRejectedByServerWithoutGuestReauth(session)
         }
     }
 
-    func endSessionRejectedByServerWithoutGuestReauth(revision: UInt64) {
+    func endSessionRejectedByServerWithoutGuestReauth(_ session: SessionState) {
         withSessionLock {
-            guard _sessionRevision == revision, let session = currentSessionLocked() else {
+            guard current === session, let snapshot = current.snapshot else {
                 return
             }
-            clearActiveSessionForExpiryLocked()
-            _serverRejectedSessionRevision = revision
-            publishExpiredLocked(session)
+            expireLocked(snapshot).rejectedByServer = true
         }
-    }
-
-    func wasSessionRejectedByServer(_ revision: UInt64) -> Bool {
-        withSessionLock { _serverRejectedSessionRevision == revision }
     }
 
     /// Runs an operation that uses the active wallet session's credential. When WaaS rejected that
@@ -803,18 +661,19 @@ extension WalletClient {
         _ operation: OMSWalletOperation,
         _ body: () async throws -> T
     ) async throws -> T {
-        let sessionRevision = activeWalletSessionRevision()
+        let session = activeSession()
         do {
             return try await runOMSWalletOperation(operation, body)
         } catch let error as OMSWalletError {
             // A guest whose credential WaaS refused signs in again: the call fails with WaaS's
             // answer once that finished, and a retry uses the new credential.
-            if isCredentialRejectedByServer(error), let guestReauthentication = withSessionLock({ _guestReauthentication }) {
+            if isCredentialRejectedByServer(error),
+               let guestReauthentication = withSessionLock({ current.guestReauthentication }) {
                 _ = await guestReauthentication.value
             }
-            guard let sessionRevision,
+            guard let session,
                   isCredentialRejectedByServer(error),
-                  wasSessionRejectedByServer(sessionRevision) else {
+                  withSessionLock({ session.rejectedByServer }) else {
                 throw error
             }
             // WaaS rejects the credential before Execute runs, so a first Execute it rejected sent
@@ -837,15 +696,15 @@ extension WalletClient {
         guard session.wallet != nil else {
             return false
         }
-        return currentSessionLocked() == session
+        return current.snapshot == session
     }
 
     func reauthenticationSessionEmail() -> String? {
         withSessionLock {
-            if let email = currentSessionLocked()?.auth.email {
+            if let email = current.snapshot?.auth.email {
                 return email
             }
-            if case .expired(let expired) = _latestExpiredChange {
+            if case .signedOut(.expired(let expired)?) = current.phase {
                 return expired.session.auth.email
             }
             return nil
@@ -854,18 +713,15 @@ extension WalletClient {
 
     func currentSessionMetadata() throws -> SessionMetadata {
         try withSessionLock {
-            guard let metadata = currentSessionMetadataLocked() else {
+            guard let signedIn = current.signedIn else {
                 throw OMSWalletError.sessionMissing()
             }
-            return metadata
+            return SessionMetadata(
+                expiresAt: signedIn.expiresAt,
+                auth: signedIn.auth,
+                expiryBounds: signedIn.expiryBounds
+            )
         }
-    }
-
-    func currentSessionMetadataLocked() -> SessionMetadata? {
-        guard let sessionAuth, let sessionExpiresAt else {
-            return nil
-        }
-        return SessionMetadata(expiresAt: sessionExpiresAt, auth: sessionAuth, expiryBounds: _sessionExpiryBounds)
     }
 
     /// Clears the wallet session from the device keychain.
@@ -880,63 +736,30 @@ extension WalletClient {
         }
     }
 
-    /// Signs out and returns the revision of the sign-in that starts now, read in the same step, so
+    /// Signs out and returns the session of the sign-in that starts now, taken in the same step, so
     /// that only one of two overlapping starts is current.
-    func beginSignIn() throws -> UInt64 {
-        guard let revision = try clearSession(clearOidcRedirectAuth: true) else {
+    func beginSignIn() throws -> SessionState {
+        guard let session = try clearSession(clearOidcRedirectAuth: true) else {
             throw OMSWalletError.sessionMissing()
         }
-        return revision
+        return session
     }
 
-    /// Returns the revision it left, or `nil` when `requiredSessionRevision` is no longer current.
+    /// Signs out, and returns the session that follows, or `nil`, doing nothing, when
+    /// `requiredSession` is no longer current.
     @discardableResult
     func clearSession(
         clearOidcRedirectAuth: Bool,
-        requiredSessionRevision: UInt64? = nil
-    ) throws -> UInt64? {
+        requiredSession: SessionState? = nil
+    ) throws -> SessionState? {
         let clearState = {
             do {
-                return try self.withSessionLock { () -> UInt64? in
-                    if let requiredSessionRevision,
-                       self._sessionRevision != requiredSessionRevision {
+                return try self.withSessionLock { () -> SessionState? in
+                    if let requiredSession, self.current !== requiredSession {
                         return nil
                     }
-                    // The guest key outlives a guest session: it is the guest's only way back in.
-                    // Once the guest was upgraded it is an ordinary session key, and goes with it.
-                    let clearGuestKey = self.credentialSession.slot == .guest
-                        && self.sessionAuth.map { !$0.isGuest } == true
-                    // Before any state changes: a sign-out that fails leaves the session as it was,
-                    // with its expiry timer.
-                    try self.credentialSession.clear(clearGuestKey: clearGuestKey)
-                    self._sessionRevision += 1
-                    self._sessionSignerCredentialId = nil
-                    self._lastCredentialRefreshAt = nil
-                    self._sessionExpiryBounds = nil
-                    // A sign-out or new sign-in makes an earlier expiry old news, whether or not a
-                    // change is published.
-                    self._latestExpiredChange = nil
-                    self.sessionExpiryTask?.cancel()
-                    self.sessionExpiryTask = nil
-                    self._cancelSessionRead?()
-                    self._cancelSessionRead = nil
-                    self._sessionReadPending = false
-                    self._sessionReadRetryAttempt = 0
-                    self._restoreDeferred = false
-                    self._cancelDeferredRestore?()
-                    self._cancelDeferredRestore = nil
-                    self.activePendingWalletSelection = nil
-                    self._guestReauthentication?.cancel()
-                    self._guestReauthentication = nil
-                    self._pendingEmailLink = nil
-                    self.activeWallet = nil
-                    self.verifier = ""
-                    self.challenge = ""
-                    self.pendingEmailAuth = nil
-                    self.sessionExpiresAt = nil
-                    self.sessionAuth = nil
-                    self.publishSessionChangeLocked(.signedOut)
-                    return self._sessionRevision
+                    try self.signOutLocked()
+                    return self.current
                 }
             } catch {
                 throw OMSWalletError.storageError(
@@ -949,7 +772,7 @@ extension WalletClient {
             return try clearState()
         }
         return try withOIDCRedirectAuthProjectLock {
-            guard let revision = try clearState() else {
+            guard let session = try clearState() else {
                 return nil
             }
             do {
@@ -960,7 +783,7 @@ extension WalletClient {
                     underlyingError: error
                 )
             }
-            return revision
+            return session
         }
     }
 

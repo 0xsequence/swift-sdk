@@ -366,7 +366,7 @@ extension WalletClient {
 
     /// The session and wallet a signing or sending call started with.
     private struct WalletScope: Sendable {
-        let revision: UInt64
+        let session: SessionState
         let walletId: String
         let address: String
     }
@@ -375,7 +375,7 @@ extension WalletClient {
     private func signingWallet(_ type: WalletType) async throws -> WalletScope {
         let wallet = try await requireActiveWalletType(type)
         let scope = WalletScope(
-            revision: sessionRevisionSnapshot(),
+            session: withSessionLock { current },
             walletId: wallet.id.trimmingCharacters(in: .whitespacesAndNewlines),
             address: wallet.address
         )
@@ -456,7 +456,7 @@ extension WalletClient {
     }
 
     private func isCurrent(_ scope: WalletScope) -> Bool {
-        sessionRevisionSnapshot() == scope.revision
+        withSessionLock { current === scope.session }
             && walletId.trimmingCharacters(in: .whitespacesAndNewlines) == scope.walletId
     }
 

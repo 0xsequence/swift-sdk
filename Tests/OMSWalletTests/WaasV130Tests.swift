@@ -37,7 +37,7 @@ func makeFakeWaasClient(
     )
     // WaaS sees the key a request is signed with.
     let waas = server ?? FakeWaas(caller: {
-        try? (SignedRequestAttempt.current?.signer ?? credentialSession.signer).credentialId()
+        try? (SignedRequestAttempt.current?.signer ?? credentialSession.signer(for: .main)).credentialId()
     })
     let client = WalletClient(
         publishableKeyHolder: PublishableKeyHolder("test-publishable-key"),
@@ -525,8 +525,8 @@ private func waitUntil(
 
 /// Starts the background sign-in a guest runs when WaaS rejects its credential.
 private func startGuestRenewal(_ client: WalletClient) throws -> Task<Bool, Never> {
-    client.endSessionRejectedByServer(revision: client.sessionRevisionSnapshot())
-    return try #require(client.withSessionLock { client._guestReauthentication })
+    client.endSessionRejectedByServer(client.current)
+    return try #require(client.withSessionLock { client.current.guestReauthentication })
 }
 
 enum SwitchedDuringRenewal: CaseIterable, Sendable {
@@ -547,7 +547,7 @@ func TestGuestRenewalKeepsAWalletSwitchedToMeanwhile(_ moment: SwitchedDuringRen
     try client.createSequenceWallet(
         wallet: otherWallet,
         sessionMetadata: try client.currentSessionMetadata(),
-        requiredSessionRevision: client.sessionRevisionSnapshot()
+        requiredSession: client.current
     )
     if moment == .failingToBindTheOldWallet {
         fixture.waas.failUseWallet(active, .transport(.timedOut))

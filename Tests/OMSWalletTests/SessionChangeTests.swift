@@ -14,7 +14,7 @@ private func activate(_ wallet: Wallet, in fixture: MockWalletClientFixture) thr
     try fixture.client.createSequenceWallet(
         wallet: wallet,
         sessionMetadata: SessionMetadata(expiresAt: "2099-01-01T00:00:00Z", auth: auth, expiryBounds: testExpiryBounds),
-        requiredSessionRevision: fixture.client.sessionRevisionSnapshot()
+        requiredSession: fixture.client.current
     )
 }
 

@@ -1,6 +1,8 @@
 import Foundation
 
 struct PendingEmailAuth: Sendable {
+    let verifier: String
+    let challenge: String
     let email: String
     let sessionLifetimeSeconds: UInt32
     /// The key that committed the verifier.
@@ -12,7 +14,6 @@ struct PendingEmailLink: Sendable {
     let challenge: String
     let walletIds: [String]
     let email: String
-    let revision: UInt64
 }
 
 @available(macOS 12.0, iOS 15.0, *)
@@ -92,151 +93,43 @@ public final class WalletClient: @unchecked Sendable {
     /// Runs a deferred keychain restore once protected data may be readable
     /// (`ForegroundActivation.runWhenProtectedDataAvailable`); the flag allows an immediate check.
     let runWhenProtectedDataAvailable: (Bool, @escaping @Sendable () -> Void) -> ForegroundActivation.Cancel
-    private var _sessionExpiresAt: String?
-    var sessionExpiresAt: String? {
-        get {
-            withSessionLock { _sessionExpiresAt }
-        }
-        set {
-            withSessionLock { _sessionExpiresAt = newValue }
-        }
-    }
-    private var _sessionAuth: OMSWalletSessionAuth?
-    var sessionAuth: OMSWalletSessionAuth? {
-        get {
-            withSessionLock { _sessionAuth }
-        }
-        set {
-            withSessionLock { _sessionAuth = newValue }
-        }
-    }
-    private var _activePendingWalletSelection: PendingWalletSelectionSession?
-    var activePendingWalletSelection: PendingWalletSelectionSession? {
-        get {
-            withSessionLock { _activePendingWalletSelection }
-        }
-        set {
-            withSessionLock { _activePendingWalletSelection = newValue }
-        }
-    }
-    private var _sessionExpiryTask: Task<Void, Never>?
-    var sessionExpiryTask: Task<Void, Never>? {
-        get {
-            withSessionLock { _sessionExpiryTask }
-        }
-        set {
-            withSessionLock { _sessionExpiryTask = newValue }
-        }
-    }
-    /// Whether restoring the stored session waits for the keychain to become readable (for example
-    /// after a launch while the device was locked).
-    var _restoreDeferred = false
-    /// Stops waiting for protected data for a deferred restore.
-    var _cancelDeferredRestore: ForegroundActivation.Cancel?
+    /// The current session, replaced under the session lock by every sign-in, sign-out and end.
+    var current = SessionState()
     /// When a session read last retried a deferred restore, to retry at most once a second.
-    var _lastDeferredRestoreAttempt: Date?
-    /// Cancels the session read waiting for the app to become active or for its retry.
-    var _cancelSessionRead: ForegroundActivation.Cancel?
-    /// Whether a session read is waiting, running or retrying, so the timer and a restore never
-    /// start a second one.
-    var _sessionReadPending = false
-    /// How many times the pending session read has failed to reach the wallet API in a row.
-    var _sessionReadRetryAttempt = 0
-    /// The last `expired` change, replayed to observers added before the next sign-in or sign-out.
-    var _latestExpiredChange: OMSWalletSessionChangeEvent?
+    var lastDeferredRestoreAttempt: Date?
     /// The active wallet and session of the last published change; a change is published only when
     /// they differ.
-    var _publishedState: (wallet: Wallet?, session: OMSWalletSession?) = (nil, nil)
-    /// Changes not yet delivered, each with the observers registered when it happened.
-    private var _pendingSessionChanges: [(
-        event: OMSWalletSessionChangeEvent,
-        observers: [SessionChangeObserverRegistration]
-    )] = []
-    private var _sessionChangeDeliveryScheduled = false
-    var _activeWallet: Wallet?
-    var _sessionRevision: UInt64 = 0
-    /// The in-flight `getCredential` refresh, shared by concurrent callers of the same session.
-    var _credentialRefresh: (
-        id: UUID,
-        revision: UInt64,
-        task: Task<CredentialRefreshOutcome, Never>
-    )?
-    /// When the request that last gave the active session's expiry completed: the sign-in, or the
-    /// last successful `GetCredential`. `nil` after a restore until a read succeeds.
-    var _lastCredentialRefreshAt: Date?
-    /// The active session's lifetime cap from its sign-in, or `nil` when unknown (a sign-in whose
-    /// credential expiry was not after its send).
-    var _sessionExpiryBounds: SessionExpiryBounds?
-    /// The last session revision ended because WaaS rejected its credential.
-    var _serverRejectedSessionRevision: UInt64?
-    /// The revision of a guest session whose credential WaaS rejected while it signs in again.
-    var _guestCredentialRejectedRevision: UInt64?
-    /// The signer credential the active wallet session was signed in with, or `nil` without one.
-    /// Another process sharing the keychain can sign in again and replace the key; operations
-    /// compare it with the signer's current credential first (`requireSessionSignerMatches`).
-    var _sessionSignerCredentialId: String?
+    var publishedState: (wallet: Wallet?, session: OMSWalletSession?) = (nil, nil)
     /// In registration order.
-    private var _sessionChangeObservers: [SessionChangeObserverRegistration] = []
-    /// The silent guest sign-in in flight, shared by every caller that needs it.
-    var _guestReauthentication: Task<Bool, Never>?
+    private(set) var sessionChangeObservers: [SessionChangeObserverRegistration] = []
     /// Held while the guest signs in again or a guest link runs; see `withGuestKey(_:)`.
     let guestKeyGate = SignedRequestGate()
-    /// A guest upgrade sent to WaaS whose outcome is not known yet.
-    var _unsettledGuestUpgrade: UnsettledGuestUpgrade?
-    /// The email link `startEmailLink` started, until `completeEmailLink` uses it.
-    var _pendingEmailLink: PendingEmailLink?
-    private var _verifier = ""
-    private var _challenge = ""
-    private var _pendingEmailAuth: PendingEmailAuth?
 
     /// The active wallet, or `nil` until auth completes or a session is restored, while a manual
     /// wallet selection is pending, and after sign-out or session expiry. Same shape as
     /// `listWallets()` entries.
-    public internal(set) var activeWallet: Wallet? {
-        get {
-            retryDeferredRestore(throttled: true)
-            return withSessionLock { _activeWallet }
-        }
-        set {
-            withSessionLock { _activeWallet = newValue }
-        }
+    public var activeWallet: Wallet? {
+        retryDeferredRestore(throttled: true)
+        return withSessionLock { current.wallet }
     }
     /// The active wallet's ID, or `""` when there is none.
     var walletId: String {
-        withSessionLock { _activeWallet?.id ?? "" }
+        withSessionLock { current.wallet?.id ?? "" }
     }
-    var verifier: String {
-        get {
-            withSessionLock { _verifier }
-        }
-        set {
-            withSessionLock { _verifier = newValue }
-        }
+    var sessionAuth: OMSWalletSessionAuth? {
+        withSessionLock { current.signedIn?.auth }
     }
-    var challenge: String {
-        get {
-            withSessionLock { _challenge }
-        }
-        set {
-            withSessionLock { _challenge = newValue }
-        }
-    }
-    var pendingEmailAuth: PendingEmailAuth? {
-        get {
-            withSessionLock { _pendingEmailAuth }
-        }
-        set {
-            withSessionLock { _pendingEmailAuth = newValue }
-        }
+    var activePendingWalletSelection: PendingWalletSelectionSession? {
+        withSessionLock { current.pendingSelection }
     }
 
     func saveNewPendingOIDCRedirectAuth(
         _ pending: PendingOIDCRedirectAuth,
-        requiredSessionRevision: UInt64
+        requiredSession: SessionState
     ) throws {
         try withOIDCRedirectAuthProjectLock {
             try withSessionLock {
-                try requireCurrentSessionRevisionLocked(requiredSessionRevision)
+                try requireCurrentSession(requiredSession)
                 try oidcRedirectAuthStore.save(pending)
             }
         }
@@ -285,10 +178,7 @@ public final class WalletClient: @unchecked Sendable {
 
     deinit {
         withSessionLock {
-            sessionExpiryTask?.cancel()
-            sessionExpiryTask = nil
-            _cancelSessionRead?()
-            _cancelSessionRead = nil
+            current.retire()
         }
     }
 
@@ -308,7 +198,7 @@ public final class WalletClient: @unchecked Sendable {
                 transport: SignedWaasTransport(
                     publishableKey: publishableKeyHolder,
                     scope: projectId,
-                    signer: { credentialSession.signer },
+                    signer: { credentialSession.signer(for: .main) },
                     attestation: attestation
                 ),
                 headers: { [:] }
@@ -371,9 +261,6 @@ public final class WalletClient: @unchecked Sendable {
         self.sleep = sleep
         self.runWhenProtectedDataAvailable = runWhenProtectedDataAvailable
         self.signedRequestDeadlineSeconds = signedRequestDeadlineSeconds
-        self._activeWallet = nil
-        self._sessionExpiresAt = nil
-        self._sessionAuth = nil
         // The public client is never wrapped: its errors (for example `inspectRemoteCredential`'s
         // 7202 for an unknown remote credential) say nothing about the session.
         self.signedClient = observingSessionCredential(signedClient)
@@ -387,16 +274,16 @@ public final class WalletClient: @unchecked Sendable {
             transport: SessionCredentialTransport(
                 base: client.transport,
                 gate: signedRequestGate,
-                sessionRevision: { [weak self] in self?.sessionRevisionSnapshot() ?? 0 },
-                sessionEnd: { [weak self] revision, credentialId in
-                    self?.sessionEnd(since: revision, signingWith: credentialId)
+                currentSession: { [weak self] in self?.withSessionLock { self?.current } },
+                sessionEnd: { [weak self] session, credentialId in
+                    self?.sessionEnd(of: session, signingWith: credentialId)
                 },
-                activeSessionRevision: { [weak self] in self?.activeWalletSessionRevision() },
-                onResponse: { [weak self] response, path, revision in
-                    self?.handleSessionCredentialResponse(response, path: path, revision: revision)
+                activeSession: { [weak self] in self?.activeSession() },
+                onResponse: { [weak self] response, path, session in
+                    self?.handleSessionCredentialResponse(response, path: path, session: session)
                 },
                 deadlineSeconds: signedRequestDeadlineSeconds,
-                signer: { [weak self] in self?.credentialSession.signer }
+                signer: { [weak self] in self?.signer }
             ),
             headers: client.headers
         )
@@ -414,96 +301,35 @@ public final class WalletClient: @unchecked Sendable {
     ) -> OMSWalletSessionChangeObservation {
         let registration = (id: UUID(), observer: observer)
         withSessionLock {
-            _sessionChangeObservers.append(registration)
-            if let replay = _latestExpiredChange, _activeWallet == nil {
-                queueSessionChangeLocked(replay, observers: [registration])
+            sessionChangeObservers.append(registration)
+            if case .signedOut(let replay?) = current.phase {
+                deliverLocked(replay, to: [registration])
             }
         }
         return OMSWalletSessionChangeObservation { [weak self] in
             self?.withSessionLock {
-                self?._sessionChangeObservers.removeAll { $0.id == registration.id }
+                self?.sessionChangeObservers.removeAll { $0.id == registration.id }
             }
         }
     }
 
-    /// Publishes a change of `activeWallet` or `session` to the observers registered now. Every
-    /// change except `expired` is published only when they differ from the last published ones.
-    /// Call it, under the session lock, once the change is complete; observers run later on the main
-    /// actor.
-    func publishSessionChangeLocked(_ change: SessionChange) {
-        let wallet = _activeWallet
-        let session = currentSessionLocked()?.session
-        let previous = _publishedState
-        var expiredSession: OMSWalletExpiredSession?
-        if case .expired(let expired) = change, wallet == nil {
-            expiredSession = expired
-        }
-        guard expiredSession != nil || previous.wallet != wallet || previous.session != session else {
-            return
-        }
-        _publishedState = (wallet, session)
-
-        let event: OMSWalletSessionChangeEvent
-        if let expiredSession {
-            event = .expired(expiredSession)
-            _latestExpiredChange = event
-        } else if let wallet, let session {
-            switch change {
-            case .restored:
-                event = .restored(wallet: wallet, session: session)
-            case .expiryUpdated:
-                event = .expiryUpdated(wallet: wallet, session: session)
-            case .signedIn:
-                event = .signedIn(wallet: wallet, session: session)
-            case .activation, .signedOut, .expired:
-                event = previous.wallet == nil
-                    ? .signedIn(wallet: wallet, session: session)
-                    : .walletChanged(wallet: wallet, session: session)
-            }
-            _latestExpiredChange = nil
-        } else {
-            event = .signedOut
-        }
-        queueSessionChangeLocked(event, observers: _sessionChangeObservers)
-    }
-
-    private func queueSessionChangeLocked(
-        _ event: OMSWalletSessionChangeEvent,
-        observers: [SessionChangeObserverRegistration]
-    ) {
+    /// Calls `observers` on the main actor, after the changes queued before this one; one removed
+    /// meanwhile is skipped.
+    func deliverLocked(_ event: OMSWalletSessionChangeEvent, to observers: [SessionChangeObserverRegistration]) {
         guard !observers.isEmpty else {
             return
         }
-        _pendingSessionChanges.append((event, observers))
-        guard !_sessionChangeDeliveryScheduled else {
-            return
-        }
-        _sessionChangeDeliveryScheduled = true
-        Task { @MainActor [weak self] in
-            self?.deliverSessionChanges()
-        }
-    }
-
-    /// Delivers queued changes in the order they happened; a change an observer causes is
-    /// delivered after the ones before it.
-    @MainActor
-    private func deliverSessionChanges() {
-        while let next = withSessionLock({ () -> (OMSWalletSessionChangeEvent, [SessionChangeObserverRegistration])? in
-            guard !_pendingSessionChanges.isEmpty else {
-                _sessionChangeDeliveryScheduled = false
-                return nil
-            }
-            let next = _pendingSessionChanges.removeFirst()
-            return (next.event, next.observers)
-        }) {
-            for registration in next.1 where isSessionChangeObserverRegistered(registration.id) {
-                registration.observer(next.0)
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                for registration in observers where self?.isSessionChangeObserverRegistered(registration.id) == true {
+                    registration.observer(event)
+                }
             }
         }
     }
 
     private func isSessionChangeObserverRegistered(_ id: UUID) -> Bool {
-        withSessionLock { _sessionChangeObservers.contains { $0.id == id } }
+        withSessionLock { sessionChangeObservers.contains { $0.id == id } }
     }
 
     func withSessionLock<T>(_ body: () throws -> T) rethrows -> T {
@@ -520,30 +346,14 @@ public final class WalletClient: @unchecked Sendable {
         return try body()
     }
 
-    func sessionRevisionSnapshot() -> UInt64 {
-        withSessionLock { _sessionRevision }
-    }
-
-    func requireCurrentSessionRevision(_ revision: UInt64) throws {
-        try withSessionLock {
-            try requireCurrentSessionRevisionLocked(revision)
-        }
-    }
-
-    func requireCurrentSessionRevisionLocked(_ revision: UInt64) throws {
-        guard _sessionRevision == revision else {
-            throw OMSWalletError.sessionMissing()
-        }
-    }
-
     func requireWalletSelectionOrActiveSession() async throws {
         try await refreshLocallyExpiredSession()
         if expireCurrentSessionIfNeeded() {
             throw OMSWalletError.sessionExpired()
         }
         let hasActiveSession = withSessionLock { () -> Bool in
-            let hasWallet = !(_activeWallet?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let hasVerifiedAuth = !(_sessionExpiresAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasWallet = !(current.wallet?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasVerifiedAuth = !(current.signedIn?.expiresAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             return hasWallet || hasVerifiedAuth
         }
         guard hasActiveSession else {
@@ -570,7 +380,7 @@ public final class WalletClient: @unchecked Sendable {
 
     func requireActiveCredential() throws {
         try requireSessionSignerMatches()
-        guard try credentialSession.signer.hasCredential() else {
+        guard try signer.hasCredential() else {
             throw OMSWalletError.sessionMissing()
         }
     }
@@ -582,7 +392,7 @@ public final class WalletClient: @unchecked Sendable {
     func createSequenceWallet(
         wallet: Wallet,
         sessionMetadata: SessionMetadata,
-        requiredSessionRevision: UInt64,
+        requiredSession: SessionState,
         oidcRedirectAuthOwnership: PendingOIDCRedirectAuth? = nil
     ) throws {
         guard StorableCredentials.isValidStoredWallet(wallet) else {
@@ -593,32 +403,21 @@ public final class WalletClient: @unchecked Sendable {
         }
         let persist = {
             try self.withSessionLock {
-                try self.requireCurrentSessionRevisionLocked(requiredSessionRevision)
-                // Within the same session only the wallet changes: the session's current metadata
-                // wins over `sessionMetadata`, captured before the activation request, so an expiry
-                // read applied meanwhile is not rolled back. Sign-in set it before activating.
-                let metadata = self.currentSessionMetadataLocked() ?? sessionMetadata
-                try self.persistSessionLocked(
-                    wallet: wallet,
-                    expiresAt: metadata.expiresAt,
-                    auth: metadata.auth,
-                    expiryBounds: metadata.expiryBounds
+                try self.requireCurrentSession(requiredSession)
+                // Within the same session only the wallet changes: the session's current expiry
+                // and auth win over `sessionMetadata`, captured before the activation request, so
+                // an expiry read applied meanwhile is not rolled back.
+                var signedIn = self.current.signedIn ?? SignedIn(
+                    expiresAt: sessionMetadata.expiresAt,
+                    auth: sessionMetadata.auth,
+                    expiryBounds: sessionMetadata.expiryBounds
                 )
-                // An activation also ends a selection the sign-in was still waiting for.
-                self.activePendingWalletSelection = nil
+                try self.persistSessionLocked(wallet: wallet, signedIn)
                 // The credential `persist` just recorded with the wallet.
-                self._sessionSignerCredentialId = try? self.credentialSession.signer.credentialId()
-                self._activeWallet = wallet
-                self._sessionExpiresAt = metadata.expiresAt
-                self._sessionAuth = metadata.auth
-                self._sessionExpiryBounds = metadata.expiryBounds
-                // Sign-in recorded its read in `completeWalletAuth`. Activating another wallet is not
-                // a read: a restored session not read yet stays unread, so the expiry timer keeps
-                // the restore-time bound instead of trusting the saved expiry.
-                self.publishSessionChangeLocked(.activation)
-            }
-            if let snapshot = self.currentSessionSnapshot() {
-                self.scheduleSessionExpiry(snapshot)
+                signedIn.signerCredentialId = try? self.signer.credentialId()
+                // Activating another wallet is not an expiry read: a restored session not read yet
+                // stays unread, so the expiry timer keeps the restore-time bound.
+                self.commitLocked(signedIn, wallet: wallet, as: .activation)
             }
         }
         if let oidcRedirectAuthOwnership {
