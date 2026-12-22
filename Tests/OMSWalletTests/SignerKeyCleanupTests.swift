@@ -90,3 +90,79 @@ private struct SharedTag {
     #expect(fixture.signer.hasStoredCredential)
     #expect(fixture.signer.clearCallCount == 0)
 }
+
+/// Another process sharing the keychain signs in: it replaces the key and writes its session.
+private func signInAsAnotherProcess(_ fixture: MockWalletClientFixture) throws -> StorableCredentials {
+    fixture.signer.replaceKey(credentialId: "0xnewer-sign-in")
+    let record = StorableCredentials(
+        wallet: activeTestWallet("0x2222222222222222222222222222222222222222", id: "wallet-newer"),
+        signerCredentialId: "0xnewer-sign-in",
+        alg: fixture.signer.alg,
+        expiresAt: "2099-01-01T00:00:00Z",
+        auth: .email(OMSWalletEmailSessionAuth(email: "newer@example.com")),
+        expiryBounds: testExpiryBounds
+    )
+    try fixture.keychain.set(
+        record.jsonString(),
+        forKey: Constants.credentialsStorageKey(environment: fixture.environment, scope: fixture.projectId)
+    )
+    return record
+}
+
+enum RequestInFlight: CaseIterable {
+    case walletActivation, expiryRead
+}
+
+@Test(arguments: RequestInFlight.allCases)
+func TestSignInElsewhereDuringARequestKeepsItsStoredSession(_ request: RequestInFlight) async throws {
+    let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
+    switch request {
+    case .walletActivation:
+        // A session just signed in, so no response starts a background read that would notice.
+        try await startTestEmailSignIn(fixture)
+        let signedIn = testWallet(id: "wallet-main", address: "0x1111111111111111111111111111111111111111")
+        try fixture.transport.enqueueSignIn(signedIn)
+        try fixture.transport.enqueue(UseWalletResponse(wallet: signedIn), for: WaasAPI.UseWallet.urlPath)
+        _ = try await fixture.client.completeEmailAuth(code: "123456")
+    case .expiryRead:
+        // The read is made by a call on a locally expired session.
+        try seedSession(
+            fixture,
+            wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+            expiresAt: "2026-01-01T00:00:00Z"
+        )
+    }
+    let path = request == .expiryRead ? WaasAPI.GetCredential.urlPath : WaasAPI.UseWallet.urlPath
+    if request == .expiryRead {
+        try fixture.transport.enqueue(credentialResponse(expiresAt: "2026-01-11T00:00:00Z"), for: path)
+    } else {
+        try fixture.transport.enqueue(
+            UseWalletResponse(wallet: testWallet(id: "wallet-other", address: "0x1111111111111111111111111111111111111111")),
+            for: path
+        )
+    }
+    let held = fixture.transport.holdNextResponse(for: path)
+    let client = fixture.client
+    let call = Task {
+        switch request {
+        case .walletActivation:
+            _ = try await client.useWallet(walletId: "wallet-other")
+        case .expiryRead:
+            _ = try await client.signMessage(network: .polygon, message: "hello")
+        }
+    }
+    await held.waitForRequest()
+
+    let newer = try signInAsAnotherProcess(fixture)
+    fixture.signer.resetClearCallCount()
+    held.open()
+    let error = await #expect(throws: OMSWalletError.self) { try await call.value }
+
+    #expect(error?.code == .sessionMissing)
+    let stored = try #require(try fixture.storedCredentials())
+    #expect(stored.signerCredentialId == newer.signerCredentialId)
+    #expect(stored.wallet == newer.wallet)
+    #expect(stored.expiresAt == newer.expiresAt)
+    #expect(fixture.client.session == nil)
+    #expect(fixture.signer.clearCallCount == 0)
+}

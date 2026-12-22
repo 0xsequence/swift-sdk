@@ -188,6 +188,8 @@ public final class WalletClient: @unchecked Sendable {
     var _sessionExpiryBounds: SessionExpiryBounds?
     /// The last session revision ended because WaaS rejected its credential.
     var _serverRejectedSessionRevision: UInt64?
+    /// The revision of a guest session whose credential WaaS rejected while it signs in again.
+    var _guestCredentialRejectedRevision: UInt64?
     /// The signer credential the active wallet session was signed in with, or `nil` without one.
     /// Another process sharing the keychain can sign in again and replace the key; operations
     /// compare it with the signer's current credential first (`requireSessionSignerMatches`).
@@ -678,12 +680,14 @@ public final class WalletClient: @unchecked Sendable {
                 // wins over `sessionMetadata`, captured before the activation request, so an expiry
                 // read applied meanwhile is not rolled back. Sign-in set it before activating.
                 let metadata = self.currentSessionMetadataLocked() ?? sessionMetadata
-                try self.credentialSession.persist(
+                try self.persistSessionLocked(
                     wallet: wallet,
                     expiresAt: metadata.expiresAt,
                     auth: metadata.auth,
                     expiryBounds: metadata.expiryBounds
                 )
+                // An activation also ends a selection the sign-in was still waiting for.
+                self.activePendingWalletSelection = nil
                 // The credential `persist` just recorded with the wallet.
                 self._sessionSignerCredentialId = try? self.credentialSession.signer.credentialId()
                 self._activeWallet = wallet

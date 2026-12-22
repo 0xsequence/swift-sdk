@@ -105,7 +105,8 @@ extension WalletClient {
                 try clearSession(clearOidcRedirectAuth: true)
             }
             do {
-                if credentialSession.slot != .guest {
+                // A session upgraded from a guest may still be waiting to be restored.
+                if credentialSession.slot != .guest, try !credentialSession.storedAccountUsesGuestKey() {
                     try credentialSession.clearGuestKey()
                 }
                 try credentialSession.deleteGuestRecord()
@@ -200,7 +201,7 @@ extension WalletClient {
                 guard try guestWalletIdLocked() == walletId else {
                     return (false, nil)
                 }
-                try credentialSession.persist(
+                try persistSessionLocked(
                     wallet: wallet,
                     expiresAt: response.credential.expiresAt,
                     auth: .guest,
@@ -243,7 +244,7 @@ extension WalletClient {
     /// Instead of ending a guest session whose credential ended (or is about to), signs the guest
     /// in again with its key in the background and returns `true`; `end` runs when that fails.
     /// Returns `false`, doing nothing, for any other session. Call with the session lock held.
-    func divertGuestSessionEndLocked(revision: UInt64, end: @escaping @Sendable () -> Void) -> Bool {
+    func divertGuestSessionEndLocked(revision: UInt64, end: (@Sendable () -> Void)?) -> Bool {
         guard _sessionRevision == revision,
               sessionAuth?.isGuest == true,
               credentialSession.slot == .guest,
@@ -303,15 +304,21 @@ extension WalletClient {
         if !isUpgraded, keyMatches {
             continued = (try? await refreshGuestSession(bindingOwnedWallets: false)) != nil
         }
-        let isCurrent = withSessionLock { () -> Bool in
+        let (isCurrent, wasRejected) = withSessionLock { () -> (Bool, Bool) in
             guard _sessionRevision == revision else {
-                return false
+                return (false, false)
             }
             _guestReauthentication = nil
-            return true
+            let wasRejected = _guestCredentialRejectedRevision == revision
+            _guestCredentialRejectedRevision = nil
+            return (true, wasRejected)
         }
         if !continued, isCurrent {
-            end?()
+            if wasRejected {
+                endSessionRejectedByServerWithoutGuestReauth(revision: revision)
+            } else {
+                end?()
+            }
         }
         return continued
     }

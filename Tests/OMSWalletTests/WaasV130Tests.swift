@@ -48,7 +48,8 @@ func makeFakeWaasClient(
     projectId: String = "proj_\(UUID().uuidString)",
     signedClientSigners: SignerRecorder? = nil,
     // A relaunched client passes the first one's server, which knows its credential.
-    server: FakeWaas? = nil
+    server: FakeWaas? = nil,
+    currentDate: @escaping () -> Date = Date.init
 ) -> FakeWaasFixture {
     if (try? signer.credentialId()) == "0xmock-credential" {
         signer.replaceKey(credentialId: "0xmain-key")
@@ -84,6 +85,7 @@ func makeFakeWaasClient(
         publicClient: WaasPublicClient(baseURL: environment.walletApiUrl, transport: waas),
         oidcRedirectAuthStore: InMemoryOIDCRedirectAuthStore(),
         signedClientFactory: makeSignedClient,
+        currentDate: currentDate,
         runWhenActive: { body in
             body()
             return {}
@@ -875,4 +877,33 @@ func TestGuestLinkSignsInAgainAfterARefusal(isStale: Bool) async throws {
         #expect(error.txnId == nil)
     }
     #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 1)
+}
+
+@Test func TestCallRejectedWhileAGuestSignsInAgainReportsTheExpiry() async throws {
+    let now = LockedBox(Date())
+    let fixture = makeFakeWaasClient(currentDate: { now.withValue { $0 } })
+    let client = fixture.client
+    _ = try await client.signInAsGuest()
+    let rejected = fixture.waas.hold(WaasAPI.SignMessage.urlPath)
+    fixture.waas.inject(400, name: "KeyExpired", code: 7203, for: WaasAPI.SignMessage.urlPath)
+    let sent = Task { try await client.signMessage(network: .polygon, message: "sent") }
+    await rejected.waitForRequest()
+
+    // The session expires locally, so the next call signs the guest in again, which fails.
+    now.withValue { $0 = $0.addingTimeInterval(FakeWaas.lifetime + 60) }
+    let renewal = fixture.waas.hold(WaasAPI.CommitVerifier.urlPath)
+    fixture.waas.inject(503, name: "Unavailable", code: 0, for: WaasAPI.CommitVerifier.urlPath)
+    let later = Task { try await client.signMessage(network: .polygon, message: "later") }
+    while !client.signedRequestGate.hasWaiters {
+        await Task.yield()
+    }
+    rejected.release()
+    await renewal.waitForRequest()
+    renewal.release()
+
+    let sentError = await captureOMSError { _ = try await sent.value }
+    let laterError = await captureOMSError { _ = try await later.value }
+    #expect(sentError?.code == .sessionExpired)
+    #expect(laterError?.code == .sessionExpired)
+    #expect(client.session == nil)
 }

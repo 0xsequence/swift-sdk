@@ -211,9 +211,6 @@ extension WalletClient {
             sessionMetadata: context.metadata,
             requiredSessionRevision: context.revision
         )
-        if case .pending = context {
-            activePendingWalletSelection = nil
-        }
         return WalletActivationResult(wallet: wallet)
     }
 

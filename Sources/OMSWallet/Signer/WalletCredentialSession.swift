@@ -284,6 +284,19 @@ final class WalletCredentialSession {
         }
     }
 
+    /// Whether the stored session is an account's, signed by the guest key. Throws when the keychain
+    /// cannot be read.
+    func storedAccountUsesGuestKey() throws -> Bool {
+        switch storedSession() {
+        case .none:
+            return false
+        case .unavailable:
+            throw OMSWalletError.storageError(message: "Stored session read failed.")
+        case .stored(let stored):
+            return stored.signerSlot == .guest && !stored.auth.isGuest
+        }
+    }
+
     /// Deletes the guest key, for `deleteGuestAccount`.
     func clearGuestKey() throws {
         try withLock {

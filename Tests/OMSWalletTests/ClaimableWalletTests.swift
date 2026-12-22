@@ -405,3 +405,18 @@ private func pendingSelection(
     #expect(fixture.client.activePendingWalletSelection != nil)
     #expect(try fixture.storedCredentials() == nil)
 }
+
+@Test func TestActivatingAWalletDirectlyEndsThePendingSelection() async throws {
+    let fixture = makeMockWalletClient()
+    let selection = try #require(try await pendingSelection(fixture, claimable: []))
+    let wallet = testWallet(id: "wallet-direct", address: "0x1111111111111111111111111111111111111111")
+    try fixture.transport.enqueue(UseWalletResponse(wallet: wallet), for: WaasAPI.UseWallet.urlPath)
+
+    _ = try await fixture.client.useWallet(walletId: "wallet-direct")
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        _ = try await selection.createAndSelectWallet()
+    }
+    #expect(error?.code == .walletSelectionStale)
+    #expect(fixture.client.activeWallet?.id == "wallet-direct")
+}

@@ -53,17 +53,6 @@ private final class ProtectedDataTrigger: @unchecked Sendable {
 
 private let wallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-restored")
 
-private func credentialResponse(expiresAt: String) -> WaasAPI.GetCredential.Response {
-    WaasAPI.GetCredential.Response(
-        credential: WaasCredentialInfo(
-            credentialId: "0xmock-credential",
-            type: .direct,
-            expiresAt: expiresAt,
-            isCaller: true
-        )
-    )
-}
-
 private struct LockedLaunch {
     let fixture: MockWalletClientFixture
     let keychain: InMemoryKeychain
@@ -309,4 +298,38 @@ private func waitForSessionExpiry(_ client: WalletClient, _ expiresAt: String) a
     launched.trigger.fire()
 
     #expect(launched.fixture.client.walletId == wallet.id)
+}
+
+@Test func TestDeletingTheGuestAccountBeforeARestoreKeepsTheUpgradedSessionsKey() throws {
+    let guestSigner = MockCredentialSigner()
+    let keychain = InMemoryKeychain()
+    let trigger = ProtectedDataTrigger()
+    // The session of a guest upgraded to an account: the guest key signs it.
+    _ = try keychain.set(
+        StorableCredentials(
+            wallet: wallet,
+            signerCredentialId: try guestSigner.credentialId(),
+            alg: guestSigner.alg,
+            expiresAt: "2099-01-01T00:00:00Z",
+            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+            expiryBounds: testExpiryBounds,
+            signerSlot: .guest
+        ).jsonString(),
+        forKey: Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
+    )
+    guestSigner.isLocked = true
+    let fixture = makeMockWalletClient(
+        projectId: projectId,
+        keychain: keychain,
+        guestSigner: guestSigner,
+        runWhenProtectedDataAvailable: trigger.run
+    )
+    #expect(fixture.client.walletId.isEmpty)
+    guestSigner.isLocked = false
+
+    try fixture.client.deleteGuestAccount()
+    trigger.fire()
+
+    #expect(guestSigner.hasStoredCredential)
+    #expect(fixture.client.walletId == wallet.id)
 }

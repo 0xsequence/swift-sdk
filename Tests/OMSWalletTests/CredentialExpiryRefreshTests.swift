@@ -8,7 +8,7 @@ private func isoTimestamp(_ date: Date) -> String {
     return formatter.string(from: date)
 }
 
-private func credentialResponse(expiresAt: String) -> WaasAPI.GetCredential.Response {
+func credentialResponse(expiresAt: String) -> WaasAPI.GetCredential.Response {
     WaasAPI.GetCredential.Response(
         credential: WaasCredentialInfo(
             credentialId: "0xmock-credential",

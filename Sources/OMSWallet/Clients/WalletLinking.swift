@@ -551,7 +551,7 @@ extension WalletClient {
             guard let wallet = _activeWallet else {
                 throw OMSWalletError.sessionMissing()
             }
-            try credentialSession.persist(
+            try persistSessionLocked(
                 wallet: wallet,
                 expiresAt: expiresAt,
                 auth: auth,

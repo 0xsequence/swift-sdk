@@ -470,6 +470,29 @@ extension WalletClient {
         return try signer.credentialId().lowercased() == credentialId.lowercased()
     }
 
+    /// Writes the record of this client's session. When the signer no longer holds the key the
+    /// session signed in with, another sign-in sharing the keychain wrote its own record: this
+    /// client's session ends instead, and nothing is written.
+    func persistSessionLocked(
+        wallet: Wallet,
+        expiresAt: String,
+        auth: OMSWalletSessionAuth,
+        expiryBounds: SessionExpiryBounds?
+    ) throws {
+        try requireSessionSignerMatches()
+        // A sign-in that has no wallet yet.
+        if let credentialId = _sessionSignerCredentialId, !(try sessionSignerMatchesLocked(credentialId)) {
+            clearSessionWithReplacedSignerLocked()
+            throw OMSWalletError.sessionMissing()
+        }
+        try credentialSession.persist(
+            wallet: wallet,
+            expiresAt: expiresAt,
+            auth: auth,
+            expiryBounds: expiryBounds
+        )
+    }
+
     /// Ends this client's session in memory only. The keychain key and stored record are left
     /// alone: they belong to the session that replaced this one, or are already gone.
     private func clearSessionWithReplacedSignerLocked() {
@@ -711,12 +734,15 @@ extension WalletClient {
             }
             // The in-memory session follows the server even if the keychain write fails; a stale
             // stored expiry only means the next launch refreshes again.
-            try? credentialSession.persist(
+            try? persistSessionLocked(
                 wallet: wallet,
                 expiresAt: expiresAt,
                 auth: auth,
                 expiryBounds: _sessionExpiryBounds
             )
+            guard _sessionRevision == revision else {
+                return .superseded
+            }
             sessionExpiresAt = expiresAt
             _lastCredentialRefreshAt = currentDate()
             guard !isSessionExpired(session) else {
@@ -815,16 +841,17 @@ extension WalletClient {
             guard _sessionRevision == revision, currentSessionLocked() != nil else {
                 return
             }
-            if divertGuestSessionEndLocked(revision: revision, end: { [weak self] in
-                self?.endSessionRejectedByServerWithoutGuestReauth(revision: revision)
-            }) {
+            if divertGuestSessionEndLocked(revision: revision, end: nil) {
+                // The sign-in under way may have been started by local expiry, which does not
+                // report a rejection.
+                _guestCredentialRejectedRevision = revision
                 return
             }
             endSessionRejectedByServerWithoutGuestReauth(revision: revision)
         }
     }
 
-    private func endSessionRejectedByServerWithoutGuestReauth(revision: UInt64) {
+    func endSessionRejectedByServerWithoutGuestReauth(revision: UInt64) {
         withSessionLock {
             guard _sessionRevision == revision, let session = currentSessionLocked() else {
                 return
