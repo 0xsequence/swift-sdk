@@ -41,6 +41,47 @@ should be present, and which tests own the contract.
   but post-submit status polling failed. Retry by checking transaction status
   with the returned `txnId`.
 
+## Handling errors
+
+Public methods throw `OMSWalletError` with `code`, `operation`, `status`, `retryable` and `txnId`.
+Branch on `code`. When the service explains an error,
+`upstreamError.cause` holds its reason behind a generic message such as
+`"The request was invalid"`, for example
+`"wallet is not activated on chain: it must receive TRX or a token before it can send"`.
+
+```swift
+let value = try parseUnits(value: "0.001", decimals: 18)
+do {
+    let txResult = try await omsWallet.wallet.sendTransaction(
+        network: .amoy,
+        to: "0x1111111111111111111111111111111111111111",
+        value: value
+    )
+    if txResult.status == .pending {
+        print("Submitted:", txResult.txnId)
+    } else {
+        print("Sent:", txResult.txnHash ?? "no hash")
+    }
+} catch let error as OMSWalletError {
+    switch error.code {
+    case .sessionMissing, .sessionExpired:
+        print("Sign in again")
+    case .httpError where error.retryable == true:
+        print("Retry:", error.localizedDescription)
+    case .transactionExecutionUnconfirmed:
+        print("Execution unconfirmed:", error.txnId ?? "unknown")
+    case .transactionStatusLookupFailed:
+        print("Transaction status lookup failed:", error.txnId ?? "unknown")
+    case .guardUnavailable:
+        print("Guard unreachable, retry later")
+    case .guardRejected:
+        print("Guard refused:", error.localizedDescription)
+    default:
+        print("OMS Wallet error:", error.localizedDescription, error.upstreamError as Any)
+    }
+}
+```
+
 ## Error codes
 
 | Code | Meaning | Was anything sent? | What to do |

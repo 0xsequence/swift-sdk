@@ -60,7 +60,7 @@ typed-data signing, signature verification, token balances, and unit formatting.
   `Examples/sdk-demo/oms-wallet-demo/` contain the SwiftUI demo app.
 - `Examples/trails-actions/trails-actions.xcodeproj` and
   `Examples/trails-actions/trails-actions/` contain the Trails Actions demo app.
-- `README.md` is the user-facing guide; `API.md` is the detailed API reference.
+- `README.md` is the quickstart; `docs/` holds the topic pages; `API.md` is the detailed API reference.
 - `docs/error-contracts.md` is the public error contract matrix and expectation
   source for error behavior changes.
 
@@ -130,7 +130,7 @@ requested later with `@claude review` in a PR comment.
 
 ## Documentation
 
-Update `README.md` when user-facing setup or flow examples change. `API.md` is
+Update `README.md` or the topic page in `docs/` when user-facing setup or flow examples change. `API.md` is
 generated: when public methods, parameters, models, or doc comments change, run
 `scripts/generate-api.sh` (CI checks it with `--check`), regenerate the baseline
 with `UPDATE_PUBLIC_API_BASELINE=1 scripts/check-public-api-does-not-expose-generated-waas.sh`,
@@ -175,9 +175,9 @@ happens.
 
 | When this changes… | Also update… |
 |---|---|
-| Public API methods or models | `API.md`, `README.md` (if user-facing), tests |
+| Public API methods or models | `API.md`, `README.md` or `docs/` (if user-facing), tests |
 | Test commands | `TESTING.md`, `ci.yml`, `AGENTS.md` Common Commands |
 | Repository structure | `AGENTS.md` Repository Layout |
 | Swift version or platform targets | `Package.swift`, `ci.yml`, `README.md`. The React Native SDK depends on this SDK, so raising iOS or Swift/Xcode requirements also raises its supported minimum: check its iOS requirements and Expo minimum fixture (`0xPolygon/oms-wallet-react-native-sdk`, `compatibility-tests/expo-min`) before releasing |
 | New third-party dependency added | `Package.swift`, `AGENTS.md` third-party docs guidance |
-| Demo app flows change | `README.md`, `Examples/` |
+| Demo app flows change | `README.md`, `docs/sign-in.md`, `Examples/` |
