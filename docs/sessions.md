@@ -113,7 +113,8 @@ receives it, so keep one app-level store.
 
 A sign-in or sign-out in an app extension or another process sharing the keychain is noticed at
 this process's next wallet call, which reports `.signedOut` (or `.expired` when that session's own
-expiry ended it).
+expiry ended it). A sign-out keeps a guest's key, so a guest session notices it only at its next
+wallet switch or expiry update.
 
 Prefer streams? Wrap the observer:
 
