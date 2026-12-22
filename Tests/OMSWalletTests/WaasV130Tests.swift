@@ -715,8 +715,12 @@ func TestGuestLinkSignsInAgainAfterARefusal(isStale: Bool) async throws {
     try await fixture.client.startEmailLink(email: "other@example.com")
     fixture.waas.ageSignIn("0xmain-key")
 
-    await expectOMSError(.stepUpRequired) {
+    do {
         try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)
+        Issue.record("Expected stepUpRequired")
+    } catch let error as OMSWalletError {
+        #expect(error.code == .stepUpRequired)
+        #expect(!error.localizedDescription.contains("publishable key"))
     }
     #expect(fixture.waas.requestCount(WaasAPI.LinkAccount.urlPath) == 1)
 }

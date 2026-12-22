@@ -232,7 +232,7 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
         static let keyNotFound = Failure(status: 404, name: "KeyNotFound", code: 7202)
         static let keyExpired = Failure(status: 400, name: "KeyExpired", code: 7203)
         static let unauthorized = Failure(status: 401, name: "Unauthorized", code: 7207)
-        static let stepUpRequired = Failure(status: 403, name: "StepUpRequired", code: 7209)
+        static let stepUpRequired = Failure(status: 401, name: "StepUpRequired", code: 7209)
         static let answerIncorrect = Failure(status: 400, name: "AnswerIncorrect", code: 7003)
         static let commitmentConsumed = Failure(status: 400, name: "CommitmentConsumed", code: 7008)
         static let walletNotFound = Failure(status: 404, name: "WalletNotFound", code: 7300)

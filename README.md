@@ -98,10 +98,6 @@ Create `OMSWallet` once at app startup. It restores a saved session automaticall
   |---|---|
   | `pk_sdbx_` | `https://sandbox-api.polygon.technology` |
   | `pk_live_` | `https://api.polygon.technology` |
-  | `pk_stg_sdbx_` | `https://sandbox-api.stg.polygon-dev.technology` |
-  | `pk_stg_live_` | `https://api.stg.polygon-dev.technology` |
-  | `pk_dev_sdbx_` | `https://sandbox-api.dev.polygon-dev.technology` |
-  | `pk_dev_live_` | `https://api.dev.polygon-dev.technology` |
 
 - **OIDC redirects.** Register your return URI, such as `yourapp://auth/callback`, as an app URL
   scheme or universal link.

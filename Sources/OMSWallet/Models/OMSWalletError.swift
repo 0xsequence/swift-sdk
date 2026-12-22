@@ -521,8 +521,10 @@ private extension WebRPCError {
         if let serviceCause, serviceCause != message {
             message += ": \(serviceCause)"
         }
-        // 7201 to 7207 are about the session credential, not the publishable key.
-        return (7201...7207).contains(code) ? message : messageWithKeyHint(message, status: status)
+        // These are about the session credential, not the publishable key.
+        return (7201...7207).contains(code) || kind == .stepUpRequired
+            ? message
+            : messageWithKeyHint(message, status: status)
     }
 
     private func toWaasUpstreamError(status: Int?) -> OMSWalletUpstreamError {
