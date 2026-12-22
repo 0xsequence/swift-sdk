@@ -517,3 +517,96 @@ func TestRequestStillQueuedWhenItsSessionEndsIsNotSent(_ end: SessionEndWhileQue
         #expect(try await sent.value == "0xsigned")
     }
 }
+
+/// A client whose requests are signed by `signer` and counted at `host`, with no session stored.
+private func makeSigningClient(
+    host: String,
+    signer: any CredentialSigner,
+    projectId: String = "prj_\(UUID().uuidString)",
+    keychain: InMemoryKeychain = InMemoryKeychain()
+) -> WalletClient {
+    let transport = SignedWaasTransport(
+        publishableKey: "pk", scope: projectId, signer: signer, session: CountingURLProtocol.session()
+    )
+    return WalletClient(
+        publishableKeyHolder: PublishableKeyHolder("pk"),
+        projectId: projectId,
+        environment: testEnvironment,
+        credentialSession: WalletCredentialSession(
+            environment: testEnvironment,
+            projectId: projectId,
+            keychain: keychain,
+            signerFactory: { _, _, _ in signer },
+            guestSignerFactory: { _, _, _ in signer }
+        ),
+        signedClient: WaasClient(baseURL: "https://\(host)", transport: transport),
+        authClient: WaasClient(baseURL: "https://\(host)", transport: transport),
+        publicClient: WaasPublicClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
+        runWhenActive: { _ in {} }
+    )
+}
+
+enum KeyChangeWhileSigning: CaseIterable {
+    case removedBeforeSigning, replacedWhileSigning
+}
+
+@Test(arguments: KeyChangeWhileSigning.allCases)
+func TestRequestWhoseKeyChangesWhileItIsSignedIsNotSent(_ change: KeyChangeWhileSigning) async throws {
+    let host = CountingURLProtocol.register()
+    let signer = MockCredentialSigner()
+    let projectId = "prj_\(UUID().uuidString)"
+    let keychain = InMemoryKeychain()
+    try keychain.set(
+        StorableCredentials(
+            wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+            signerCredentialId: try signer.credentialId(),
+            alg: signer.alg,
+            expiresAt: "2099-01-01T00:00:00Z",
+            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+            expiryBounds: testExpiryBounds
+        ).jsonString(),
+        forKey: Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
+    )
+    let client = makeSigningClient(host: host, signer: signer, projectId: projectId, keychain: keychain)
+    #expect(client.walletId == "wallet-main")
+    switch change {
+    case .removedBeforeSigning:
+        signer.onNextNonce = { try? signer.clear() }
+    case .replacedWhileSigning:
+        signer.onSign = { signer.replaceKey(credentialId: "0xnewer-sign-in") }
+    }
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        try await client.signMessage(network: .polygon, message: "message")
+    }
+
+    #expect(error?.code == .sessionMissing)
+    #expect(CountingURLProtocol.count(host: host, pathSuffix: "/SignMessage") == 0)
+    #expect(signer.hasStoredCredential == (change == .replacedWhileSigning))
+}
+
+enum SignInStart: CaseIterable {
+    case email, idToken, guest
+}
+
+@Test(arguments: SignInStart.allCases)
+func TestSignInsFirstRequestCreatesItsKey(_ start: SignInStart) async throws {
+    let host = CountingURLProtocol.register()
+    let signer = MockCredentialSigner()
+    try signer.clear()
+    let client = makeSigningClient(host: host, signer: signer)
+
+    // The stub's empty answer fails the sign-in after its first request, which needs a key to be sent.
+    switch start {
+    case .email:
+        try? await client.startEmailAuth(email: "user@example.com")
+    case .idToken:
+        _ = try? await client.signInWithOidcIdToken(
+            idToken: try fakeOidcIdToken(), issuer: "https://issuer.example", audience: "audience"
+        )
+    case .guest:
+        _ = try? await client.signInAsGuest()
+    }
+
+    #expect(CountingURLProtocol.count(host: host, pathSuffix: "/CommitVerifier") == 1)
+}

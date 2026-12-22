@@ -31,7 +31,9 @@ extension WalletClient {
                     handle: email
                 )
 
-                let response = try await authClient.commitVerifier(params)
+                let response = try await SignedRequestAttempt.$createsKey.withValue(true) {
+                    try await authClient.commitVerifier(params)
+                }
 
                 try withSessionLock {
                     try requireCurrentSessionRevisionLocked(authRevision)
@@ -121,18 +123,20 @@ extension WalletClient {
 
             do {
                 let expiresAt = try OidcIdToken.expiresAtEpochSeconds(idToken)
-                let response = try await authClient.commitVerifier(
-                    CommitVerifierRequest(
-                        identityType: .oidc,
-                        authMode: .idToken,
-                        metadata: [
-                            "iss": issuer,
-                            "aud": audience,
-                            "exp": String(expiresAt)
-                        ],
-                        handle: OidcIdToken.handleHash(idToken)
+                let response = try await SignedRequestAttempt.$createsKey.withValue(true) {
+                    try await authClient.commitVerifier(
+                        CommitVerifierRequest(
+                            identityType: .oidc,
+                            authMode: .idToken,
+                            metadata: [
+                                "iss": issuer,
+                                "aud": audience,
+                                "exp": String(expiresAt)
+                            ],
+                            handle: OidcIdToken.handleHash(idToken)
+                        )
                     )
-                )
+                }
 
                 let (auth, expiryBounds) = try await confirmOidcIdTokenSignIn(
                     idToken: idToken,

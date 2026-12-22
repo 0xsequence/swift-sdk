@@ -108,6 +108,8 @@ protocol ReportsSendStart {}
 final class SignedRequestAttempt: @unchecked Sendable {
     /// The attempt of the signed request this task is sending, for its transport.
     @TaskLocal static var current: SignedRequestAttempt?
+    /// Set around a sign-in's first request, which may create the signing key.
+    @TaskLocal static var createsKey = false
 
     private enum State {
         case waiting
@@ -122,6 +124,8 @@ final class SignedRequestAttempt: @unchecked Sendable {
     private let reportsSendStart: Bool
     /// The signer the request is signed with, fixed when it was made.
     let signer: (any CredentialSigner)?
+    /// The key `signer` held then, set before the request is queued; the request is signed with it.
+    var credentialId: String?
 
     init(reportsSendStart: Bool, signer: (any CredentialSigner)? = nil) {
         self.reportsSendStart = reportsSendStart
@@ -277,6 +281,7 @@ struct SessionCredentialTransport: WebRPCTransport {
         // Read before queueing: the key the request is to be signed with, and its queue.
         let signer = attempt.signer
         let credentialId = try await SignerWork.run { signer?.credentialIdIfPresent }
+        attempt.credentialId = credentialId
         return try await gate.run(credentialId) {
             guard attempt.begin() else {
                 throw CancellationError()
@@ -309,7 +314,11 @@ struct SessionCredentialTransport: WebRPCTransport {
                 }
             } catch let error as RequestNotSentError {
                 RequestSendRecord.current?.recordFailedBeforeSending()
-                throw error
+                guard error.underlying is SigningKeyUnavailable else {
+                    throw error
+                }
+                let end = try await SignerWork.run { sessionEnd(madeIn, credentialId) }
+                throw WebRPCTransportError(message: (end ?? .signedOut).rawValue)
             }
             // Before the next request gets its turn: this response may end the session. Requests
             // this starts are not this caller's.

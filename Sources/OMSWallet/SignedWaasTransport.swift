@@ -66,10 +66,20 @@ struct SignedWaasTransport: WebRPCTransport, ReportsSendStart {
 
         let authHeader: String
         let scope = self.scope
-        let signer = SignedRequestAttempt.current?.signer ?? self.signer()
+        let attempt = SignedRequestAttempt.current
+        let signer = attempt?.signer ?? self.signer()
+        let credentialId = attempt?.credentialId
+        let createsKey = attempt == nil || SignedRequestAttempt.createsKey
         do {
             authHeader = try await SignerWork.run {
-                try Self.buildAuthHeader(endpoint: endpoint, scope: scope, signer: signer, payload: payload)
+                try Self.buildAuthHeader(
+                    endpoint: endpoint,
+                    scope: scope,
+                    signer: signer,
+                    credentialId: credentialId,
+                    createsKey: createsKey,
+                    payload: payload
+                )
             }
         } catch {
             throw RequestNotSentError(underlying: error)
@@ -142,15 +152,37 @@ struct SignedWaasTransport: WebRPCTransport, ReportsSendStart {
         }
     }
 
-    private static func buildAuthHeader(endpoint: String, scope: String, signer: any CredentialSigner, payload: String) throws -> String {
+    /// The request is signed with the key it was made with, `credentialId`, or not at all. A request
+    /// made without a readable key uses the stored one, and creates one only with `createsKey`.
+    private static func buildAuthHeader(
+        endpoint: String,
+        scope: String,
+        signer: any CredentialSigner,
+        credentialId: String?,
+        createsKey: Bool,
+        payload: String
+    ) throws -> String {
+        var credentialId = credentialId
+        if credentialId == nil, !createsKey {
+            guard let stored = try signer.storedCredentialId() else {
+                throw SigningKeyUnavailable()
+            }
+            credentialId = stored
+        }
         let nonce = try signer.nextNonce()
         let preimage = RequestUtils.buildWalletRequestPreimage(endpoint: endpoint, nonce: nonce, scope: scope, payload: payload)
-        let signature = try signer.sign(preimage: preimage)
+        let signature = try credentialId.map { try signer.sign(preimage: preimage, credentialId: $0) }
+            ?? signer.sign(preimage: preimage)
+        let signedWith = try credentialId ?? signer.credentialId()
+        // Another process can replace the key while it signs.
+        guard try signer.storedCredentialId()?.lowercased() == signedWith.lowercased() else {
+            throw SigningKeyUnavailable()
+        }
 
         return try RequestUtils.buildWalletSignatureHeader(
             alg: signer.alg,
             scope: scope,
-            cred: signer.credentialId(),
+            cred: signedWith,
             nonce: nonce,
             sig: signature
         )

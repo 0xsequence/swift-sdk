@@ -3763,6 +3763,20 @@ final class MockCredentialSigner: CredentialSigner, @unchecked Sendable {
     private var credential = "0xmock-credential"
     private var clearCalls = 0
     private var locked = false
+    private var nextNonceHook: (@Sendable () -> Void)?
+    private var signHook: (@Sendable () -> Void)?
+
+    /// Run when a request takes its nonce, the first step of signing it.
+    var onNextNonce: (@Sendable () -> Void)? {
+        get { lock.withLock { nextNonceHook } }
+        set { lock.withLock { nextNonceHook = newValue } }
+    }
+
+    /// Run when the key signs.
+    var onSign: (@Sendable () -> Void)? {
+        get { lock.withLock { signHook } }
+        set { lock.withLock { signHook = newValue } }
+    }
 
     /// While set, key lookups fail as they do while the device is locked.
     var isLocked: Bool {
@@ -3820,11 +3834,13 @@ final class MockCredentialSigner: CredentialSigner, @unchecked Sendable {
     }
 
     func nextNonce() throws -> String {
-        "1"
+        onNextNonce?()
+        return "1"
     }
 
     func sign(preimage: String) throws -> String {
-        "0xmock-signature"
+        onSign?()
+        return "0xmock-signature"
     }
 
     func hasCredential() throws -> Bool {

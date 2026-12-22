@@ -129,8 +129,23 @@ final class AppleKeychainP256CredentialSigner: CredentialSigner, @unchecked Send
         return String(next)
     }
 
+    func storedCredentialId() throws -> String? {
+        try storedKey().map(Self.credentialId(of:))
+    }
+
     func sign(preimage: String) throws -> String {
-        let privateKey = try getOrCreatePrivateKey()
+        try Self.signature(of: preimage, with: try getOrCreatePrivateKey())
+    }
+
+    func sign(preimage: String, credentialId: String) throws -> String {
+        guard let privateKey = try storedKey(),
+              try Self.credentialId(of: privateKey).lowercased() == credentialId.lowercased() else {
+            throw SigningKeyUnavailable()
+        }
+        return try Self.signature(of: preimage, with: privateKey)
+    }
+
+    private static func signature(of preimage: String, with privateKey: SecKey) throws -> String {
         let algorithm = SecKeyAlgorithm.ecdsaSignatureMessageX962SHA256
         guard SecKeyIsAlgorithmSupported(privateKey, .sign, algorithm) else {
             throw SignerError.unsupportedAlgorithm
