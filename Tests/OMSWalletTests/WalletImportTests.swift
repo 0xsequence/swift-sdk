@@ -259,7 +259,7 @@ private func syntheticAttestationDocument(
     let signer = MockCredentialSigner()
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [Version1AttestationURLProtocol.self]
-    let transport = AttestedSignedWaasTransport(
+    let transport = SignedWaasTransport(
         publishableKey: "test-publishable-key",
         scope: "test-project-id",
         signer: signer,
@@ -287,7 +287,7 @@ private func syntheticAttestationDocument(
     let signer = MockCredentialSigner()
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [Version1AttestationURLProtocol.self]
-    let transport = AttestedSignedWaasTransport(
+    let transport = SignedWaasTransport(
         publishableKey: "test-publishable-key",
         scope: "test-project-id",
         signer: signer,
@@ -296,7 +296,7 @@ private func syntheticAttestationDocument(
     )
     let fixture = makeMockWalletClient(
         signer: signer,
-        walletImportClient: WaasClient(baseURL: "https://wallet-import.test", transport: transport)
+        authClient: WaasClient(baseURL: "https://wallet-import.test", transport: transport)
     )
     try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
@@ -313,7 +313,7 @@ private func syntheticAttestationDocument(
     let signer = MockCredentialSigner()
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [Version1AttestationURLProtocol.self]
-    let transport = AttestedSignedWaasTransport(
+    let transport = SignedWaasTransport(
         publishableKey: "test-publishable-key",
         scope: "test-project-id",
         signer: signer,

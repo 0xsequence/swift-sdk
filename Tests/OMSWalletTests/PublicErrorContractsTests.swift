@@ -38,7 +38,7 @@ func TestPublicErrorContractsAttestationFailuresRemainNonRetryable(status: Int, 
     configuration.protocolClasses = [MissingAttestationURLProtocol.self]
     configuration.httpAdditionalHeaders = ["X-Test-Status": String(status)]
     let session = URLSession(configuration: configuration)
-    let transport = AttestedSignedWaasTransport(
+    let transport = SignedWaasTransport(
         publishableKey: "test-publishable-key",
         scope: "test-project-id",
         signer: signer,
@@ -47,7 +47,7 @@ func TestPublicErrorContractsAttestationFailuresRemainNonRetryable(status: Int, 
     )
     let fixture = makeMockWalletClient(
         signer: signer,
-        walletImportClient: WaasClient(
+        authClient: WaasClient(
             baseURL: "https://wallet-import.test",
             transport: transport
         )
@@ -100,7 +100,7 @@ func TestPublicErrorContractsAttestationFailuresRemainNonRetryable(status: Int, 
 @Test func TestPublicErrorContractsWalletImportAddressAlreadyImported() async throws {
     let importTransport = MockWaasTransport()
     let fixture = makeMockWalletClient(
-        walletImportClient: WaasClient(baseURL: "https://wallet-import.test", transport: importTransport)
+        authClient: WaasClient(baseURL: "https://wallet-import.test", transport: importTransport)
     )
     try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     importTransport.enqueueRawHTTPError(

@@ -1,7 +1,8 @@
 import Foundation
 
+/// The signer and its slot are only touched under `lock`; everything else is immutable.
 @available(macOS 12.0, iOS 15.0, *)
-final class WalletCredentialSession {
+final class WalletCredentialSession: @unchecked Sendable {
     struct WalletMetadata {
         let wallet: Wallet
         let expiresAt: String
@@ -59,7 +60,7 @@ final class WalletCredentialSession {
         slot == .guest ? guestSignerFactory() : mainSignerFactory()
     }
 
-    /// Makes `slot`'s key the one that signs. Clients built afterwards sign with it.
+    /// Makes `slot`'s key the one that signs requests made from now on.
     func useSlot(_ slot: SignerSlot) {
         withLock {
             currentSlot = slot

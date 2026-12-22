@@ -146,9 +146,12 @@ final class SignedRequestAttempt: @unchecked Sendable {
     private let lock = NSLock()
     private var state = State.waiting
     private let reportsSendStart: Bool
+    /// The signer the request is signed with, fixed when it was made.
+    let signer: (any CredentialSigner)?
 
-    init(reportsSendStart: Bool) {
+    init(reportsSendStart: Bool, signer: (any CredentialSigner)? = nil) {
         self.reportsSendStart = reportsSendStart
+        self.signer = signer
     }
 
     /// Whether the request may go on after getting its turn; false once its deadline has passed.
@@ -263,9 +266,9 @@ struct SessionCredentialTransport: WebRPCTransport {
     /// received bytes, and the gate wait has no limit of its own.
     static let requestDeadlineSeconds: TimeInterval = 30
     var deadlineSeconds = Self.requestDeadlineSeconds
-    /// The credential the request will be signed with, which picks its queue in `gate`; `nil`
-    /// before the signer has a key.
-    var signingCredentialId: @Sendable () -> String? = { nil }
+    /// The signer a request made now is to be signed with. Its credential picks the request's queue
+    /// in `gate`.
+    var signer: @Sendable () -> (any CredentialSigner)? = { nil }
 
     func post(
         baseURL: String,
@@ -275,7 +278,7 @@ struct SessionCredentialTransport: WebRPCTransport {
     ) async throws -> WebRPCHTTPResponse {
         // Read now: the request belongs to the session it was made in, however long it waits.
         let madeIn = sessionRevision()
-        let attempt = SignedRequestAttempt(reportsSendStart: base is ReportsSendStart)
+        let attempt = SignedRequestAttempt(reportsSendStart: base is ReportsSendStart, signer: signer())
         let sendRecord = RequestSendRecord.current
         // An unstructured task, so the caller gets its result at the deadline, or at once when it is
         // cancelled, even while a signer is still running; that task then ends on its own, holding
@@ -334,8 +337,8 @@ struct SessionCredentialTransport: WebRPCTransport {
         madeIn: UInt64
     ) async throws -> WebRPCHTTPResponse {
         // Read before queueing: the key the request is to be signed with, and its queue.
-        let signingCredentialId = self.signingCredentialId
-        let credentialId = try await SignerWork.run { signingCredentialId() }
+        let signer = attempt.signer
+        let credentialId = try await SignerWork.run { signer?.credentialIdIfPresent }
         try await gate.acquire(credentialId: credentialId)
         guard attempt.begin() else {
             gate.release(credentialId: credentialId)

@@ -87,7 +87,8 @@ private func uniqueProjectKey(prefix: String = "pk_dev_sdbx_", keyId: String = "
     let transport = SignedWaasTransport(
         publishableKey: holder,
         scope: "prj_project",
-        signer: signer,
+        signer: { signer },
+        attestation: nil,
         session: URLSession(configuration: configuration)
     )
 
@@ -397,14 +398,14 @@ private final class HoldingTransport: WebRPCTransport, @unchecked Sendable {
 @Test func TestRequestOfAnotherCredentialDoesNotWaitBehindAHeldOne() async throws {
     // A new sign-in replaces the key; its requests must not wait for the previous credential's.
     let waas = HoldingTransport(held: WaasAPI.CompleteAuth.urlPath)
-    let signingCredential = LockedBox("0xold-credential")
+    let signer = MockCredentialSigner()
     let transport = SessionCredentialTransport(
         base: waas,
         gate: SignedRequestGate(),
         activeSessionRevision: { nil },
         onResponse: { _, _, _ in },
         deadlineSeconds: 2,
-        signingCredentialId: { signingCredential.withValue { $0 } }
+        signer: { signer }
     )
     let held = Task {
         try await transport.post(baseURL: "https://waas.test", path: WaasAPI.CompleteAuth.urlPath, body: Data("{}".utf8), headers: [:])
@@ -414,7 +415,7 @@ private final class HoldingTransport: WebRPCTransport, @unchecked Sendable {
     }
     #expect(waas.hasHeldRequest)
 
-    signingCredential.withValue { $0 = "0xnew-credential" }
+    signer.replaceKey(credentialId: "0xnew-credential")
     let started = Date()
     let response = try await transport.post(
         baseURL: "https://waas.test",

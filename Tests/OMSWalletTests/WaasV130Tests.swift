@@ -2,37 +2,8 @@ import Foundation
 import Testing
 @testable import OMSWallet
 
-private final class SignerSlotReader: @unchecked Sendable {
-    let session: WalletCredentialSession
-
-    init(_ session: WalletCredentialSession) {
-        self.session = session
-    }
-
-    /// The credential ID of the key requests are signed with now, as WaaS sees it.
-    func callerKey() -> String? {
-        try? session.signer.credentialId()
-    }
-}
-
-/// The credential ID of each signer a wallet-import client was built for, oldest first.
-final class SignerRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _credentialIds: [String] = []
-
-    var credentialIds: [String] {
-        lock.withLock { _credentialIds }
-    }
-
-    func record(_ signer: any CredentialSigner) {
-        let id = (try? signer.credentialId()) ?? "?"
-        lock.withLock { _credentialIds.append(id) }
-    }
-}
-
 struct FakeWaasFixture {
     let client: WalletClient
-    let walletImportSigners: SignerRecorder
     let waas: FakeWaas
     let signer: MockCredentialSigner
     let guestSigner: MockCredentialSigner
@@ -46,7 +17,6 @@ func makeFakeWaasClient(
     signer: MockCredentialSigner = MockCredentialSigner(),
     guestSigner: MockCredentialSigner = MockCredentialSigner(),
     projectId: String = "proj_\(UUID().uuidString)",
-    signedClientSigners: SignerRecorder? = nil,
     // A relaunched client passes the first one's server, which knows its credential.
     server: FakeWaas? = nil,
     currentDate: @escaping () -> Date = Date.init
@@ -65,42 +35,29 @@ func makeFakeWaasClient(
         signerFactory: { _, _, _ in signer },
         guestSignerFactory: { _, _, _ in guestSigner }
     )
-    let reader = SignerSlotReader(credentialSession)
-    let waas = server ?? FakeWaas(caller: { reader.callerKey() })
-    let walletImportSigners = SignerRecorder()
-    let makeSignedClient = signedClientSigners.map { recorder in
-        { (signer: any CredentialSigner) -> WaasClient in
-            recorder.record(signer)
-            return WaasClient(baseURL: environment.walletApiUrl, transport: waas)
-        }
-    }
+    // WaaS sees the key a request is signed with.
+    let waas = server ?? FakeWaas(caller: {
+        try? (SignedRequestAttempt.current?.signer ?? credentialSession.signer).credentialId()
+    })
     let client = WalletClient(
-        publishableKey: "test-publishable-key",
+        publishableKeyHolder: PublishableKeyHolder("test-publishable-key"),
         projectId: projectId,
         environment: environment,
         credentialSession: credentialSession,
-        // As in production, the first signed client is built with the key in use at init.
-        signedClient: makeSignedClient?(credentialSession.signer)
-            ?? WaasClient(baseURL: environment.walletApiUrl, transport: waas),
+        signedClient: WaasClient(baseURL: environment.walletApiUrl, transport: waas),
+        authClient: WaasClient(baseURL: environment.walletApiUrl, transport: waas),
         publicClient: WaasPublicClient(baseURL: environment.walletApiUrl, transport: waas),
         oidcRedirectAuthStore: InMemoryOIDCRedirectAuthStore(),
-        signedClientFactory: makeSignedClient,
         currentDate: currentDate,
         runWhenActive: { body in
             body()
             return {}
         },
-        runWhenProtectedDataAvailable: { _, _ in {} },
-        walletImportClientFactory: { signer in
-            walletImportSigners.record(signer)
-            return WaasClient(baseURL: environment.walletApiUrl, transport: waas)
-        },
-        authClient: WaasClient(baseURL: environment.walletApiUrl, transport: waas)
+        runWhenProtectedDataAvailable: { _, _ in {} }
     )
     client.executeResendDelay = { _ in }
     return FakeWaasFixture(
         client: client,
-        walletImportSigners: walletImportSigners,
         waas: waas,
         signer: signer,
         guestSigner: guestSigner,
@@ -225,18 +182,24 @@ private func callbackURL(for authorizationURL: String, redirect: String, code: S
 @Test func TestWalletImportSignsWithTheGuestKeyWhileAGuestIsSignedIn() async throws {
     let fixture = makeFakeWaasClient()
     let client = fixture.client
+    // The key WaaS saw on an import request, which the fake server does not answer.
+    func importKey() async -> String? {
+        _ = try? await client.getWalletImportRecipientKey(cipherSuite: .p256Sha256Aes256Gcm)
+        return fixture.waas.callers(of: WaasAPI.GetRecipientKey.urlPath).last
+    }
 
     try await client.signInAsGuest()
-    #expect(fixture.walletImportSigners.credentialIds.last == "0xguest-key")
+    #expect(await importKey() == "0xguest-key")
 
     try await client.startEmailLink(email: "guest@example.com")
     try await client.completeEmailLink(code: FakeWaas.emailCode)
-    // The upgraded session keeps the guest key, and so does the wallet-import client.
+    // The upgraded session keeps the guest key, and so does wallet import.
     #expect(client.session?.auth.email == "guest@example.com")
-    #expect(fixture.walletImportSigners.credentialIds.last == "0xguest-key")
+    #expect(await importKey() == "0xguest-key")
 
     try client.signOut()
-    #expect(fixture.walletImportSigners.credentialIds.last == "0xmain-key")
+    try await client.startEmailAuth(email: "guest@example.com")
+    #expect(fixture.waas.callers(of: WaasAPI.CommitVerifier.urlPath).last == "0xmain-key")
 }
 
 @Test func TestRestoredGuestSessionSignsWithTheGuestKey() async throws {
@@ -244,17 +207,17 @@ private func callbackURL(for authorizationURL: String, redirect: String, code: S
     _ = try await first.client.signInAsGuest()
 
     // A new launch restores the guest session from the keychain.
-    let signedClientSigners = SignerRecorder()
     let relaunched = makeFakeWaasClient(
         keychain: first.keychain,
         signer: first.signer,
         guestSigner: first.guestSigner,
         projectId: first.projectId,
-        signedClientSigners: signedClientSigners,
         server: first.waas
     )
     #expect(relaunched.client.session?.auth.isGuest == true)
-    #expect(signedClientSigners.credentialIds.last == "0xguest-key")
+    _ = try await relaunched.client.signMessage(network: .polygon, message: "hello")
+
+    #expect(first.waas.callers(of: WaasAPI.SignMessage.urlPath) == ["0xguest-key"])
 }
 
 @Test func TestGuestCannotRevokeItsOwnAccess() async throws {

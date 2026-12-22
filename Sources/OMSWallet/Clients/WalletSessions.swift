@@ -108,14 +108,7 @@ extension WalletClient {
             guard isExpectedRevisionLocked(expectedRevision) else {
                 return nil
             }
-            let slotBefore = credentialSession.slot
-            let restoration = credentialSession.restore()
-            // A restored guest session signs with the guest key: the clients built at init hold
-            // the main key, which WaaS does not know for this session.
-            if credentialSession.slot != slotBefore {
-                installCredentialClients()
-            }
-            return restoration
+            return credentialSession.restore()
         }
         let restoredWallet: WalletCredentialSession.WalletMetadata
         switch restoration {
@@ -330,7 +323,6 @@ extension WalletClient {
                 slot: stored.signerSlot,
                 clearGuestKey: true
             )
-            installCredentialClients()
             publishExpiredLocked(session)
         }
     }
@@ -404,7 +396,6 @@ extension WalletClient {
         pendingEmailAuth = nil
         sessionExpiresAt = nil
         sessionAuth = nil
-        installCredentialClients()
     }
 
     /// Throws, after ending this client's session, when the keychain no longer holds the key the
@@ -529,10 +520,7 @@ extension WalletClient {
         activeWallet = nil
         sessionExpiresAt = nil
         sessionAuth = nil
-        if credentialSession.slot == .guest {
-            credentialSession.useSlot(.main)
-            installCredentialClients()
-        }
+        credentialSession.useSlot(.main)
     }
 
     /// Publishes that `session` expired at its expiry.
@@ -1015,7 +1003,6 @@ extension WalletClient {
                     self.pendingEmailAuth = nil
                     self.sessionExpiresAt = nil
                     self.sessionAuth = nil
-                    self.installCredentialClients()
                     self.publishSessionChangeLocked(.signedOut)
                     return true
                 }

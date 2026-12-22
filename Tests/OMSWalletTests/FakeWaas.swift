@@ -9,9 +9,12 @@ import Foundation
 /// minutes old (`StepUpRequired`, which uses up no attempt), a guest links with
 /// `LinkAndSwitchAccount`, and an expired or revoked credential gets `KeyExpired` / `KeyNotFound`.
 ///
-/// The caller is the credential ID of the key the client signs with now (`caller`), since the
-/// test transport carries no signature.
+/// The caller is the credential ID of the key that signs the request (`caller`, asked when the
+/// request arrives, as signing would be), since the test transport carries no signature.
 final class FakeWaas: WebRPCTransport, @unchecked Sendable {
+    /// The key of the request being answered.
+    @TaskLocal private static var signedWith: String?
+
     static let emailCode = "123456"
     static let lifetime: TimeInterval = 15_552_000
 
@@ -43,7 +46,7 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     private var wallets: [String: WaasGenerated.Wallet] = [:]
     private var walletOrder: [String] = []
     private var counter = 0
-    private(set) var requests: [(path: String, body: Data)] = []
+    private(set) var requests: [(path: String, body: Data, caller: String?)] = []
     /// Answers queued per path ahead of the rules, as `(status, body)`.
     private var injected: [String: [(Int, Data)]] = [:]
     private var useWalletFailures: [String: [UseWalletFailure]] = [:]
@@ -139,6 +142,11 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
         withLock { credentials[key]?.signedInAt = now().addingTimeInterval(-11 * 60) }
     }
 
+    /// The key each request to `path` was signed with, oldest first.
+    func callers(of path: String) -> [String] {
+        withLock { requests.filter { $0.path == path }.compactMap(\.caller) }
+    }
+
     func requestCount(_ path: String) -> Int {
         withLock { requests.filter { $0.path == path }.count }
     }
@@ -173,9 +181,16 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     // MARK: Transport
 
     func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
+        let key = caller()
         await withLock { holds.removeValue(forKey: path) }?.wait()
-        return try withLock {
-            requests.append((path, body))
+        return try Self.$signedWith.withValue(key) {
+            try answer(path: path, body: body)
+        }
+    }
+
+    private func answer(path: String, body: Data) throws -> WebRPCHTTPResponse {
+        try withLock {
+            requests.append((path, body, Self.signedWith))
             if path == WaasAPI.UseWallet.urlPath,
                let walletId = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["walletId"] as? String,
                var queue = useWalletFailures[walletId], !queue.isEmpty {
@@ -246,7 +261,7 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     }
 
     private func callerKey() throws -> String {
-        guard let key = caller() else {
+        guard let key = Self.signedWith else {
             throw Failure.keyNotFound
         }
         return key

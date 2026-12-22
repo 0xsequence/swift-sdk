@@ -26,7 +26,7 @@ extension WalletClient {
     /// Imports and activates an Ethereum, Solana, or Tron private key.
     ///
     /// The plaintext key is sealed locally to an attested wallet service enclave key; only the
-    /// ciphertext leaves the device, through the wallet-import client.
+    /// ciphertext leaves the device, through the attesting client.
     @discardableResult
     public func importWallet(
         privateKey: WalletImportPrivateKey,
@@ -108,8 +108,7 @@ extension WalletClient {
     private func getWalletImportRecipientKeyUnchecked(
         cipherSuite: WalletImportCipherSuite
     ) async throws -> WalletImportRecipientKey {
-        let client = try requireWalletImportClient()
-        let response = try await client.getRecipientKey(
+        let response = try await authClient.getRecipientKey(
             GetRecipientKeyRequest(purpose: .walletImport, suite: cipherSuite.waasValue)
         )
         guard !response.keyId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -139,22 +138,21 @@ extension WalletClient {
             keyMaterial.ciphertext,
             field: "keyMaterial.ciphertext"
         )
-        let client = try requireWalletImportClient()
         let response: WaasGenerated.ImportWalletResponse
         do {
-            response = try await client.importWallet(
-            ImportWalletRequest(
-                networkFamily: walletType.waasNetworkFamily,
-                format: .privateKey,
-                keyMaterial: HPKEPayload(
-                    keyId: keyMaterial.keyId,
-                    suite: keyMaterial.cipherSuite.waasValue,
-                    encapsulatedKey: Data(base64Encoded: encapsulatedKey)!,
-                    ciphertext: Data(base64Encoded: ciphertext)!
-                ),
-                reference: reference
+            response = try await authClient.importWallet(
+                ImportWalletRequest(
+                    networkFamily: walletType.waasNetworkFamily,
+                    format: .privateKey,
+                    keyMaterial: HPKEPayload(
+                        keyId: keyMaterial.keyId,
+                        suite: keyMaterial.cipherSuite.waasValue,
+                        encapsulatedKey: Data(base64Encoded: encapsulatedKey)!,
+                        ciphertext: Data(base64Encoded: ciphertext)!
+                    ),
+                    reference: reference
+                )
             )
-        )
         } catch {
             throw WalletOutcomeUnconfirmedError.wrapping(error, action: "imported")
         }
@@ -212,15 +210,5 @@ extension WalletClient {
             requiredSessionRevision: context.revision
         )
         return WalletActivationResult(wallet: wallet)
-    }
-
-    private func requireWalletImportClient() throws -> WaasClient {
-        guard let walletImportClient else {
-            throw OMSWalletError(
-                code: .validationError,
-                message: "Wallet import is unavailable for this WaaS environment"
-            )
-        }
-        return walletImportClient
     }
 }

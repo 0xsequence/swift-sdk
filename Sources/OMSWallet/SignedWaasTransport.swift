@@ -1,35 +1,59 @@
 import Foundation
+import Security
 
+/// What the enclave attestation of a response must prove (`AttestationVerifier`).
+struct AttestationRequirement: Sendable {
+    let trustedPcr0s: Set<String>
+    var policy: OMSWalletAttestationPolicy = .pinned
+    var endorsement: EndorsementConfig?
+}
+
+/// Signs each request with the session credential and, with an `attestation` requirement, accepts
+/// only a response the enclave attested for it.
 @available(macOS 12.0, iOS 15.0, *)
 struct SignedWaasTransport: WebRPCTransport, ReportsSendStart {
-    public let session: URLSession
+    /// The oldest `user_data` format accepted. Only `Sequence/2` binds the request's signature header,
+    /// so only it proves the enclave answered the credential that signed the request: a relay that
+    /// re-signs with its own credential fails here, before a code, token or key is sent on. WaaS
+    /// v1.3.0 attests every route with it (sign-in, account linking and wallet import alike).
+    static let minimumUserDataVersion = 2
 
+    let session: URLSession
     private let client: HttpClient
     private let publishableKey: PublishableKeyHolder
     private let scope: String
-    private let signer: any CredentialSigner
+    /// The signer of a request that brings none of its own (`SignedRequestAttempt.signer`).
+    private let signer: @Sendable () -> any CredentialSigner
+    private let attestation: AttestationRequirement?
 
-    public init(publishableKey: String,
-                scope: String,
-                signer: any CredentialSigner,
-                session: URLSession = .shared
-    ) {
-        self.init(publishableKey: PublishableKeyHolder(publishableKey), scope: scope, signer: signer, session: session)
-    }
-
-    init(publishableKey: PublishableKeyHolder,
-         scope: String,
-         signer: any CredentialSigner,
-         session: URLSession = .shared
+    init(
+        publishableKey: PublishableKeyHolder,
+        scope: String,
+        signer: @escaping @Sendable () -> any CredentialSigner,
+        attestation: AttestationRequirement?,
+        session: URLSession = .shared
     ) {
         self.publishableKey = publishableKey
         self.scope = scope
         self.signer = signer
+        self.attestation = attestation
         self.session = session
         self.client = HttpClient(session: session)
     }
 
-    public func post(
+    func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
+        do {
+            return try await signAndSend(baseURL: baseURL, path: path, body: body, headers: headers)
+        } catch let error as OMSWalletError where error.code == .attestationVerificationFailed {
+            throw WebRPCTransportError(
+                message: WalletImportAttestationError.transportPrefix
+                    + (error.errorDescription ?? "WaaS attestation verification failed"),
+                underlyingDescription: error.errorDescription
+            )
+        }
+    }
+
+    private func signAndSend(
         baseURL: String,
         path: String,
         body: Data,
@@ -38,10 +62,11 @@ struct SignedWaasTransport: WebRPCTransport, ReportsSendStart {
         let endpoint = resolveEndpoint(path)
         let payload = String(data: body, encoding: .utf8) ?? ""
         let publishableKey = self.publishableKey.current
+        let challenge = try attestation.map { (requirement: $0, nonce: try randomNonce()) }
 
         let authHeader: String
         let scope = self.scope
-        let signer = self.signer
+        let signer = SignedRequestAttempt.current?.signer ?? self.signer()
         do {
             authHeader = try await SignerWork.run {
                 try Self.buildAuthHeader(endpoint: endpoint, scope: scope, signer: signer, payload: payload)
@@ -59,21 +84,62 @@ struct SignedWaasTransport: WebRPCTransport, ReportsSendStart {
             "Api-Key": publishableKey,
             "OMS-Wallet-Signature": authHeader
         ]
+        if let challenge {
+            requestHeaders["X-Attestation-Nonce"] = challenge.nonce
+        }
         for (name, value) in headers {
+            // Header names are case-insensitive: a caller's value replaces the SDK's.
+            for key in requestHeaders.keys where key.caseInsensitiveCompare(name) == .orderedSame {
+                requestHeaders[key] = nil
+            }
             requestHeaders[name] = value
         }
 
-        let response = try await self.client.postJson(
+        let response = try await client.postJson(
             baseUrl: baseURL,
             path: path,
             body: payload,
             headers: requestHeaders
         )
 
-        return WebRPCHTTPResponse(
-            statusCode: response.statusCode,
-            body: response.body
-        )
+        if let (requirement, nonce) = challenge {
+            guard let encodedDocument = response.headers["x-attestation-document"] else {
+                throw attestationError(Self.missingDocumentMessage(status: response.statusCode))
+            }
+            // A `Sequence/2` attestation binds the signature header WaaS received, so the check
+            // uses the value as finally sent, after the caller's headers were merged.
+            let sentSignature = requestHeaders.first {
+                $0.key.caseInsensitiveCompare("OMS-Wallet-Signature") == .orderedSame
+            }?.value ?? ""
+            try AttestationVerifier.verify(
+                encodedDocument: encodedDocument,
+                method: "POST",
+                path: path.hasPrefix("/") ? path : "/\(path)",
+                requestSignature: sentSignature,
+                requestBody: payload,
+                responseBody: String(data: response.body, encoding: .utf8) ?? "",
+                nonce: nonce,
+                trustedPcr0s: requirement.trustedPcr0s,
+                minimumUserDataVersion: Self.minimumUserDataVersion,
+                policy: requirement.policy,
+                endorsementHeader: response.headers[AttestationEndorsement.headerName.lowercased()],
+                endorsement: requirement.endorsement
+            )
+        }
+        return WebRPCHTTPResponse(statusCode: response.statusCode, body: response.body)
+    }
+
+    /// Adds only the HTTP status of the unproven response, never anything from its body.
+    private static func missingDocumentMessage(status: Int) -> String {
+        let message = "WaaS response is missing its attestation document"
+        switch status {
+        case 200...299:
+            return message
+        case 401, 403:
+            return messageWithKeyHint("\(message) (HTTP \(status))", status: 401)
+        default:
+            return "\(message) (HTTP \(status)). The request failed before it reached the wallet service."
+        }
     }
 
     private static func buildAuthHeader(endpoint: String, scope: String, signer: any CredentialSigner, payload: String) throws -> String {
@@ -98,6 +164,14 @@ struct SignedWaasTransport: WebRPCTransport, ReportsSendStart {
             return path
         }
         return "/\(path)"
+    }
+
+    private func randomNonce() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 18)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw attestationError("Unable to generate an attestation nonce")
+        }
+        return Data(bytes).base64EncodedString()
     }
 }
 

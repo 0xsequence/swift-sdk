@@ -345,7 +345,7 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
         forKey: Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
     )
     let client = WalletClient(
-        publishableKey: "pk",
+        publishableKeyHolder: PublishableKeyHolder("pk"),
         projectId: projectId,
         environment: testEnvironment,
         credentialSession: WalletCredentialSession(
@@ -355,15 +355,14 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
             signerFactory: { _, _, _ in signer },
             guestSignerFactory: { _, _, _ in MockCredentialSigner() }
         ),
-        signedClient: WaasClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
+        signedClient: WaasClient(
+            baseURL: "https://\(host)",
+            transport: SignedWaasTransport(publishableKey: "pk", scope: projectId, signer: signer, session: CountingURLProtocol.session())
+        ),
+        authClient: WaasClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
         publicClient: WaasPublicClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
-        runWhenActive: { _ in {} }
-    )
-    // Setting the client applies the deadline to it.
-    client.signedRequestDeadlineSeconds = 0.3
-    client.signedClient = WaasClient(
-        baseURL: "https://\(host)",
-        transport: SignedWaasTransport(publishableKey: "pk", scope: projectId, signer: signer, session: CountingURLProtocol.session())
+        runWhenActive: { _ in {} },
+        signedRequestDeadlineSeconds: 0.3
     )
     #expect(client.walletId == "wallet-main")
 

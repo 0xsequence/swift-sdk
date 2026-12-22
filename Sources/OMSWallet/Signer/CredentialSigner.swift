@@ -20,6 +20,15 @@ protocol CredentialSigner: Sendable {
 
 @available(macOS 12.0, iOS 15.0, *)
 extension CredentialSigner {
+    /// The key's credential ID, or `nil` when there is no key or it cannot be read. Never creates
+    /// one, as reading the ID of a missing key would.
+    var credentialIdIfPresent: String? {
+        guard (try? hasCredential()) == true else {
+            return nil
+        }
+        return try? credentialId()
+    }
+
     /// For a signer whose key no other process can replace: compares the key, then clears it.
     func clear(ifCredentialId credentialId: String) throws {
         guard try hasCredential(), try self.credentialId().lowercased() == credentialId.lowercased() else {

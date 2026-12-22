@@ -25,7 +25,6 @@ extension WalletClient {
             try clearSession(clearOidcRedirectAuth: true)
             let revision = withSessionLock { () -> UInt64 in
                 credentialSession.useSlot(.guest)
-                installCredentialClients()
                 return _sessionRevision
             }
             do {

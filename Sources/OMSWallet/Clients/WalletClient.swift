@@ -61,33 +61,15 @@ public final class WalletClient: @unchecked Sendable {
     static let defaultTransactionStatusPollIntervalMs: UInt64 = 2_000
 
     private let sessionLock = NSRecursiveLock()
-    private var _signedClient: WaasClient
-    var signedClient: WaasClient {
-        get {
-            withSessionLock { _signedClient }
-        }
-        set {
-            withSessionLock { _signedClient = observingSessionCredential(newValue) }
-        }
-    }
+    /// The clients that sign with the session credential, `authClient` accepting only attested
+    /// responses. Both go through `SessionCredentialTransport`.
+    private(set) var signedClient: WaasClient
+    private(set) var authClient: WaasClient
     var publicClient: WaasPublicClient
-    private var _walletImportClient: WaasClient?
-    var walletImportClient: WaasClient? {
-        withSessionLock { _walletImportClient }
-    }
-    private var _authClient: WaasClient
-    var authClient: WaasClient {
-        get {
-            withSessionLock { _authClient }
-        }
-        set {
-            withSessionLock { _authClient = observingSessionCredential(newValue) }
-        }
-    }
     /// Shared by every client that signs with the session credential, so their nonces stay ordered.
     let signedRequestGate = SignedRequestGate()
-    /// The deadline of each signed request; tests shorten it before installing a signed client.
-    var signedRequestDeadlineSeconds = SessionCredentialTransport.requestDeadlineSeconds
+    /// The deadline of each signed request.
+    private let signedRequestDeadlineSeconds: TimeInterval
     let indexerClient: IndexerClient
     /// The publishable key every transport of this client sends; see `adoptPublishableKey(_:)`.
     let publishableKeyHolder: PublishableKeyHolder
@@ -100,9 +82,6 @@ public final class WalletClient: @unchecked Sendable {
     let oidcRedirectAuthStore: any OIDCRedirectAuthStore
     private let oidcRedirectAuthLock: NSRecursiveLock
     let oidcNonceGenerator: () throws -> String
-    let signedClientFactory: (any CredentialSigner) -> WaasClient
-    let authClientFactory: (any CredentialSigner) -> WaasClient
-    let walletImportClientFactory: ((any CredentialSigner) -> WaasClient)?
     let currentDate: () -> Date
     /// Runs the session read once the app is in the foreground (`ForegroundActivation`).
     let runWhenActive: (@escaping @Sendable () -> Void) -> ForegroundActivation.Cancel
@@ -311,7 +290,7 @@ public final class WalletClient: @unchecked Sendable {
         }
     }
 
-    init(
+    convenience init(
         publishableKey: String,
         projectId: String,
         environment: OMSWalletEnvironment,
@@ -319,89 +298,67 @@ public final class WalletClient: @unchecked Sendable {
         attestationPolicy: OMSWalletAttestationPolicy = .pinned,
         endorsement: EndorsementConfig? = nil
     ) {
-        self.projectId = projectId
-        self.attestationPolicy = attestationPolicy
-        self.environment = environment
         let publishableKeyHolder = PublishableKeyHolder(publishableKey)
-        self.publishableKeyHolder = publishableKeyHolder
         let credentialSession = WalletCredentialSession(environment: environment, projectId: projectId)
-        self.oidcRedirectAuthStore = KeychainOIDCRedirectAuthStore(projectId: projectId, environment: environment)
-        self.oidcRedirectAuthLock = OIDCRedirectAuthLockRegistry.lock(
-            for: Constants.oidcRedirectAuthStorageKey(environment: environment, scope: projectId)
-        )
-        self.oidcNonceGenerator = OIDCRedirectAuth.generateNonce
-        self.currentDate = Date.init
-        self.runWhenActive = ForegroundActivation.runWhenActive
-        self.sleep = WalletClient.sleep
-        self.runWhenProtectedDataAvailable = ForegroundActivation.runWhenProtectedDataAvailable
-        let makeSignedClient: (any CredentialSigner) -> WaasClient = { signer in
-            Self.makeSignedClient(
-                publishableKey: publishableKeyHolder,
-                projectId: projectId,
-                environment: environment,
-                signer: signer
+        let makeClient = { (attestation: AttestationRequirement?) in
+            WaasClient(
+                baseURL: environment.walletApiUrl,
+                transport: SignedWaasTransport(
+                    publishableKey: publishableKeyHolder,
+                    scope: projectId,
+                    signer: { credentialSession.signer },
+                    attestation: attestation
+                ),
+                headers: { [:] }
             )
         }
-        self.signedClientFactory = makeSignedClient
-        let makeAttestedClient: (any CredentialSigner) -> WaasClient = { signer in
-            Self.makeAttestedClient(
-                publishableKey: publishableKeyHolder,
-                projectId: projectId,
-                environment: environment,
-                signer: signer,
+        self.init(
+            publishableKeyHolder: publishableKeyHolder,
+            projectId: projectId,
+            environment: environment,
+            credentialSession: credentialSession,
+            signedClient: makeClient(nil),
+            authClient: makeClient(AttestationRequirement(
                 trustedPcr0s: walletImportTrustedPcr0s,
-                attestationPolicy: attestationPolicy,
+                policy: attestationPolicy,
                 endorsement: endorsement
-            )
-        }
-        self.authClientFactory = makeAttestedClient
-        self.walletImportClientFactory = makeAttestedClient
-        self._walletImportClient = makeAttestedClient(credentialSession.signer)
-
-        self._activeWallet = nil
-        self._sessionExpiresAt = nil
-        self._sessionAuth = nil
-        self.credentialSession = credentialSession
-
-        self._signedClient = makeSignedClient(credentialSession.signer)
-        self._authClient = makeAttestedClient(credentialSession.signer)
-        self.publicClient = Self.makePublicClient(
-            publishableKey: publishableKeyHolder,
-            environment: environment
+            )),
+            publicClient: Self.makePublicClient(publishableKey: publishableKeyHolder, environment: environment),
+            attestationPolicy: attestationPolicy
         )
-        self.indexerClient = IndexerClient(
-            publishableKey: publishableKeyHolder,
-            environment: environment
-        )
-        observeSessionCredentialClients()
-        restoreStoredWalletSession()
     }
 
     init(
-        publishableKey: String,
+        publishableKeyHolder: PublishableKeyHolder,
         projectId: String,
         environment: OMSWalletEnvironment,
         credentialSession: WalletCredentialSession,
         signedClient: WaasClient,
+        authClient: WaasClient,
         publicClient: WaasPublicClient,
+        attestationPolicy: OMSWalletAttestationPolicy = .pinned,
         indexerClient: IndexerClient? = nil,
         oidcRedirectAuthStore: (any OIDCRedirectAuthStore)? = nil,
         oidcNonceGenerator: @escaping () throws -> String = OIDCRedirectAuth.generateNonce,
-        signedClientFactory: ((any CredentialSigner) -> WaasClient)? = nil,
         currentDate: @escaping () -> Date = Date.init,
         runWhenActive: @escaping (@escaping @Sendable () -> Void) -> ForegroundActivation.Cancel = ForegroundActivation.runWhenActive,
         sleep: @escaping @Sendable (TimeInterval) async -> Void = WalletClient.sleep,
         runWhenProtectedDataAvailable: @escaping (Bool, @escaping @Sendable () -> Void) -> ForegroundActivation.Cancel =
             ForegroundActivation.runWhenProtectedDataAvailable,
-        walletImportClient: WaasClient? = nil,
-        walletImportClientFactory: ((any CredentialSigner) -> WaasClient)? = nil,
-        authClient: WaasClient? = nil
+        signedRequestDeadlineSeconds: TimeInterval = SessionCredentialTransport.requestDeadlineSeconds
     ) {
         self.projectId = projectId
-        self.attestationPolicy = .pinned
+        self.attestationPolicy = attestationPolicy
         self.environment = environment
-        let publishableKeyHolder = PublishableKeyHolder(publishableKey)
         self.publishableKeyHolder = publishableKeyHolder
+        self.credentialSession = credentialSession
+        self.signedClient = signedClient
+        self.authClient = authClient
+        self.publicClient = publicClient
+        self.indexerClient = indexerClient ?? IndexerClient(
+            publishableKey: publishableKeyHolder,
+            environment: environment
+        )
         self.oidcRedirectAuthStore = oidcRedirectAuthStore ?? KeychainOIDCRedirectAuthStore(projectId: projectId, environment: environment)
         self.oidcRedirectAuthLock = OIDCRedirectAuthLockRegistry.lock(
             for: Constants.oidcRedirectAuthStorageKey(environment: environment, scope: projectId)
@@ -411,39 +368,18 @@ public final class WalletClient: @unchecked Sendable {
         self.runWhenActive = runWhenActive
         self.sleep = sleep
         self.runWhenProtectedDataAvailable = runWhenProtectedDataAvailable
-        let makeSignedClient = signedClientFactory ?? { _ in signedClient }
-        self.signedClientFactory = makeSignedClient
-        self.authClientFactory = authClient.map { authClient in { _ in authClient } } ?? makeSignedClient
-
+        self.signedRequestDeadlineSeconds = signedRequestDeadlineSeconds
         self._activeWallet = nil
         self._sessionExpiresAt = nil
         self._sessionAuth = nil
-        self.credentialSession = credentialSession
-        self._signedClient = signedClient
-        self.walletImportClientFactory = walletImportClientFactory
-            ?? walletImportClient.map { walletImportClient in { _ in walletImportClient } }
-        self._walletImportClient = walletImportClient ?? walletImportClientFactory?(credentialSession.signer)
-        self._authClient = authClient ?? signedClient
-        self.publicClient = publicClient
-        self.indexerClient = indexerClient ?? IndexerClient(
-            publishableKey: publishableKeyHolder,
-            environment: environment
-        )
-        observeSessionCredentialClients()
+        // The public client is never wrapped: its errors (for example `inspectRemoteCredential`'s
+        // 7202 for an unknown remote credential) say nothing about the session.
+        self.signedClient = observingSessionCredential(signedClient)
+        self.authClient = observingSessionCredential(authClient)
         restoreStoredWalletSession()
     }
 
-    /// Routes the clients that sign with the session credential through
-    /// `SessionCredentialTransport`. The public client is never wrapped: its errors (for example
-    /// `inspectRemoteCredential`'s 7202 for an unknown remote credential) say nothing about the
-    /// session.
-    private func observeSessionCredentialClients() {
-        _signedClient = observingSessionCredential(_signedClient)
-        _walletImportClient = _walletImportClient.map(observingSessionCredential)
-        _authClient = observingSessionCredential(_authClient)
-    }
-
-    func observingSessionCredential(_ client: WaasClient) -> WaasClient {
+    private func observingSessionCredential(_ client: WaasClient) -> WaasClient {
         WaasClient(
             baseURL: client.baseURL,
             transport: SessionCredentialTransport(
@@ -458,7 +394,7 @@ public final class WalletClient: @unchecked Sendable {
                     self?.handleSessionCredentialResponse(response, path: path, revision: revision)
                 },
                 deadlineSeconds: signedRequestDeadlineSeconds,
-                signingCredentialId: { [weak self] in self?.signerCredentialIdIfPresent() }
+                signer: { [weak self] in self?.credentialSession.signer }
             ),
             headers: client.headers
         )
@@ -644,16 +580,6 @@ public final class WalletClient: @unchecked Sendable {
         return try requireActiveWalletAddress()
     }
 
-    /// The signer's credential ID, or `nil` when it has no key. Never creates one, as reading the
-    /// ID of a missing key would.
-    func signerCredentialIdIfPresent() -> String? {
-        let signer = credentialSession.signer
-        guard (try? signer.hasCredential()) == true else {
-            return nil
-        }
-        return try? signer.credentialId()
-    }
-
     func requireActiveCredential() throws {
         try requireSessionSignerMatches()
         guard try credentialSession.signer.hasCredential() else {
@@ -721,23 +647,6 @@ public final class WalletClient: @unchecked Sendable {
         publishableKeyHolder.update(publishableKey)
     }
 
-    private static func makeSignedClient(
-        publishableKey: PublishableKeyHolder,
-        projectId: String,
-        environment: OMSWalletEnvironment,
-        signer: any CredentialSigner
-    ) -> WaasClient {
-        return WaasClient(
-            baseURL: environment.walletApiUrl,
-            transport: SignedWaasTransport(
-                publishableKey: publishableKey,
-                scope: projectId,
-                signer: signer
-            ),
-            headers: { [:] }
-        )
-    }
-
     private static func makePublicClient(
         publishableKey: PublishableKeyHolder,
         environment: OMSWalletEnvironment
@@ -749,29 +658,6 @@ public final class WalletClient: @unchecked Sendable {
                     "Api-Key": publishableKey.current
                 ]
             }
-        )
-    }
-
-    private static func makeAttestedClient(
-        publishableKey: PublishableKeyHolder,
-        projectId: String,
-        environment: OMSWalletEnvironment,
-        signer: any CredentialSigner,
-        trustedPcr0s: Set<String>,
-        attestationPolicy: OMSWalletAttestationPolicy,
-        endorsement: EndorsementConfig?
-    ) -> WaasClient {
-        WaasClient(
-            baseURL: environment.walletApiUrl,
-            transport: AttestedSignedWaasTransport(
-                publishableKey: publishableKey,
-                scope: projectId,
-                signer: signer,
-                trustedPcr0s: trustedPcr0s,
-                attestationPolicy: attestationPolicy,
-                endorsement: endorsement
-            ),
-            headers: { [:] }
         )
     }
 }
@@ -796,18 +682,5 @@ public final class OMSWalletSessionChangeObservation: @unchecked Sendable {
         self.onCancel = nil
         lock.unlock()
         onCancel?()
-    }
-}
-
-@available(macOS 12.0, iOS 15.0, *)
-extension WalletClient {
-    /// Rebuilds every client that signs with the session credential for the current signer slot,
-    /// so none keeps signing with the other slot's key (the main and guest keys differ).
-    func installCredentialClients() {
-        withSessionLock {
-            signedClient = signedClientFactory(credentialSession.signer)
-            authClient = authClientFactory(credentialSession.signer)
-            _walletImportClient = walletImportClientFactory.map { observingSessionCredential($0(credentialSession.signer)) }
-        }
     }
 }

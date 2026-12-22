@@ -667,7 +667,7 @@ extension WalletClient {
                 self.verifier = ""
                 self.challenge = ""
                 self.pendingEmailAuth = nil
-                self._sessionSignerCredentialId = self.signerCredentialIdIfPresent()
+                self._sessionSignerCredentialId = self.credentialSession.signer.credentialIdIfPresent
                 self.sessionExpiresAt = sessionMetadata.expiresAt
                 self.sessionAuth = sessionMetadata.auth
                 self._sessionExpiryBounds = sessionMetadata.expiryBounds

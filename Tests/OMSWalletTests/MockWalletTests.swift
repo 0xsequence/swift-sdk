@@ -3208,7 +3208,6 @@ func makeMockWalletClient(
     oidcNonceGenerator: @escaping () throws -> String = OIDCRedirectAuth.generateNonce,
     currentDate: @escaping () -> Date = Date.init,
     storedCredentials: StorableCredentials? = nil,
-    walletImportClient: WaasClient? = nil,
     authClient: WaasClient? = nil,
     // Runs the session read at once; pass a `ForegroundTrigger` to hold it.
     runWhenActive: @escaping (@escaping @Sendable () -> Void) -> ForegroundActivation.Cancel = { body in
@@ -3253,11 +3252,12 @@ func makeMockWalletClient(
     )
     let holdsSessionRead = LockedBox(false)
     let client = WalletClient(
-        publishableKey: "test-publishable-key",
+        publishableKeyHolder: PublishableKeyHolder("test-publishable-key"),
         projectId: projectId,
         environment: environment,
         credentialSession: credentialSession,
         signedClient: signedClient,
+        authClient: authClient ?? signedClient,
         publicClient: publicClient,
         indexerClient: indexerClient,
         oidcRedirectAuthStore: oidcRedirectAuthStoreOverride ?? oidcRedirectAuthStore,
@@ -3270,9 +3270,7 @@ func makeMockWalletClient(
             return runWhenActive(body)
         },
         sleep: sleep,
-        runWhenProtectedDataAvailable: runWhenProtectedDataAvailable,
-        walletImportClient: walletImportClient,
-        authClient: authClient
+        runWhenProtectedDataAvailable: runWhenProtectedDataAvailable
     )
     client.executeResendDelay = { _ in }
 
@@ -4178,5 +4176,25 @@ final class MockResponseGate: @unchecked Sendable {
         self.waiters = []
         lock.unlock()
         waiters.forEach { $0.resume() }
+    }
+}
+
+@available(macOS 12.0, iOS 15.0, *)
+extension SignedWaasTransport {
+    /// Signs with `signer`, attesting when `trustedPcr0s` is given.
+    init(
+        publishableKey: String,
+        scope: String,
+        signer: any CredentialSigner,
+        trustedPcr0s: Set<String>? = nil,
+        session: URLSession = .shared
+    ) {
+        self.init(
+            publishableKey: PublishableKeyHolder(publishableKey),
+            scope: scope,
+            signer: { signer },
+            attestation: trustedPcr0s.map { AttestationRequirement(trustedPcr0s: $0) },
+            session: session
+        )
     }
 }

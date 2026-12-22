@@ -444,7 +444,7 @@ func TestTronOperationsRejectNonTronWalletsBeforeAnyRequest(type: WalletType, ad
 @Test func TestImportWalletSealsTronPrivateKeyAndActivatesTronWallet() async throws {
     let importTransport = MockWaasTransport()
     let fixture = makeMockWalletClient(
-        walletImportClient: WaasClient(baseURL: "https://wallet-import.test", transport: importTransport)
+        authClient: WaasClient(baseURL: "https://wallet-import.test", transport: importTransport)
     )
     try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     // The host runs macOS 26 or later, so the SDK seals with X-Wing.

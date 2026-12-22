@@ -131,7 +131,7 @@ private func verifySequence2(
         responseBody: responseBody ?? fixture.responseBody,
         nonce: fixture.nonce,
         trustedPcr0s: [String(repeating: "0", count: 96)],
-        minimumUserDataVersion: AttestedSignedWaasTransport.minimumUserDataVersion,
+        minimumUserDataVersion: SignedWaasTransport.minimumUserDataVersion,
         now: try #require(formatter.date(from: fixture.now))
     )
 }
