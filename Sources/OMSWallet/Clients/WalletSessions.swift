@@ -31,119 +31,41 @@ extension WalletClient {
     /// `activeWallet` or `session`. A deferred attempt passes `expectedRevision` and restores only
     /// while no sign-out or new sign-in has happened since the restore was deferred.
     func restoreStoredWalletSession(expectedRevision: UInt64? = nil) {
-        // On an iOS device a session signed by a software key ends now, as expired, and is
-        // restored below like any expired session without its key (`retireUnusableSignerKey`).
-        let retired = withSessionLock { () -> Bool? in
+        // Under the session lock, so a sign-out or new sign-in cannot interleave with what the load
+        // discards.
+        let loaded = withSessionLock { () -> WalletCredentialSession.Load? in
             guard isExpectedRevisionLocked(expectedRevision) else {
                 return nil
             }
-            return credentialSession.retireUnusableSignerKey(endedAt: currentDate())
-        }
-        switch retired {
-        case nil:
-            return
-        case false:
-            deferRestore(afterFailedRetry: expectedRevision != nil)
-            return
-        case true:
-            break
-        }
-        let storedWallet: WalletCredentialSession.WalletMetadata
-        switch credentialSession.storedSession() {
-        case .none:
-            return
-        case .unavailable:
-            deferRestore(afterFailedRetry: expectedRevision != nil)
-            return
-        case .stored(let stored):
-            storedWallet = stored
-        }
-
-        guard let storedSession = WalletSessionSnapshot(
-            wallet: storedWallet.wallet,
-            expiresAt: storedWallet.expiresAt,
-            auth: storedWallet.auth
-        ) else {
-            // An unreadable expiry is treated as expired; restore() discards the stored session.
-            withSessionLock {
-                if isExpectedRevisionLocked(expectedRevision) {
-                    _ = credentialSession.restore()
-                }
-            }
-            return
-        }
-        // A passed expiry may have been extended on the server, so the restored session's read
-        // decides, unless its lifetime cap has passed too. Without its signing key, an earlier
-        // launch already ended it (keeping the record as the sign-in hint), so it is replayed as
-        // expired again. A key that cannot be read is not missing: the restore waits instead.
-        // A guest's session is restored even when it expired: its key signs in again
-        // (`reauthenticateGuest`), and its record is the guest's only way back to its wallet.
-        if isSessionExpired(storedSession), !storedWallet.auth.isGuest {
-            guard storedWallet.expiryBounds?.hasPassed(at: currentDate()) != true else {
-                expireStoredSession(
-                    storedSession,
-                    stored: storedWallet,
-                    expectedRevision: expectedRevision
-                )
-                return
-            }
-            switch credentialSession.signerKey(slot: storedWallet.signerSlot) {
-            case .unavailable:
-                deferRestore(afterFailedRetry: expectedRevision != nil)
-                return
-            case .missing:
-                expireStoredSession(
-                    storedSession,
-                    stored: storedWallet,
-                    expectedRevision: expectedRevision
-                )
-                return
-            case .present:
+            let loaded = credentialSession.load(now: currentDate())
+            switch loaded {
+            case .ended(let record):
+                expireStoredSessionLocked(record)
+            case .usable(let record):
+                activeWallet = record.wallet
+                sessionExpiresAt = record.expiresAt
+                sessionAuth = record.auth
+                _sessionExpiryBounds = record.expiryBounds
+                // The load matched the signer's key to the stored record's credential.
+                _sessionSignerCredentialId = try? credentialSession.signer.credentialId()
+                // At init nobody observes yet; a deferred restore (after unlock) reaches observers.
+                publishSessionChangeLocked(.restored)
+            case .absent, .locked:
                 break
             }
+            return loaded
         }
-        // Under the session lock, so a sign-out or new sign-in cannot interleave with the cleanup
-        // of a record that does not match the signer's key.
-        let restoration = withSessionLock { () -> WalletCredentialSession.Restoration? in
-            guard isExpectedRevisionLocked(expectedRevision) else {
-                return nil
-            }
-            return credentialSession.restore()
-        }
-        let restoredWallet: WalletCredentialSession.WalletMetadata
-        switch restoration {
-        case nil, .discarded:
-            return
-        case .unavailable:
+        switch loaded {
+        case .locked:
             deferRestore(afterFailedRetry: expectedRevision != nil)
-            return
-        case .restored(let restored):
-            restoredWallet = restored
-        }
-
-        let isCommitted = withSessionLock { () -> Bool in
-            guard isExpectedRevisionLocked(expectedRevision) else {
-                return false
+        case .usable:
+            if let snapshot = currentSessionSnapshot() {
+                scheduleSessionExpiry(snapshot)
+                // The stored expiry may be stale: the server slides it forward with use.
+                readSessionExpiryWhenActive()
             }
-            activeWallet = restoredWallet.wallet
-            sessionExpiresAt = restoredWallet.expiresAt
-            sessionAuth = restoredWallet.auth
-            return true
-        }
-        guard isCommitted else {
-            return
-        }
-        withSessionLock {
-            _sessionExpiryBounds = restoredWallet.expiryBounds
-            // `restore()` matched the signer's key to the stored record's credential.
-            _sessionSignerCredentialId = try? credentialSession.signer.credentialId()
-            // At init nobody observes yet; a deferred restore (after unlock) reaches observers.
-            publishSessionChangeLocked(.restored)
-        }
-        if let snapshot = currentSessionSnapshot() {
-            scheduleSessionExpiry(snapshot)
-            // The stored expiry may be stale: the server slides it forward with use.
-            readSessionExpiryWhenActive()
+        case .ended, .absent, nil:
+            break
         }
     }
 
@@ -308,21 +230,14 @@ extension WalletClient {
         restoreStoredWalletSession(expectedRevision: revision)
     }
 
-    private func expireStoredSession(
-        _ session: WalletSessionSnapshot,
-        stored: WalletCredentialSession.WalletMetadata,
-        expectedRevision: UInt64? = nil
-    ) {
-        withSessionLock {
-            guard isExpectedRevisionLocked(expectedRevision) else {
-                return
-            }
-            // Only a session upgraded from a guest ends here with the guest key, which then goes.
-            try? credentialSession.clearSignerKeepingCredentials(
-                ifCredentialId: stored.signerCredentialId,
-                slot: stored.signerSlot,
-                clearGuestKey: true
-            )
+    private func expireStoredSessionLocked(_ record: StorableCredentials) {
+        // Only a session upgraded from a guest ends here with the guest key, which then goes.
+        try? credentialSession.clearSignerKeepingCredentials(
+            ifCredentialId: record.signerCredentialId,
+            slot: record.slot,
+            clearGuestKey: true
+        )
+        if let session = WalletSessionSnapshot(wallet: record.wallet, expiresAt: record.expiresAt, auth: record.auth) {
             publishExpiredLocked(session)
         }
     }
@@ -432,10 +347,7 @@ extension WalletClient {
     ) -> SessionChange {
         let now = currentDate()
         let keyIsGone = (try? credentialSession.signer.hasCredential()) == false
-        var recordIsOwn = false
-        if case .stored(let stored) = credentialSession.storedSession() {
-            recordIsOwn = stored.signerCredentialId.lowercased() == credentialId.lowercased()
-        }
+        let recordIsOwn = (try? credentialSession.record())?.signerCredentialId.lowercased() == credentialId.lowercased()
         clearSessionWithReplacedSignerLocked()
         let change: SessionChange
         if (keyIsGone && recordIsOwn) || now >= session.expiryDate {

@@ -1,20 +1,9 @@
 import Foundation
 
-/// The signer and its slot are only touched under `lock`; everything else is immutable.
+/// The stored session and the two keys that can sign it. Only `currentSlot` changes, under `lock`,
+/// which also keeps each read of the record together with what follows from it.
 @available(macOS 12.0, iOS 15.0, *)
 final class WalletCredentialSession: @unchecked Sendable {
-    struct WalletMetadata {
-        let wallet: Wallet
-        let expiresAt: String
-        let auth: OMSWalletSessionAuth
-        /// `nil` when the record has no readable bounds.
-        let expiryBounds: SessionExpiryBounds?
-        /// The credential the session signed in with.
-        let signerCredentialId: String
-        /// Which key signs the session.
-        let signerSlot: SignerSlot
-    }
-
     /// Which key signs the session. A guest has a key of its own that sign-in and sign-out leave
     /// alone: it is the guest's only way back to its wallet. Normal sign-ins use the main key.
     enum SignerSlot: String, Codable, Sendable {
@@ -37,14 +26,13 @@ final class WalletCredentialSession: @unchecked Sendable {
     private let keychain: any KeychainManaging
     private let credentialsStorageKey: String
     private let guestStorageKey: String
-    private let mainSignerFactory: () -> any CredentialSigner
-    private let guestSignerFactory: () -> any CredentialSigner
+    private let mainSigner: any CredentialSigner
+    private let guestSigner: any CredentialSigner
     private let lock = NSRecursiveLock()
-    private var currentSigner: any CredentialSigner
     private var currentSlot = SignerSlot.main
 
     var signer: any CredentialSigner {
-        withLock { currentSigner }
+        signer(for: slot)
     }
 
     /// The slot whose key signs requests now.
@@ -52,19 +40,14 @@ final class WalletCredentialSession: @unchecked Sendable {
         withLock { currentSlot }
     }
 
-    private func signerFactory() -> any CredentialSigner {
-        currentSlot == .guest ? guestSignerFactory() : mainSignerFactory()
-    }
-
-    private func signerFactory(for slot: SignerSlot) -> any CredentialSigner {
-        slot == .guest ? guestSignerFactory() : mainSignerFactory()
+    private func signer(for slot: SignerSlot) -> any CredentialSigner {
+        slot == .guest ? guestSigner : mainSigner
     }
 
     /// Makes `slot`'s key the one that signs requests made from now on.
     func useSlot(_ slot: SignerSlot) {
         withLock {
             currentSlot = slot
-            currentSigner = signerFactory()
         }
     }
 
@@ -79,64 +62,88 @@ final class WalletCredentialSession: @unchecked Sendable {
         self.credentialsStorageKey = Constants.credentialsStorageKey(environment: environment, scope: projectId)
         self.guestStorageKey = Constants.guestStorageKey(environment: environment, scope: projectId)
         let makeSigner = signerFactory ?? Self.makeDefaultCredentialSigner
-        let factory = { makeSigner(projectId, environment, keychain) }
         let makeGuestSigner = guestSignerFactory ?? Self.makeDefaultGuestCredentialSigner
-        self.mainSignerFactory = factory
-        self.guestSignerFactory = { makeGuestSigner(projectId, environment, keychain) }
-        self.currentSigner = factory()
+        self.mainSigner = makeSigner(projectId, environment, keychain)
+        self.guestSigner = makeGuestSigner(projectId, environment, keychain)
     }
 
-    /// The stored session record. `.unavailable` means the keychain could not be read, for example
-    /// while the device is locked; it says nothing about whether a record exists.
-    enum StoredSession {
-        case none
-        case unavailable
-        case stored(WalletMetadata)
+    /// What there is to restore.
+    enum Load {
+        /// No record, or one that cannot be used, which was discarded.
+        case absent
+        /// The keychain could not be read or written, for example while the device is locked. The
+        /// record and keys are kept for a later attempt.
+        case locked
+        /// The session is over; its record stays as the sign-in hint.
+        case ended(StorableCredentials)
+        /// Its key is present and signs from now on.
+        case usable(StorableCredentials)
     }
 
-    /// Whether the signer holds its key. `.unavailable` means the keychain could not be read.
-    enum SignerKey {
-        case present
-        case missing
-        case unavailable
-    }
-
-    enum Restoration {
-        case restored(WalletMetadata)
-        /// Nothing to restore, or a record that cannot be used, which was discarded.
-        case discarded
-        /// The keychain could not be read; nothing was changed.
-        case unavailable
-    }
-
-    func storedSession() -> StoredSession {
-        withLock {
-            switch loadCredentials() {
-            case .none:
-                return .none
-            case .unavailable:
-                return .unavailable
-            case .stored(let credentials):
-                return .stored(WalletMetadata(
-                    wallet: credentials.wallet,
-                    expiresAt: credentials.expiresAt,
-                    auth: credentials.auth,
-                    expiryBounds: credentials.expiryBounds,
-                    signerCredentialId: credentials.signerCredentialId,
-                    signerSlot: credentials.slot
-                ))
+    /// The stored session record, or `nil` when there is none; one that cannot be decoded is
+    /// discarded. Throws when the keychain cannot be read, for example while the device is locked,
+    /// which says nothing about whether a record exists.
+    func record() throws -> StorableCredentials? {
+        try withLock {
+            let json: String?
+            do {
+                json = try keychain.string(forKey: credentialsStorageKey)
+            } catch {
+                throw OMSWalletError.storageError(message: "Stored session read failed.")
             }
+            guard let json else {
+                return nil
+            }
+            guard let record = try? StorableCredentials.from(jsonString: json) else {
+                discardRecordAndMainKey()
+                return nil
+            }
+            return record
         }
     }
 
-    /// Whether `slot`'s signer holds a key, without restoring or deleting anything. Expiry clears
-    /// the key but keeps the record. A failed lookup is `.unavailable`, never `.missing`.
-    func signerKey(slot: SignerSlot = .main) -> SignerKey {
+    /// Reads the stored session and settles what can be settled without WaaS, as of `now`.
+    func load(now: Date) -> Load {
         withLock {
             do {
-                return try signerFactory(for: slot).hasCredential() ? .present : .missing
+                try retireUnusableSignerKey(endedAt: now)
+                guard let record = try record() else {
+                    return .absent
+                }
+                guard let expiresAt = OMSWalletSession.parseDate(record.expiresAt) else {
+                    discardRecordAndMainKey()
+                    return .absent
+                }
+                // A passed expiry may have been extended on the server, so the restored session's
+                // read decides, unless its lifetime cap has passed too. A guest's session is restored
+                // even then: its key signs in again, and its record is its only way back.
+                let isExpired = now >= expiresAt && !record.auth.isGuest
+                if isExpired, record.expiryBounds?.hasPassed(at: now) == true {
+                    return .ended(record)
+                }
+                let signer = signer(for: record.slot)
+                guard try signer.hasCredential() else {
+                    // Without its key, an expired session is one an earlier launch already ended.
+                    guard !isExpired else {
+                        return .ended(record)
+                    }
+                    _ = try? keychain.delete(forKey: credentialsStorageKey)
+                    return .absent
+                }
+                guard try record.alg == signer.alg
+                    && signer.credentialId().lowercased() == record.signerCredentialId.lowercased() else {
+                    // A guest key that does not match the record is a newer guest's: it is never
+                    // deleted.
+                    if record.slot == .main {
+                        try signer.clear()
+                    }
+                    try keychain.delete(forKey: credentialsStorageKey)
+                    return .absent
+                }
+                currentSlot = record.slot
+                return .usable(record)
             } catch {
-                return .unavailable
+                return .locked
             }
         }
     }
@@ -145,94 +152,18 @@ final class WalletCredentialSession: @unchecked Sendable {
     /// cannot be moved there. A stored session signed by one ends now and must sign in again: its
     /// record is kept as the sign-in hint with its expiry set to `endedAt`, so this and later
     /// launches replay it as expired, and the key is deleted. The record is rewritten first, so a
-    /// failed delete never leaves an unexpired session without its key. Returns `false` when the
-    /// keychain could not be read or written.
-    func retireUnusableSignerKey(endedAt: Date) -> Bool {
-        withLock {
-            do {
-                let signer = mainSignerFactory()
-                let unusable = Set(try signer.unusableKeyCredentialIds().map { $0.lowercased() })
-                guard !unusable.isEmpty else {
-                    return true
-                }
-                switch loadCredentials() {
-                case .unavailable:
-                    return false
-                case .stored(let credentials) where credentials.slot == .main
-                    && unusable.contains(credentials.signerCredentialId.lowercased()):
-                    let ended = credentials.expiring(at: ISO8601DateFormatter().string(from: endedAt))
-                    try keychain.set(ended.jsonString(), forKey: credentialsStorageKey)
-                case .none, .stored:
-                    break
-                }
-                try signer.deleteUnusableKeys()
-                currentSigner = signerFactory()
-                return true
-            } catch {
-                return false
-            }
+    /// failed delete never leaves an unexpired session without its key.
+    private func retireUnusableSignerKey(endedAt: Date) throws {
+        let unusable = Set(try mainSigner.unusableKeyCredentialIds().map { $0.lowercased() })
+        guard !unusable.isEmpty else {
+            return
         }
-    }
-
-    func restore() -> Restoration {
-        withLock {
-            restoreLocked()
+        if let record = try record(), record.slot == .main,
+           unusable.contains(record.signerCredentialId.lowercased()) {
+            let ended = record.expiring(at: ISO8601DateFormatter().string(from: endedAt))
+            try keychain.set(ended.jsonString(), forKey: credentialsStorageKey)
         }
-    }
-
-    private func restoreLocked() -> Restoration {
-        let credentials: StorableCredentials
-        switch loadCredentials() {
-        case .none:
-            return .discarded
-        case .unavailable:
-            return .unavailable
-        case .stored(let stored):
-            credentials = stored
-        }
-
-        // The caller decided, on its clock, that the session may still be active; an unreadable
-        // expiry is discarded.
-        guard OMSWalletSession.parseDate(credentials.expiresAt) != nil else {
-            clearStoredSession()
-            return .discarded
-        }
-
-        let candidateSigner = signerFactory(for: credentials.slot)
-        do {
-            guard try candidateSigner.hasCredential() else {
-                _ = try? keychain.delete(forKey: credentialsStorageKey)
-                currentSigner = signerFactory()
-                return .discarded
-            }
-
-            if try signerMatchesStoredCredential(candidateSigner, credentials: credentials) {
-                currentSlot = credentials.slot
-                currentSigner = candidateSigner
-                return .restored(WalletMetadata(
-                    wallet: credentials.wallet,
-                    expiresAt: credentials.expiresAt,
-                    auth: credentials.auth,
-                    expiryBounds: credentials.expiryBounds,
-                    signerCredentialId: credentials.signerCredentialId,
-                    signerSlot: credentials.slot
-                ))
-            }
-
-            // A guest key that does not match the record is a newer guest's: it is never deleted.
-            if credentials.slot == .main {
-                try candidateSigner.clear()
-            }
-            try keychain.delete(forKey: credentialsStorageKey)
-        } catch {
-            // A keychain that cannot be read or written now (for example while the device is
-            // locked) keeps the record and key for a later attempt.
-            currentSigner = signerFactory()
-            return .unavailable
-        }
-
-        currentSigner = signerFactory()
-        return .discarded
+        try mainSigner.deleteUnusableKeys()
     }
 
     func persist(
@@ -242,10 +173,11 @@ final class WalletCredentialSession: @unchecked Sendable {
         expiryBounds: SessionExpiryBounds?
     ) throws {
         try withLock {
+            let signer = self.signer
             let credentials = StorableCredentials(
                 wallet: wallet,
-                signerCredentialId: try currentSigner.credentialId(),
-                alg: currentSigner.alg,
+                signerCredentialId: try signer.credentialId(),
+                alg: signer.alg,
                 expiresAt: expiresAt,
                 auth: auth,
                 expiryBounds: expiryBounds,
@@ -269,10 +201,9 @@ final class WalletCredentialSession: @unchecked Sendable {
         try withLock {
             let slot = slot ?? currentSlot
             if let credentialId, slot == .main || clearGuestKey {
-                try signerFactory(for: slot).clear(ifCredentialId: credentialId)
+                try signer(for: slot).clear(ifCredentialId: credentialId)
             }
             currentSlot = .main
-            currentSigner = signerFactory()
         }
     }
 
@@ -280,34 +211,28 @@ final class WalletCredentialSession: @unchecked Sendable {
     /// deleted only with `clearGuestKey`.
     func clear(clearGuestKey: Bool = false) throws {
         try withLock {
-            try mainSignerFactory().clear()
+            try mainSigner.clear()
             if clearGuestKey {
-                try guestSignerFactory().clear()
+                try guestSigner.clear()
             }
             try keychain.delete(forKey: credentialsStorageKey)
             currentSlot = .main
-            currentSigner = signerFactory()
         }
     }
 
     /// Whether the stored session is an account's, signed by the guest key. Throws when the keychain
     /// cannot be read.
     func storedAccountUsesGuestKey() throws -> Bool {
-        switch storedSession() {
-        case .none:
+        guard let record = try record() else {
             return false
-        case .unavailable:
-            throw OMSWalletError.storageError(message: "Stored session read failed.")
-        case .stored(let stored):
-            return stored.signerSlot == .guest && !stored.auth.isGuest
         }
+        return record.slot == .guest && !record.auth.isGuest
     }
 
     /// Deletes the guest key, for `deleteGuestAccount`.
     func clearGuestKey() throws {
         try withLock {
-            try guestSignerFactory().clear()
-            currentSigner = signerFactory()
+            try guestSigner.clear()
         }
     }
 
@@ -343,47 +268,11 @@ final class WalletCredentialSession: @unchecked Sendable {
         }
     }
 
-    private enum LoadedCredentials {
-        case none
-        case unavailable
-        case stored(StorableCredentials)
-    }
-
-    private func loadCredentials() -> LoadedCredentials {
-        let credentialsJson: String?
-        do {
-            credentialsJson = try keychain.string(forKey: credentialsStorageKey)
-        } catch {
-            return .unavailable
-        }
-        guard let credentialsJson else {
-            return .none
-        }
-        do {
-            return .stored(try StorableCredentials.from(jsonString: credentialsJson))
-        } catch {
-            clearStoredSession()
-            return .none
-        }
-    }
-
-    private func signerMatchesStoredCredential(
-        _ signer: any CredentialSigner,
-        credentials: StorableCredentials
-    ) throws -> Bool {
-        if credentials.alg != signer.alg {
-            return false
-        }
-
-        return try signer.credentialId().lowercased() == credentials.signerCredentialId.lowercased()
-    }
-
     /// Discards an unreadable record and the main key. The guest key is never deleted here: the
     /// record may not have been the guest's, and the guest key is its only way back to its wallet.
-    private func clearStoredSession() {
-        _ = try? mainSignerFactory().clear()
+    private func discardRecordAndMainKey() {
+        _ = try? mainSigner.clear()
         _ = try? keychain.delete(forKey: credentialsStorageKey)
-        currentSigner = signerFactory()
     }
 
     private func withLock<T>(_ body: () throws -> T) rethrows -> T {

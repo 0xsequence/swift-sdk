@@ -448,7 +448,7 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
         guestSignerFactory: { _, _, _ in MockCredentialSigner() }
     )
 
-    guard case .discarded = session.restore() else {
+    guard case .absent = session.load(now: Date()) else {
         Issue.record("Expected the invalid record to be discarded")
         return
     }
