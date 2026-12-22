@@ -561,7 +561,7 @@ extension WalletClient {
 
     /// A sign-in's first request, which creates the signing key when there is none. Also returns
     /// the key the sign-in goes on with; a sign-in superseded meanwhile stops here.
-    private func commitSignInVerifier(
+    func commitSignInVerifier(
         _ request: CommitVerifierRequest,
         in session: SessionState
     ) async throws -> (CommitVerifierResponse, signerCredentialId: String) {
@@ -615,6 +615,31 @@ extension WalletClient {
         return (response, expiryBounds)
     }
 
+    /// Records in `session` the authentication a sign-in's `CompleteAuth` answer established.
+    func recordAuthentication(
+        _ response: CompleteAuthResponse,
+        expiryBounds: SessionExpiryBounds?,
+        auth: OMSWalletSessionAuth,
+        signedWith signerCredentialId: String?,
+        in session: SessionState
+    ) throws {
+        guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
+            abandonSignIn(session, signedWith: signerCredentialId)
+            throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
+        }
+        try withSessionLock {
+            try requireCurrentSession(session)
+            // Sign-in counts as a credential read, for the 6-hour background refresh.
+            try authenticateLocked(SignedIn(
+                expiresAt: response.credential.expiresAt,
+                auth: auth,
+                expiryBounds: expiryBounds,
+                signerCredentialId: signerCredentialId,
+                lastReadAt: currentDate()
+            ))
+        }
+    }
+
     private func completeWalletAuth(
         _ response: CompleteAuthResponse,
         expiryBounds: SessionExpiryBounds?,
@@ -624,21 +649,13 @@ extension WalletClient {
         signerCredentialId: String?,
         requiredSession: SessionState
     ) async throws -> CompleteAuthResult {
-        guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
-            abandonSignIn(requiredSession, signedWith: signerCredentialId)
-            throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
-        }
-        try withSessionLock {
-            try requireCurrentSession(requiredSession)
-            // Sign-in counts as a credential read, for the 6-hour background refresh.
-            try authenticateLocked(SignedIn(
-                expiresAt: response.credential.expiresAt,
-                auth: sessionAuth,
-                expiryBounds: expiryBounds,
-                signerCredentialId: signerCredentialId,
-                lastReadAt: currentDate()
-            ))
-        }
+        try recordAuthentication(
+            response,
+            expiryBounds: expiryBounds,
+            auth: sessionAuth,
+            signedWith: signerCredentialId,
+            in: requiredSession
+        )
 
         let (wallets, claimableWallets) = try await abandonOnFailure(requiredSession, signedWith: signerCredentialId) {
             (

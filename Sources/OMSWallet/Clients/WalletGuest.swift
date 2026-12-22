@@ -35,21 +35,16 @@ extension WalletClient {
                 } catch {
                     throw OMSWalletError.storageError(message: "Guest account read failed.", underlyingError: error)
                 }
-                let (response, expiryBounds, guestCredentialId) = try await authenticateGuest(createsKey: true)
-                signerCredentialId = guestCredentialId
-                guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
-                    throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
-                }
-                try withSessionLock {
-                    try requireCurrentSession(signIn)
-                    try authenticateLocked(SignedIn(
-                        expiresAt: response.credential.expiresAt,
-                        auth: .guest,
-                        expiryBounds: expiryBounds,
-                        signerCredentialId: guestCredentialId,
-                        lastReadAt: currentDate()
-                    ))
-                }
+                let (commitment, committedWith) = try await commitSignInVerifier(Self.deviceCommitRequest, in: signIn)
+                signerCredentialId = committedWith
+                let (response, expiryBounds) = try await completeDeviceAuth(verifier: commitment.verifier)
+                try recordAuthentication(
+                    response,
+                    expiryBounds: expiryBounds,
+                    auth: .guest,
+                    signedWith: committedWith,
+                    in: signIn
+                )
 
                 let result: WalletActivationResult
                 if let storedWalletId = record?.walletIds[walletType.wireValue] {
@@ -105,27 +100,18 @@ extension WalletClient {
         }
     }
 
-    /// Signs in with the guest key, which must be the signer in use. The key signs in again whenever
-    /// the credential ends, so a guest always gets the default lifetime.
-    /// Also returns the key `CompleteAuth` was sent with.
-    func authenticateGuest(
-        createsKey: Bool = false
-    ) async throws -> (CompleteAuthResponse, SessionExpiryBounds?, signerCredentialId: String?) {
-        let commitment = try await SignedRequestAttempt.$createsKey.withValue(createsKey) {
-            try await authClient.commitVerifier(
-                CommitVerifierRequest(
-                    identityType: .device,
-                    authMode: .device,
-                    metadata: [:]
-                )
-            )
-        }
-        let signerCredentialId = signer.credentialIdIfPresent
+    private static var deviceCommitRequest: CommitVerifierRequest {
+        CommitVerifierRequest(identityType: .device, authMode: .device, metadata: [:])
+    }
+
+    /// Signs in with the guest key, which must be the signer in use. The key signs in again
+    /// whenever the credential ends, so a guest always gets the default lifetime.
+    private func completeDeviceAuth(verifier: String) async throws -> (CompleteAuthResponse, SessionExpiryBounds?) {
         let (response, expiryBounds) = try await sendCompleteAuth(
             CompleteAuthRequest(
                 identityType: .device,
                 authMode: .device,
-                verifier: commitment.verifier,
+                verifier: verifier,
                 answer: "",
                 lifetime: WalletClient.defaultSessionLifetimeSeconds
             )
@@ -133,7 +119,7 @@ extension WalletClient {
         guard response.identity.type == .device else {
             throw OMSWalletError(code: .invalidResponse, message: "Guest sign-in returned a non-device identity")
         }
-        return (response, expiryBounds, signerCredentialId)
+        return (response, expiryBounds)
     }
 
     /// Signs the guest in again with its key and binds the active wallet to the new sign-in, and
@@ -147,7 +133,8 @@ extension WalletClient {
         let (session, initialWalletId) = try withSessionLock { () -> (SessionState, String) in
             (current, try guestWalletIdLocked())
         }
-        let (response, expiryBounds, _) = try await authenticateGuest()
+        let commitment = try await authClient.commitVerifier(Self.deviceCommitRequest)
+        let (response, expiryBounds) = try await completeDeviceAuth(verifier: commitment.verifier)
         try requireCurrentSession(session)
         guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
             throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
