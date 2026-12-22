@@ -2790,6 +2790,180 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
     #expect(Bool(false), "Expected cancellation")
 }
 
+enum SendMethod: CaseIterable {
+    case transaction, request, contractCall, solanaTransfer, tronTransaction, tronContractCall
+
+    var walletType: WalletType {
+        switch self {
+        case .transaction, .request, .contractCall: .ethereum
+        case .solanaTransfer: .solana
+        case .tronTransaction, .tronContractCall: .tron
+        }
+    }
+
+    var preparePath: String {
+        switch self {
+        case .transaction, .request: WaasAPI.PrepareEthereumTransaction.urlPath
+        case .contractCall: WaasAPI.PrepareEthereumContractCall.urlPath
+        case .solanaTransfer: WaasAPI.PrepareSolanaTransfer.urlPath
+        case .tronTransaction: WaasAPI.PrepareTronTransaction.urlPath
+        case .tronContractCall: WaasAPI.PrepareTronContractCall.urlPath
+        }
+    }
+
+    func send(_ client: WalletClient, selectFeeOption: FeeOptionSelector) async throws {
+        _ = switch self {
+        case .transaction:
+            try await client.sendTransaction(network: .amoy, to: "0xabc", value: "0", selectFeeOption: selectFeeOption)
+        case .request:
+            try await client.sendTransaction(
+                network: .amoy,
+                request: SendTransactionRequest(to: "0xabc", value: "0"),
+                selectFeeOption: selectFeeOption
+            )
+        case .contractCall:
+            try await client.callContract(
+                network: .amoy,
+                contractAddress: "0xabc",
+                method: "mint",
+                selectFeeOption: selectFeeOption
+            )
+        case .solanaTransfer:
+            try await client.sendSolanaTransfer(
+                network: .devnet,
+                asset: "SOL",
+                to: "recipient",
+                amount: "1",
+                selectFeeOption: selectFeeOption
+            )
+        case .tronTransaction:
+            try await client.sendTronTransaction(network: .nile, to: "recipient", selectFeeOption: selectFeeOption)
+        case .tronContractCall:
+            try await client.callTronContract(
+                network: .nile,
+                contractAddress: "contract",
+                method: "mint",
+                selectFeeOption: selectFeeOption
+            )
+        }
+    }
+}
+
+enum SessionInterruption: CaseIterable {
+    case walletSwitch, signOut
+
+    func apply(to client: WalletClient, walletType: WalletType) throws {
+        switch self {
+        case .walletSwitch:
+            client.activeWallet = Wallet(id: "wallet-other", type: walletType, address: "0xother", keyOrigin: .enclave)
+        case .signOut:
+            try client.signOut()
+        }
+    }
+}
+
+private func sendFixture(_ method: SendMethod) throws -> MockWalletClientFixture {
+    let fixture = makeMockWalletClient()
+    activateTestSession(
+        fixture,
+        wallet: Wallet(id: "wallet-main", type: method.walletType, address: "0xwallet", keyOrigin: .enclave)
+    )
+    try fixture.transport.enqueue(
+        PrepareResponse(
+            txnId: "txn-1",
+            status: .quoted,
+            feeOptions: [],
+            sponsored: true,
+            expiresAt: "2099-01-01T00:00:00Z"
+        ),
+        for: method.preparePath
+    )
+    try fixture.transport.enqueue(ExecuteResponse(status: .executed), for: WaasAPI.Execute.urlPath)
+    try fixture.transport.enqueue(
+        WaasTransactionStatusResponse(status: .executed),
+        for: WaasAPI.TransactionStatusMethod.urlPath
+    )
+    return fixture
+}
+
+private func expectSessionChanged(
+    _ fixture: MockWalletClientFixture,
+    _ body: () async throws -> Void
+) async {
+    do {
+        try await body()
+        Issue.record("Expected a session-changed error")
+    } catch let error as OMSWalletError {
+        #expect(error.code == .sessionMissing, "\(error)")
+        #expect(error.localizedDescription == "Active wallet session changed")
+        #expect(error.txnId == nil)
+    } catch {
+        Issue.record("Expected OMSWalletError, got \(error)")
+    }
+    #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 0)
+}
+
+@Test(arguments: SendMethod.allCases, SessionInterruption.allCases)
+func TestSendDoesNotExecuteWhenTheSessionChangesDuringFeeSelection(
+    method: SendMethod,
+    interruption: SessionInterruption
+) async throws {
+    let fixture = try sendFixture(method)
+    let client = fixture.client
+
+    await expectSessionChanged(fixture) {
+        try await method.send(client, selectFeeOption: .custom { _ in
+            try interruption.apply(to: client, walletType: method.walletType)
+            return nil
+        })
+    }
+}
+
+@Test(arguments: SessionInterruption.allCases)
+func TestSendDoesNotExecuteWhenTheSessionChangesDuringPrepare(interruption: SessionInterruption) async throws {
+    let method = SendMethod.transaction
+    let fixture = try sendFixture(method)
+    let prepare = fixture.transport.holdResponses(for: method.preparePath)
+    let client = fixture.client
+    let send = Task {
+        try await method.send(client, selectFeeOption: .custom { _ in nil })
+    }
+    while fixture.transport.requestCount(for: method.preparePath) == 0 {
+        await Task.yield()
+    }
+
+    try interruption.apply(to: fixture.client, walletType: method.walletType)
+    prepare.open()
+
+    await expectSessionChanged(fixture) { try await send.value }
+}
+
+@Test(arguments: SessionInterruption.allCases)
+func TestSendDoesNotExecuteWhenTheSessionChangesWhileExecuteWaitsItsTurn(
+    interruption: SessionInterruption
+) async throws {
+    let method = SendMethod.transaction
+    let fixture = try sendFixture(method)
+    let gate = fixture.client.signedRequestGate
+    let credentialId = try fixture.signer.credentialId()
+    let client = fixture.client
+
+    await expectSessionChanged(fixture) {
+        try await method.send(client, selectFeeOption: .custom { _ in
+            // Another signed request holds the turn, so Execute waits for it.
+            try await gate.acquire(credentialId: credentialId)
+            Task {
+                while !gate.hasWaiters {
+                    await Task.yield()
+                }
+                try interruption.apply(to: client, walletType: method.walletType)
+                gate.release(credentialId: credentialId)
+            }
+            return nil
+        })
+    }
+}
+
 @Test func TestWalletCallContractReturnsSendTransactionResponse() async throws {
     let fixture = makeMockWalletClient()
     fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")

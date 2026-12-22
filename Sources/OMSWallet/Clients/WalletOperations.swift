@@ -190,6 +190,7 @@ extension WalletClient {
         try await runSessionOperation(.walletSendTransaction) {
             try await requireActiveEthereumWallet()
             let walletId = try await requireActiveWalletId()
+            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
             try requireActiveCredential()
             let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
             return try await sendTransaction(
@@ -203,7 +204,7 @@ extension WalletClient {
                 selectFeeOption: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletId: walletId,
+                scope: scope,
                 walletAddress: walletAddress
             )
         }
@@ -219,6 +220,7 @@ extension WalletClient {
         try await runSessionOperation(.walletSendTransaction) {
             try await requireActiveEthereumWallet()
             let walletId = try await requireActiveWalletId()
+            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
             try requireActiveCredential()
             let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
             return try await sendTransaction(
@@ -227,7 +229,7 @@ extension WalletClient {
                 selectFeeOption: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletId: walletId,
+                scope: scope,
                 walletAddress: walletAddress
             )
         }
@@ -246,6 +248,7 @@ extension WalletClient {
         try await runSessionOperation(.walletSendSolanaTransfer) {
             try await requireActiveSolanaWallet()
             let walletId = try await requireActiveWalletId()
+            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
             try requireActiveCredential()
             let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
             let prepared = try await signedClient.prepareSolanaTransfer(
@@ -264,7 +267,8 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletAddress: walletAddress
+                walletAddress: walletAddress,
+                scope: scope
             )
         }
     }
@@ -287,6 +291,7 @@ extension WalletClient {
         try await runSessionOperation(.walletSendTronTransaction) {
             try await requireActiveTronWallet()
             let walletId = try await requireActiveWalletId()
+            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
             try requireActiveCredential()
             let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
             // `data` is forwarded as given: nil omits the field (a TRX transfer), while any value,
@@ -309,7 +314,8 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletAddress: walletAddress
+                walletAddress: walletAddress,
+                scope: scope
             )
         }
     }
@@ -328,6 +334,7 @@ extension WalletClient {
         try await runSessionOperation(.walletCallTronContract) {
             try await requireActiveTronWallet()
             let walletId = try await requireActiveWalletId()
+            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
             try requireActiveCredential()
             try requireContractMethodName(method)
             let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
@@ -349,7 +356,8 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletAddress: walletAddress
+                walletAddress: walletAddress,
+                scope: scope
             )
         }
     }
@@ -360,13 +368,13 @@ extension WalletClient {
         selectFeeOption: FeeOptionSelector?,
         waitForStatus: Bool,
         statusPolling: TransactionStatusPollingOptions,
-        walletId: String,
+        scope: SendScope,
         walletAddress: String?
     ) async throws -> SendTransactionResponse {
         let prepareResponse = try await signedClient.prepareEthereumTransaction(
             PrepareEthereumTransactionRequest(
                 network: network.waasChainId,
-                walletId: walletId,
+                walletId: scope.walletId,
                 to: request.to,
                 value: request.value,
                 data: request.data,
@@ -380,7 +388,8 @@ extension WalletClient {
             feeOptionSelector: selectFeeOption,
             waitForStatus: waitForStatus,
             statusPolling: statusPolling,
-            walletAddress: walletAddress
+            walletAddress: walletAddress,
+            scope: scope
         )
     }
 
@@ -397,6 +406,7 @@ extension WalletClient {
         try await runSessionOperation(.walletCallContract) {
             try await requireActiveEthereumWallet()
             let walletId = try await requireActiveWalletId()
+            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
             try requireActiveCredential()
             try requireContractMethodName(method)
             let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
@@ -417,7 +427,8 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                walletAddress: walletAddress
+                walletAddress: walletAddress,
+                scope: scope
             )
         }
     }
@@ -450,24 +461,43 @@ extension WalletClient {
     /// re-send window.
     static let executeResendBackoffSeconds: [TimeInterval] = [1, 2, 4]
 
+    /// The session and wallet a send started with.
+    private struct SendScope: Sendable {
+        let revision: UInt64
+        let walletId: String
+    }
+
+    private func isCurrent(_ scope: SendScope) -> Bool {
+        sessionRevisionSnapshot() == scope.revision
+            && walletId.trimmingCharacters(in: .whitespacesAndNewlines) == scope.walletId
+    }
+
+    private func requireCurrent(_ scope: SendScope) throws {
+        guard isCurrent(scope) else {
+            throw OMSWalletError(code: .sessionMissing, message: "Active wallet session changed")
+        }
+    }
+
     /// Sends `Execute` and resends it, with the same `txnId`, while its outcome is unknown: no WaaS
     /// answer (transport failure or timeout), TransactionBroadcastFailed (7311), or a 5xx. WaaS never
     /// executes one `txnId` twice. A first answer that refuses the transaction before submission, or
     /// TransactionSimulationFailed (7314), is thrown as it is; any other end is
-    /// `transactionExecutionUnconfirmed` with the `txnId`. A resend stops when the session or the
-    /// active wallet changed since the first send.
-    private func executeWithResends(_ request: ExecuteRequest) async throws -> ExecuteResponse {
-        let revision = sessionRevisionSnapshot()
-        let walletId = self.walletId
+    /// `transactionExecutionUnconfirmed` with the `txnId`. Nothing is sent, and no resend is made,
+    /// once the session or the active wallet of `scope` changed.
+    private func executeWithResends(_ request: ExecuteRequest, scope: SendScope) async throws -> ExecuteResponse {
+        try requireCurrent(scope)
         var lastUnconfirmed: (any Error)?
         for attempt in 0...Self.executeResendBackoffSeconds.count {
             if attempt > 0 {
                 await executeResendDelay(Self.executeResendBackoffSeconds[attempt - 1])
-                guard !Task.isCancelled, sessionRevisionSnapshot() == revision, self.walletId == walletId else {
+                guard !Task.isCancelled, isCurrent(scope) else {
                     break
                 }
             }
-            let sendRecord = RequestSendRecord()
+            // The first send is checked again once it has its turn behind other signed requests.
+            let sendRecord = RequestSendRecord { [weak self] in
+                attempt > 0 || self?.isCurrent(scope) == true
+            }
             do {
                 return try await RequestSendRecord.$current.withValue(sendRecord) {
                     try await signedClient.execute(request)
@@ -485,6 +515,7 @@ extension WalletClient {
                     // It failed before it was sent (signing failed, or its deadline passed while it
                     // waited for its turn), so WaaS never saw it.
                     if sendRecord.failedBeforeSending {
+                        try requireCurrent(scope)
                         throw error
                     }
                     // Nothing was submitted; on 7314 WaaS closed the transaction as failed.
@@ -525,7 +556,8 @@ extension WalletClient {
         feeOptionSelector: FeeOptionSelector?,
         waitForStatus: Bool,
         statusPolling: TransactionStatusPollingOptions,
-        walletAddress: String?
+        walletAddress: String?,
+        scope: SendScope
     ) async throws -> SendTransactionResponse {
         if waitForStatus {
             try validateTransactionStatusPollingOptions(statusPolling)
@@ -542,7 +574,7 @@ extension WalletClient {
             feeOption: feeOptionSelection?.waasValue
         )
 
-        let executeResponse = try await executeWithResends(executeRequest)
+        let executeResponse = try await executeWithResends(executeRequest, scope: scope)
         if !waitForStatus {
             return SendTransactionResponse(
                 txnId: prepareResponse.txnId,

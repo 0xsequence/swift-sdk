@@ -89,8 +89,14 @@ struct RequestNotSentError: Error {
 final class RequestSendRecord: @unchecked Sendable {
     @TaskLocal static var current: RequestSendRecord?
 
+    /// Asked once the request has its turn; `false` keeps it from being sent.
+    let maySend: @Sendable () -> Bool
     private let lock = NSLock()
     private var _failedBeforeSending = false
+
+    init(maySend: @escaping @Sendable () -> Bool = { true }) {
+        self.maySend = maySend
+    }
 
     var failedBeforeSending: Bool {
         lock.lock()
@@ -314,6 +320,11 @@ struct SessionCredentialTransport: WebRPCTransport {
         guard attempt.begin() else {
             gate.release(credentialId: credentialId)
             throw CancellationError()
+        }
+        if let record = RequestSendRecord.current, !record.maySend() {
+            record.recordFailedBeforeSending()
+            gate.release(credentialId: credentialId)
+            throw RequestNotSentError(underlying: CancellationError())
         }
         let revision = activeSessionRevision()
         var response: WebRPCHTTPResponse
