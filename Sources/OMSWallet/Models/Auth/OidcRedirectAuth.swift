@@ -300,21 +300,6 @@ protocol OIDCRedirectAuthStore: Sendable {
     func clear() throws
 }
 
-enum OIDCRedirectAuthLockRegistry {
-    private static let registryLock = NSLock()
-    nonisolated(unsafe) private static var locks: [String: NSRecursiveLock] = [:]
-
-    static func lock(for key: String) -> NSRecursiveLock {
-        registryLock.lock()
-        defer { registryLock.unlock() }
-        if let existing = locks[key] {
-            return existing
-        }
-        let lock = NSRecursiveLock()
-        locks[key] = lock
-        return lock
-    }
-}
 
 @available(macOS 12.0, iOS 15.0, *)
 final class KeychainOIDCRedirectAuthStore: OIDCRedirectAuthStore, @unchecked Sendable {

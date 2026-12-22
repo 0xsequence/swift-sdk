@@ -742,7 +742,7 @@ extension WalletClient {
         let clearState = {
             do {
                 return try self.withSessionLock { () -> SessionState? in
-                    if let requiredSession, self.current !== requiredSession {
+                    if let requiredSession, (try? self.requireCurrentSession(requiredSession)) == nil {
                         return nil
                     }
                     try self.signOutLocked()
@@ -758,7 +758,7 @@ extension WalletClient {
         guard clearOidcRedirectAuth else {
             return try clearState()
         }
-        return try withOIDCRedirectAuthProjectLock {
+        return try withSessionLock {
             guard let session = try clearState() else {
                 return nil
             }

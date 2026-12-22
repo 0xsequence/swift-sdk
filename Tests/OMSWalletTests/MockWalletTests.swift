@@ -1774,6 +1774,49 @@ private func expectRealOidcCallbackStillCompletes(
     #expect(fixture.signer.hasStoredCredential == false)
 }
 
+@Test func TestWalletHandleOidcRedirectCallbackStopsWhenAnotherRedirectReplacesItsRecord() async throws {
+    let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
+    let wallet = testWallet(id: "wallet-def", address: "0xdef0000000000000000000000000000000000000")
+    try fixture.transport.enqueueCommit(verifier: "oidc-verifier-123", challenge: "pkce-challenge")
+    try fixture.transport.enqueue(completeAuthResponse(wallets: [wallet]), for: WaasAPI.CompleteAuth.urlPath)
+    let started = try await fixture.client.startOIDCRedirectAuth(provider: testOIDCProvider)
+    let callbackURL = "omsclientswiftdemo://auth/callback?code=auth-code&state=\(try oidcState(started))"
+    let held = fixture.transport.holdNextResponse(for: WaasAPI.CompleteAuth.urlPath)
+    let client = fixture.client
+    let callback = Task { try await client.handleOIDCRedirectCallback(callbackURL) }
+    await held.waitForRequest()
+
+    // Another process sharing the store starts its own redirect.
+    let own = try #require(fixture.oidcRedirectAuthStore.pending)
+    let newer = PendingOIDCRedirectAuth(
+        verifier: "newer-verifier",
+        challenge: own.challenge,
+        nonce: own.nonce,
+        authMode: own.authMode,
+        redirectUri: own.redirectUri,
+        issuer: own.issuer,
+        provider: own.provider,
+        providerLabel: own.providerLabel,
+        authorizationScope: own.authorizationScope,
+        walletType: own.walletType,
+        walletSelection: own.walletSelection,
+        sessionLifetimeSeconds: own.sessionLifetimeSeconds,
+        signerCredentialId: own.signerCredentialId,
+        signerKeyType: own.signerKeyType
+    )
+    try fixture.oidcRedirectAuthStore.save(newer)
+    held.open()
+
+    let error = await #expect(throws: OMSWalletError.self) { _ = try await callback.value }
+    #expect(error?.localizedDescription.contains("OIDC redirect auth flow is stale.") == true)
+    #expect(error?.operation == .walletHandleOIDCRedirectCallback)
+    #expect(fixture.transport.requestCount(for: WaasAPI.UseWallet.urlPath) == 0)
+    #expect(fixture.client.activeWallet == nil)
+    #expect(try fixture.storedCredentials() == nil)
+    #expect(fixture.oidcRedirectAuthStore.pending?.verifier == "newer-verifier")
+    #expect(fixture.signer.hasStoredCredential)
+}
+
 @Test func TestWalletHandleOIDCRedirectCallbackThrowsAndClearsPendingAuthForProviderError() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
     try fixture.transport.enqueueCommit(

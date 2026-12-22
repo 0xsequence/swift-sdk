@@ -41,6 +41,8 @@ final class SessionState: @unchecked Sendable {
     var unsettledGuestUpgrade: UnsettledGuestUpgrade?
     /// The email link `startEmailLink` started, until `completeEmailLink` uses it.
     var pendingEmailLink: PendingEmailLink?
+    /// The redirect whose callback is signing in, while it does.
+    var completingRedirect: PendingOIDCRedirectAuth?
 
     init(_ phase: Phase = .signedOut(expired: nil)) {
         self.phase = phase
@@ -121,8 +123,18 @@ extension WalletClient {
         credentialSession.signer(for: withSessionLock { current.signerSlot })
     }
 
+    /// Throws unless what work started in `session` produced still applies: it is the current
+    /// session and, while a redirect callback completes in it, the stored redirect is still that
+    /// callback's. Another process sharing the store may have started a redirect of its own.
     func requireCurrentSession(_ session: SessionState) throws {
         try withSessionLock {
+            if let redirect = session.completingRedirect {
+                guard let stored = try oidcRedirectAuthStore.load(),
+                      stored.flowIdentifier == redirect.flowIdentifier,
+                      stored.isConsumed else {
+                    throw OIDCRedirectAuthError.staleFlow
+                }
+            }
             guard current === session else {
                 throw OMSWalletError.sessionMissing()
             }

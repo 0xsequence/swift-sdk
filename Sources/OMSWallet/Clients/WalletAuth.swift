@@ -404,7 +404,15 @@ extension WalletClient {
             guard consumed else {
                 return .noPendingAuth
             }
-            let callbackSession = withSessionLock { current }
+            let callbackSession = withSessionLock { () -> SessionState in
+                current.completingRedirect = pending
+                return current
+            }
+            defer {
+                // In this order: the record goes only once nothing checks the session against it.
+                withSessionLock { callbackSession.completingRedirect = nil }
+                clearPendingOIDCRedirectAuthBestEffort(pending)
+            }
 
             let result: CompleteAuthResult
             do {
@@ -415,10 +423,7 @@ extension WalletClient {
                     throw OIDCRedirectAuthError.missingCode
                 }
 
-                try restorePendingOIDCRedirectAuth(
-                    pending,
-                    requiredSession: callbackSession
-                )
+                try requireRedirectSigner(pending, in: callbackSession)
                 let resolvedWalletSelection = walletSelection ?? pending.walletSelection ?? .automatic
                 let resolvedSessionLifetimeSeconds = try requireWaasSessionLifetimeSeconds(
                     sessionLifetimeSeconds ?? pending.sessionLifetimeSeconds ?? WalletClient.defaultSessionLifetimeSeconds
@@ -442,48 +447,26 @@ extension WalletClient {
                         response: response
                     ),
                     signerCredentialId: pending.signerCredentialId,
-                    requiredSession: callbackSession,
-                    oidcRedirectAuthOwnership: pending
+                    requiredSession: callbackSession
                 )
-            } catch let error as CancellationError {
-                try? withOIDCRedirectAuthOwnership(pending) {
-                    _ = try clearSession(
-                        clearOidcRedirectAuth: false,
-                        requiredSession: callbackSession
-                    )
-                }
-                clearPendingOIDCRedirectAuthBestEffort(pending)
-                throw error
             } catch {
-                let failure = toOMSWalletError(error, operation: .walletHandleOIDCRedirectCallback)
-                try? withOIDCRedirectAuthOwnership(pending) {
-                    _ = try clearSession(
-                        clearOidcRedirectAuth: false,
-                        requiredSession: callbackSession
-                    )
-                }
-                clearPendingOIDCRedirectAuthBestEffort(pending)
-                throw failure
+                clearSessionIfStillCurrent(callbackSession)
+                throw error
             }
 
-            clearPendingOIDCRedirectAuthBestEffort(pending)
             return .completed(result)
         }
     }
 
-    private func restorePendingOIDCRedirectAuth(
-        _ pending: PendingOIDCRedirectAuth,
-        requiredSession: SessionState
-    ) throws {
-        try withOIDCRedirectAuthOwnership(pending) {
-            try withSessionLock {
-                try requireCurrentSession(requiredSession)
-                try requireActiveCredential()
-                let signerCredentialId = try signer.credentialId()
-                guard signerCredentialId.lowercased() == pending.signerCredentialId.lowercased(),
-                      pending.signerKeyType == signer.alg else {
-                    throw OIDCRedirectAuthError.signerMismatch
-                }
+    /// The redirect's verifier is bound to the key that committed it.
+    private func requireRedirectSigner(_ pending: PendingOIDCRedirectAuth, in session: SessionState) throws {
+        try withSessionLock {
+            try requireCurrentSession(session)
+            try requireActiveCredential()
+            let signerCredentialId = try signer.credentialId()
+            guard signerCredentialId.lowercased() == pending.signerCredentialId.lowercased(),
+                  pending.signerKeyType == signer.alg else {
+                throw OIDCRedirectAuthError.signerMismatch
             }
         }
     }
@@ -641,55 +624,40 @@ extension WalletClient {
         walletSelection: WalletSelectionBehavior,
         sessionAuth: OMSWalletSessionAuth,
         signerCredentialId: String?,
-        requiredSession: SessionState,
-        oidcRedirectAuthOwnership: PendingOIDCRedirectAuth? = nil
+        requiredSession: SessionState
     ) async throws -> CompleteAuthResult {
         guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
-            // The redirect callback's caller clears its own session on failure.
-            if oidcRedirectAuthOwnership == nil {
-                clearSessionIfStillCurrent(requiredSession)
-            }
+            clearSessionIfStillCurrent(requiredSession)
             throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
         }
-        try withOptionalOIDCRedirectAuthOwnership(oidcRedirectAuthOwnership) {
-            try withSessionLock {
-                try requireCurrentSession(requiredSession)
-                // Sign-in counts as a credential read, for the 6-hour background refresh.
-                try authenticateLocked(SignedIn(
-                    expiresAt: response.credential.expiresAt,
-                    auth: sessionAuth,
-                    expiryBounds: expiryBounds,
-                    signerCredentialId: signerCredentialId,
-                    lastReadAt: currentDate()
-                ))
-            }
+        try withSessionLock {
+            try requireCurrentSession(requiredSession)
+            // Sign-in counts as a credential read, for the 6-hour background refresh.
+            try authenticateLocked(SignedIn(
+                expiresAt: response.credential.expiresAt,
+                auth: sessionAuth,
+                expiryBounds: expiryBounds,
+                signerCredentialId: signerCredentialId,
+                lastReadAt: currentDate()
+            ))
         }
 
-        let (wallets, claimableWallets) = try await signOutOnFailure(
-            unlessOwnedBy: oidcRedirectAuthOwnership,
-            requiredSession: requiredSession
-        ) {
+        let (wallets, claimableWallets) = try await signOutOnFailure(requiredSession) {
             (
                 try await walletsFromAuthResponse(response),
                 try claimableWalletsFromAuthResponse(response)
             )
         }
-        try withOptionalOIDCRedirectAuthOwnership(oidcRedirectAuthOwnership) {
-            try requireCurrentSession(requiredSession)
-        }
+        try requireCurrentSession(requiredSession)
 
         let candidateWallets = wallets.filter { $0.type == walletType }
         let candidateClaimableWallets = claimableWallets.filter { $0.type == walletType }
         guard walletSelection == .automatic else {
-            let pendingSelectionSession = try withOptionalOIDCRedirectAuthOwnership(
-                oidcRedirectAuthOwnership
-            ) {
-                try beginPendingWalletSelection(
-                    walletType: walletType,
-                    signerCredentialId: signerCredentialId,
-                    requiredSession: requiredSession
-                )
-            }
+            let pendingSelectionSession = try beginPendingWalletSelection(
+                walletType: walletType,
+                signerCredentialId: signerCredentialId,
+                requiredSession: requiredSession
+            )
             return .walletSelection(
                 pendingWalletSelection(
                     walletType: walletType,
@@ -712,11 +680,8 @@ extension WalletClient {
         } else {
             activation = .create(walletType, reference: nil)
         }
-        let activated = try await signOutOnFailure(
-            unlessOwnedBy: oidcRedirectAuthOwnership,
-            requiredSession: requiredSession
-        ) {
-            try await activate(activation, in: requiredSession, oidcRedirectAuthOwnership: oidcRedirectAuthOwnership)
+        let activated = try await signOutOnFailure(requiredSession) {
+            try await activate(activation, in: requiredSession)
         }
 
         return .walletSelected(
@@ -727,15 +692,6 @@ extension WalletClient {
         )
     }
 
-    private func withOptionalOIDCRedirectAuthOwnership<T>(
-        _ pending: PendingOIDCRedirectAuth?,
-        _ body: () throws -> T
-    ) throws -> T {
-        if let pending {
-            return try withOIDCRedirectAuthOwnership(pending, body)
-        }
-        return try body()
-    }
 
     private func pendingWalletSelection(
         walletType: WalletType,
@@ -808,22 +764,17 @@ extension WalletClient {
         }
     }
 
-    /// Signs out when `operation` fails, except during an OIDC redirect callback (`ownership`
-    /// non-`nil`), whose caller clears the session itself.
+    /// Signs `session` out when `operation` fails.
     private func signOutOnFailure<T>(
-        unlessOwnedBy ownership: PendingOIDCRedirectAuth?,
-        requiredSession: SessionState,
+        _ session: SessionState,
         _ operation: () async throws -> T
     ) async throws -> T {
-        guard ownership == nil else {
-            return try await operation()
-        }
         do {
             return try await operation()
         } catch let error as CancellationError {
             throw error
         } catch {
-            clearSessionIfStillCurrent(requiredSession)
+            clearSessionIfStillCurrent(session)
             throw error
         }
     }
@@ -904,8 +855,7 @@ extension WalletClient {
     /// without a confirmed answer is reported as such, so it is not blindly repeated.
     func activate(
         _ activation: WalletActivation,
-        in session: SessionState,
-        oidcRedirectAuthOwnership: PendingOIDCRedirectAuth? = nil
+        in session: SessionState
     ) async throws -> WalletActivationResult {
         let wallet: Wallet
         switch activation {
@@ -930,7 +880,7 @@ extension WalletClient {
             }
             wallet = try response.wallet.sdkValue
         }
-        try commitWallet(wallet, to: session, oidcRedirectAuthOwnership: oidcRedirectAuthOwnership)
+        try commitWallet(wallet, to: session)
         return WalletActivationResult(wallet: wallet)
     }
 

@@ -83,7 +83,6 @@ public final class WalletClient: @unchecked Sendable {
     let environment: OMSWalletEnvironment
     let credentialSession: WalletCredentialSession
     let oidcRedirectAuthStore: any OIDCRedirectAuthStore
-    private let oidcRedirectAuthLock: NSRecursiveLock
     let oidcNonceGenerator: () throws -> String
     let currentDate: () -> Date
     /// Runs the session read once the app is in the foreground (`ForegroundActivation`).
@@ -127,20 +126,18 @@ public final class WalletClient: @unchecked Sendable {
         _ pending: PendingOIDCRedirectAuth,
         requiredSession: SessionState
     ) throws {
-        try withOIDCRedirectAuthProjectLock {
-            try withSessionLock {
-                try requireCurrentSession(requiredSession)
-                try oidcRedirectAuthStore.save(pending)
-            }
+        try withSessionLock {
+            try requireCurrentSession(requiredSession)
+            try oidcRedirectAuthStore.save(pending)
         }
     }
 
     func loadPendingOIDCRedirectAuth() throws -> PendingOIDCRedirectAuth? {
-        try withOIDCRedirectAuthProjectLock { try oidcRedirectAuthStore.load() }
+        try withSessionLock { try oidcRedirectAuthStore.load() }
     }
 
     func consumeOIDCRedirectAuth(_ pending: PendingOIDCRedirectAuth) throws -> Bool {
-        try withOIDCRedirectAuthProjectLock {
+        try withSessionLock {
             let flowIdentifier = pending.flowIdentifier
             guard let current = try oidcRedirectAuthStore.load(),
                   current.flowIdentifier == flowIdentifier,
@@ -153,7 +150,7 @@ public final class WalletClient: @unchecked Sendable {
     }
 
     func clearPendingOIDCRedirectAuthBestEffort(_ pending: PendingOIDCRedirectAuth) {
-        try? withOIDCRedirectAuthProjectLock {
+        try? withSessionLock {
             guard let current = try oidcRedirectAuthStore.load(),
                   current.flowIdentifier == pending.flowIdentifier else {
                 return
@@ -162,19 +159,6 @@ public final class WalletClient: @unchecked Sendable {
         }
     }
 
-    func withOIDCRedirectAuthOwnership<T>(
-        _ pending: PendingOIDCRedirectAuth,
-        _ body: () throws -> T
-    ) throws -> T {
-        try withOIDCRedirectAuthProjectLock {
-            guard let current = try oidcRedirectAuthStore.load(),
-                  current.flowIdentifier == pending.flowIdentifier,
-                  current.isConsumed else {
-                throw OIDCRedirectAuthError.staleFlow
-            }
-            return try body()
-        }
-    }
 
     deinit {
         withSessionLock {
@@ -252,9 +236,6 @@ public final class WalletClient: @unchecked Sendable {
             environment: environment
         )
         self.oidcRedirectAuthStore = oidcRedirectAuthStore ?? KeychainOIDCRedirectAuthStore(projectId: projectId, environment: environment)
-        self.oidcRedirectAuthLock = OIDCRedirectAuthLockRegistry.lock(
-            for: Constants.oidcRedirectAuthStorageKey(environment: environment, scope: projectId)
-        )
         self.oidcNonceGenerator = oidcNonceGenerator
         self.currentDate = currentDate
         self.runWhenActive = runWhenActive
@@ -340,11 +321,6 @@ public final class WalletClient: @unchecked Sendable {
         return try body()
     }
 
-    func withOIDCRedirectAuthProjectLock<T>(_ body: () throws -> T) rethrows -> T {
-        oidcRedirectAuthLock.lock()
-        defer { oidcRedirectAuthLock.unlock() }
-        return try body()
-    }
 
     func requireWalletSelectionOrActiveSession() async throws {
         try await refreshLocallyExpiredSession()
@@ -388,8 +364,7 @@ public final class WalletClient: @unchecked Sendable {
     /// Stores `wallet` with `session` and makes it the active wallet, ending a pending selection.
     func commitWallet(
         _ wallet: Wallet,
-        to session: SessionState,
-        oidcRedirectAuthOwnership: PendingOIDCRedirectAuth? = nil
+        to session: SessionState
     ) throws {
         guard StorableCredentials.isValidStoredWallet(wallet) else {
             throw OMSWalletError(
@@ -397,24 +372,17 @@ public final class WalletClient: @unchecked Sendable {
                 message: "Wallet response has an unsupported wallet type or key origin"
             )
         }
-        let persist = {
-            try self.withSessionLock {
-                try self.requireCurrentSession(session)
-                guard var signedIn = session.signedIn else {
-                    throw OMSWalletError.sessionMissing()
-                }
-                try self.persistSessionLocked(wallet: wallet, signedIn)
-                // The credential `persist` just recorded with the wallet.
-                signedIn.signerCredentialId = try? self.signer.credentialId()
-                // Activating another wallet is not an expiry read: a restored session not read yet
-                // stays unread, so the expiry timer keeps the restore-time bound.
-                self.commitLocked(signedIn, wallet: wallet, as: .activation)
+        try withSessionLock {
+            try requireCurrentSession(session)
+            guard var signedIn = session.signedIn else {
+                throw OMSWalletError.sessionMissing()
             }
-        }
-        if let oidcRedirectAuthOwnership {
-            try withOIDCRedirectAuthOwnership(oidcRedirectAuthOwnership, persist)
-        } else {
-            try persist()
+            try persistSessionLocked(wallet: wallet, signedIn)
+            // The credential `persist` just recorded with the wallet.
+            signedIn.signerCredentialId = try? signer.credentialId()
+            // Activating another wallet is not an expiry read: a restored session not read yet
+            // stays unread, so the expiry timer keeps the restore-time bound.
+            commitLocked(signedIn, wallet: wallet, as: .activation)
         }
     }
 
