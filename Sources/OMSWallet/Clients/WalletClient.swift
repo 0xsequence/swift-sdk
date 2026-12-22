@@ -122,44 +122,6 @@ public final class WalletClient: @unchecked Sendable {
         withSessionLock { current.pendingSelection }
     }
 
-    func saveNewPendingOIDCRedirectAuth(
-        _ pending: PendingOIDCRedirectAuth,
-        requiredSession: SessionState
-    ) throws {
-        try withSessionLock {
-            try requireCurrentSession(requiredSession)
-            try oidcRedirectAuthStore.save(pending)
-        }
-    }
-
-    func loadPendingOIDCRedirectAuth() throws -> PendingOIDCRedirectAuth? {
-        try withSessionLock { try oidcRedirectAuthStore.load() }
-    }
-
-    func consumeOIDCRedirectAuth(_ pending: PendingOIDCRedirectAuth) throws -> Bool {
-        try withSessionLock {
-            let flowIdentifier = pending.flowIdentifier
-            guard let current = try oidcRedirectAuthStore.load(),
-                  current.flowIdentifier == flowIdentifier,
-                  !current.isConsumed else {
-                return false
-            }
-            try oidcRedirectAuthStore.save(current.markingConsumed())
-            return true
-        }
-    }
-
-    func clearPendingOIDCRedirectAuthBestEffort(_ pending: PendingOIDCRedirectAuth) {
-        try? withSessionLock {
-            guard let current = try oidcRedirectAuthStore.load(),
-                  current.flowIdentifier == pending.flowIdentifier else {
-                return
-            }
-            try oidcRedirectAuthStore.clear()
-        }
-    }
-
-
     deinit {
         withSessionLock {
             current.retire()
@@ -321,7 +283,6 @@ public final class WalletClient: @unchecked Sendable {
         return try body()
     }
 
-
     func requireWalletSelectionOrActiveSession() async throws {
         try await refreshLocallyExpiredSession()
         if expireCurrentSessionIfNeeded() {
@@ -358,31 +319,6 @@ public final class WalletClient: @unchecked Sendable {
         try requireSessionSignerMatches()
         guard try signer.hasCredential() else {
             throw OMSWalletError.sessionMissing()
-        }
-    }
-
-    /// Stores `wallet` with `session` and makes it the active wallet, ending a pending selection.
-    func commitWallet(
-        _ wallet: Wallet,
-        to session: SessionState
-    ) throws {
-        guard StorableCredentials.isValidStoredWallet(wallet) else {
-            throw OMSWalletError(
-                code: .invalidResponse,
-                message: "Wallet response has an unsupported wallet type or key origin"
-            )
-        }
-        try withSessionLock {
-            try requireCurrentSession(session)
-            guard var signedIn = session.signedIn else {
-                throw OMSWalletError.sessionMissing()
-            }
-            try persistSessionLocked(wallet: wallet, signedIn)
-            // The credential `persist` just recorded with the wallet.
-            signedIn.signerCredentialId = try? signer.credentialId()
-            // Activating another wallet is not an expiry read: a restored session not read yet
-            // stays unread, so the expiry timer keeps the restore-time bound.
-            commitLocked(signedIn, wallet: wallet, as: .activation)
         }
     }
 

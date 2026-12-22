@@ -71,6 +71,21 @@ extension WalletClient {
         try await sign(.walletSignTronTypedData, walletType: .tron, network: "", typedData: typedData)
     }
 
+    public func getIdToken(ttlSeconds: UInt32? = nil, customClaims: [String: JSONValue]? = nil) async throws -> String {
+        try await runSessionOperation(.walletGetIdToken) {
+            let walletId = try await requireActiveWalletId()
+            try requireActiveCredential()
+            let params = GetIDTokenRequest(
+                walletId: walletId,
+                ttlSeconds: ttlSeconds,
+                customClaims: customClaims?.waasValues
+            )
+
+            let response = try await signedClient.getIdToken(params)
+            return response.idToken
+        }
+    }
+
     public func isValidTronMessageSignature(
         walletAddress: String? = nil,
         message: String,

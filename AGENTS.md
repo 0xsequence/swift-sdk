@@ -45,6 +45,11 @@ typed-data signing, signature verification, token balances, and unit formatting.
   requests around the SDK's expiry refresh and end the session when WaaS rejects its credential.
   `SessionState` is the client's current session: every sign-out, sign-in and end of a session
   replaces the object, and results and requests apply only while it is still the current one.
+  The rest of `WalletClient` is split by responsibility: `WalletAuth` (email and ID token
+  sign-in), `WalletRedirectAuth`, `WalletGuest`, `WalletLinking`, `WalletActivations` (choosing,
+  creating and switching wallets), `WalletSessions` (restore, expiry and sign-out),
+  `WalletOperations` (signing and transactions), `WalletAccess` (access grants and remote access)
+  and `WalletImports`.
 - `Sources/OMSWallet/Signer/` contains Keychain/P-256 signing and credential
   session code.
 - `Sources/OMSWallet/Models/` contains public model types and auth/session
