@@ -661,6 +661,54 @@ func TestGetTronBalancesRejectsInvalidResponses(responseBody: String) async thro
     }
 }
 
+@Test(.timeLimit(.minutes(1))) func TestHttpRequestTimeoutCoversTheWholeCall() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [TricklingURLProtocol.self]
+    let client = HttpClient(session: URLSession(configuration: configuration), timeoutInterval: 0.5)
+    let started = Date()
+
+    do {
+        _ = try await client.postJson(baseUrl: "https://indexer.example.test", path: "trickle", body: "{}")
+        Issue.record("Expected a timeout")
+    } catch HttpError.transport(let error) {
+        #expect((error as? URLError)?.code == .timedOut)
+    }
+
+    #expect(Date().timeIntervalSince(started) < 5)
+}
+
+/// Answers at once, then sends a byte every 50 ms for 10 seconds, so the request is never idle.
+private final class TricklingURLProtocol: URLProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var isStopped = false
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        trickle(remaining: 200)
+    }
+
+    override func stopLoading() {
+        lock.withLock { isStopped = true }
+    }
+
+    private func trickle(remaining: Int) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { [self] in
+            guard !lock.withLock({ isStopped }) else { return }
+            guard remaining > 0 else {
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+            client?.urlProtocol(self, didLoad: Data(" ".utf8))
+            trickle(remaining: remaining - 1)
+        }
+    }
+}
+
 @available(macOS 12.0, iOS 15.0, *)
 func makeRecordingIndexerClient(recorder: IndexerRequestRecorder) -> IndexerClient {
     let configuration = URLSessionConfiguration.ephemeral

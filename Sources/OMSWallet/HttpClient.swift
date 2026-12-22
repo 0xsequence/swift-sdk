@@ -55,7 +55,7 @@ final class HttpClient : Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await dataWithinTimeout(for: request)
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
@@ -75,5 +75,26 @@ final class HttpClient : Sendable {
                 headers[String(describing: entry.key).lowercased()] = String(describing: entry.value)
             }
         )
+    }
+
+    /// Bounds the whole call by `timeoutInterval`; `URLRequest`'s own timeout only limits the time
+    /// between received bytes.
+    private func dataWithinTimeout(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let session = self.session
+        let timeoutInterval = self.timeoutInterval
+        return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+            group.addTask {
+                try await session.data(for: request)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeoutInterval * 1_000_000_000))
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else {
+                throw URLError(.unknown)
+            }
+            return result
+        }
     }
 }
