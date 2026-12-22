@@ -9,6 +9,26 @@ enum ForegroundActivation {
     /// Cancels work that has not run yet; does nothing once it has run.
     typealias Cancel = @Sendable () -> Void
 
+    /// Hands `register` its work now and returns the wait for it, which returns whether the waiting
+    /// task is still wanted. Cancelling that task withdraws the registration.
+    static func wait(
+        for register: (@escaping @Sendable () -> Void) -> Cancel
+    ) -> @Sendable () async -> Bool {
+        let ran = AsyncStream<Void> { continuation in
+            let cancel = register {
+                continuation.yield()
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in cancel() }
+        }
+        return {
+            for await _ in ran {
+                break
+            }
+            return !Task.isCancelled
+        }
+    }
+
     /// With UIKit, runs `body` soon when the app is already active, otherwise on the next
     /// `didBecomeActiveNotification`: a background launch waits for the user to open the app, and an
     /// app extension, which is never active, never runs it. Elsewhere it runs `body` now.

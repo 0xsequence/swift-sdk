@@ -72,7 +72,7 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     #expect(changes.map(\.name) == ["expiryUpdated"])
 
     // The read after restore ends a session found expired once it finishes, without a second read.
-    try await waitUntil { !fixture.client.withSessionLock { fixture.client.current.sessionReadPending } }
+    try await waitUntil { fixture.client.withSessionLock { fixture.client.current.sessionRead == nil } }
     now.withValue { $0 = base.addingTimeInterval(1) }
     try await waitUntil { changes.last?.name == "expired" }
 
@@ -925,6 +925,7 @@ private func makeRestoredFixture(
 
     try fixture.client.signOut()
     // Ending the session stops the wait, so nothing stays registered for an activation that may never come.
+    try await waitUntil { trigger.pendingCount == 0 }
     #expect(trigger.pendingCount == 0)
     if signsInAgain {
         try await signIn(fixture, expiresAt: restoredAt.addingTimeInterval(10 * day))
@@ -980,7 +981,7 @@ private func makeRestoredFixture(
     #expect(runs.withValue { $0 } == 0)
 }
 
-@Test @MainActor func TestReleasedClientStopsWaitingForActivation() throws {
+@Test @MainActor func TestReleasedClientStopsWaitingForActivation() async throws {
     let restoredAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     let trigger = ForegroundTrigger()
     weak var releasedClient: WalletClient?
@@ -991,6 +992,7 @@ private func makeRestoredFixture(
     }
 
     #expect(releasedClient == nil)
+    try await waitUntil { trigger.pendingCount == 0 }
     #expect(trigger.pendingCount == 0)
 }
 

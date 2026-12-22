@@ -24,13 +24,10 @@ final class SessionState: @unchecked Sendable {
     /// Set when the session ended because WaaS rejected its credential.
     var rejectedByServer = false
     var expiryTask: Task<Void, Never>?
-    /// Cancels the session read waiting for the app to become active or for its retry.
-    var cancelSessionRead: ForegroundActivation.Cancel?
-    /// Whether a session read is waiting, running or retrying, so the timer and a restore never
-    /// start a second one.
-    var sessionReadPending = false
-    /// How many times the pending session read has failed to reach the wallet API in a row.
-    var sessionReadRetryAttempt = 0
+    /// The session read while it waits, runs or retries, so the timer and a restore never start a
+    /// second one. Separate from `expiryTask`: the read may wait for the foreground for good, and
+    /// the lifetime cap still ends the session meanwhile.
+    var sessionRead: Task<Void, Never>?
     /// The in-flight `getCredential` refresh, shared by its concurrent callers.
     var credentialRefresh: Task<CredentialRefreshOutcome, Never>?
     /// The silent guest sign-in in flight, shared by every caller that needs it.
@@ -89,7 +86,7 @@ final class SessionState: @unchecked Sendable {
     /// Stops the waits and tasks started for this session.
     func retire() {
         expiryTask?.cancel()
-        cancelSessionRead?()
+        sessionRead?.cancel()
         guestReauthentication?.cancel()
         if case .restoring(let cancelWait) = phase {
             cancelWait?()

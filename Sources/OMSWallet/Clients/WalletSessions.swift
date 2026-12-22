@@ -84,97 +84,50 @@ extension WalletClient {
 
     /// Reads the session's expiry with `GetCredential` once the app is active, unless a read is
     /// already pending. The read extends a live session like any signed request, so it waits for
-    /// the foreground: a background launch or an app extension is not user activity. Used after a
+    /// the foreground: a background launch or an app extension is not user activity. A read that
+    /// could not reach the wallet API keeps the session and is retried with backoff. Used after a
     /// restore and by the expiry timer.
     func readSessionExpiryWhenActive() {
-        let request = withSessionLock { () -> (session: SessionState, readBefore: Date?)? in
-            guard current.snapshot != nil, !current.sessionReadPending else {
-                return nil
-            }
-            current.sessionReadPending = true
-            return (current, current.signedIn?.lastReadAt)
-        }
-        if let request {
-            readSessionExpiryWhenActive(of: request.session, readBefore: request.readBefore)
-        }
-    }
-
-    /// Ending the session cancels the wait, so an app extension or a launch that never becomes
-    /// active does not keep the observer registered. A read that succeeded since `readBefore` (for
-    /// example a wallet call's) has already applied the expiry, so this one is skipped.
-    private func readSessionExpiryWhenActive(of session: SessionState, readBefore: Date?) {
-        let cancel = runWhenActive { [weak self] in
-            guard let self, self.activeSession() === session else {
-                return
-            }
-            guard self.withSessionLock({ session.signedIn?.lastReadAt == readBefore }) else {
-                self.finishSessionRead(of: session)
-                return
-            }
-            Task { [weak self] in
-                await self?.readSessionExpiry(of: session)
-            }
-        }
-        storeSessionReadCancel(cancel, of: session)
-    }
-
-    /// A read that could not reach the wallet API keeps the session and is retried with backoff,
-    /// each time once the app is active, so a session read offline is settled soon after the
-    /// network returns.
-    private func readSessionExpiry(of session: SessionState) async {
-        if case .unavailable = await refreshCredentialExpiry() {
-            retrySessionRead(of: session)
-            return
-        }
-        finishSessionRead(of: session)
-        guard activeSession() === session,
-              let snapshot = currentSessionSnapshot(),
-              isSessionExpired(snapshot) else {
-            return
-        }
-        expireSessionFromTimer(snapshot)
-    }
-
-    private func retrySessionRead(of session: SessionState) {
-        let retry = withSessionLock { () -> (delay: TimeInterval, readBefore: Date?)? in
-            guard current === session, current.snapshot != nil else {
-                return nil
-            }
-            session.sessionReadRetryAttempt += 1
-            return (Self.sessionExpiryRetryDelay(attempt: session.sessionReadRetryAttempt), session.signedIn?.lastReadAt)
-        }
-        guard let retry else {
-            return
-        }
-        let sleep = self.sleep
-        let task = Task { [weak self] in
-            await sleep(retry.delay)
-            guard !Task.isCancelled else {
-                return
-            }
-            self?.readSessionExpiryWhenActive(of: session, readBefore: retry.readBefore)
-        }
-        storeSessionReadCancel({ task.cancel() }, of: session)
-    }
-
-    private func finishSessionRead(of session: SessionState) {
         withSessionLock {
-            session.sessionReadPending = false
-            session.sessionReadRetryAttempt = 0
-            session.cancelSessionRead = nil
+            let session = current
+            guard session.snapshot != nil, session.sessionRead == nil else {
+                return
+            }
+            let readBefore = session.signedIn?.lastReadAt
+            let firstActivation = ForegroundActivation.wait(for: runWhenActive)
+            session.sessionRead = Task { [weak self, runWhenActive, sleep] in
+                var isActive = firstActivation
+                var readBefore = readBefore
+                var failures = 0
+                while await isActive(), self?.isSessionReadDue(session, since: readBefore) == true {
+                    guard case .unavailable? = await self?.refreshCredentialExpiry() else {
+                        self?.withSessionLock { session.sessionRead = nil }
+                        self?.expireSessionAfterRead(session)
+                        return
+                    }
+                    failures += 1
+                    readBefore = self?.withSessionLock { session.signedIn?.lastReadAt }
+                    await sleep(Self.sessionExpiryRetryDelay(attempt: failures))
+                    isActive = ForegroundActivation.wait(for: runWhenActive)
+                }
+                self?.withSessionLock { session.sessionRead = nil }
+            }
         }
     }
 
-    private func storeSessionReadCancel(_ cancel: @escaping ForegroundActivation.Cancel, of session: SessionState) {
-        let isCurrent = withSessionLock {
-            guard current === session else {
-                return false
-            }
-            session.cancelSessionRead = cancel
-            return true
+    /// A read that succeeded since `readBefore` (a wallet call's) has already applied the expiry.
+    private func isSessionReadDue(_ session: SessionState, since readBefore: Date?) -> Bool {
+        withSessionLock {
+            current === session && session.snapshot != nil && session.signedIn?.lastReadAt == readBefore
         }
-        if !isCurrent {
-            cancel()
+    }
+
+    private func expireSessionAfterRead(_ session: SessionState) {
+        withSessionLock {
+            guard current === session, let snapshot = session.snapshot else {
+                return
+            }
+            expireSessionFromTimer(snapshot)
         }
     }
 
@@ -719,7 +672,7 @@ extension WalletClient {
     /// cannot be changed; the session then stays active.
     public func signOut() throws {
         try runOMSWalletOperation(.walletSignOut) {
-            try clearSession()
+            _ = try clearSession()
         }
     }
 
