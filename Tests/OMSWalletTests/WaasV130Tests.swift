@@ -46,7 +46,9 @@ func makeFakeWaasClient(
     signer: MockCredentialSigner = MockCredentialSigner(),
     guestSigner: MockCredentialSigner = MockCredentialSigner(),
     projectId: String = "proj_\(UUID().uuidString)",
-    signedClientSigners: SignerRecorder? = nil
+    signedClientSigners: SignerRecorder? = nil,
+    // A relaunched client passes the first one's server, which knows its credential.
+    server: FakeWaas? = nil
 ) -> FakeWaasFixture {
     if (try? signer.credentialId()) == "0xmock-credential" {
         signer.replaceKey(credentialId: "0xmain-key")
@@ -63,7 +65,7 @@ func makeFakeWaasClient(
         guestSignerFactory: { _, _, _ in guestSigner }
     )
     let reader = SignerSlotReader(credentialSession)
-    let waas = FakeWaas(caller: { reader.callerKey() })
+    let waas = server ?? FakeWaas(caller: { reader.callerKey() })
     let walletImportSigners = SignerRecorder()
     let makeSignedClient = signedClientSigners.map { recorder in
         { (signer: any CredentialSigner) -> WaasClient in
@@ -246,7 +248,8 @@ private func callbackURL(for authorizationURL: String, redirect: String, code: S
         signer: first.signer,
         guestSigner: first.guestSigner,
         projectId: first.projectId,
-        signedClientSigners: signedClientSigners
+        signedClientSigners: signedClientSigners,
+        server: first.waas
     )
     #expect(relaunched.client.session?.auth.isGuest == true)
     #expect(signedClientSigners.credentialIds.last == "0xguest-key")
@@ -534,7 +537,8 @@ func TestGuestUpgradeWithALostAnswerIsFinished(_ answer: FakeWaas.LostAnswer) as
     let relaunched = makeFakeWaasClient(
         keychain: fixture.keychain,
         guestSigner: fixture.guestSigner,
-        projectId: fixture.projectId
+        projectId: fixture.projectId,
+        server: fixture.waas
     )
     #expect(relaunched.client.session?.auth.email == "user@example.com")
     _ = try await fixture.client.useWallet(walletId: wallet.id)
