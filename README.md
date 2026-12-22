@@ -40,16 +40,20 @@ guest sign-in. They are listed under
 
 ## Quickstart
 
-Guest sign-in needs no inbox. It creates a wallet with a key kept on the device.
+Turn on **Email** in the wallet settings of the [OMS Dashboard](https://dashboard.polygon.technology),
+then sign in with an emailed code, sign a message and send a transaction:
 
 ```swift
 import OMSWallet
 
-func quickstart() async throws {
+func quickstart(readCode: () async -> String) async throws {
     let omsWallet = try OMSWallet(publishableKey: "your-publishable-key")
 
-    let guest = try await omsWallet.wallet.signInAsGuest()
-    print("Wallet address:", guest.wallet.address)
+    try await omsWallet.wallet.startEmailAuth(email: "user@example.com")
+    // The code the user received by email.
+    let result = try await omsWallet.wallet.completeEmailAuth(code: await readCode())
+    guard let wallet = result.wallet else { return }
+    print("Wallet address:", wallet.address)
 
     let signature = try await omsWallet.wallet.signMessage(
         network: .amoy,
@@ -61,7 +65,7 @@ func quickstart() async throws {
     // If your project does not sponsor gas, fund the wallet with test POL first.
     let transaction = try await omsWallet.wallet.sendTransaction(
         network: .amoy,
-        to: guest.wallet.address,
+        to: wallet.address,
         value: "0"
     )
     print("Status:", transaction.status, transaction.txnHash ?? "no hash yet")
@@ -73,19 +77,16 @@ func quickstart() async throws {
 - If the call throws `.transactionExecutionUnconfirmed`, the transaction may have been sent. Do
   not send it again. Call `getTransactionStatus(txnId:)` with the error's `txnId`.
 
-To sign in by email, send a one-time code and then complete with the code the user enters:
+To start without an account, sign in as a guest. The wallet's key stays on the device:
 
 ```swift
-import OMSWallet
-
-func signInByEmail(omsWallet: OMSWallet, readCode: () async -> String) async throws {
-    try await omsWallet.wallet.startEmailAuth(email: "user@example.com")
-    let result = try await omsWallet.wallet.completeEmailAuth(code: await readCode())
-    print(result.wallet?.address ?? "no wallet selected")
-}
+let guest = try await omsWallet.wallet.signInAsGuest()
+print("Wallet address:", guest.wallet.address)
 ```
 
-To keep a guest's wallets, [link an account](docs/sign-in.md#link-accounts) instead of signing in.
+Guest sign-in has to be enabled for your project. Otherwise it fails with `.requestFailed` and
+`upstreamError?.name` is `"AuthMethodUnavailable"`. To keep a guest's wallets beyond the device,
+[link an account](docs/sign-in.md#link-accounts).
 
 Create `OMSWallet` once at app startup. It restores a saved session automatically.
 
@@ -99,6 +100,8 @@ Create `OMSWallet` once at app startup. It restores a saved session automaticall
   | `pk_sdbx_` | `https://sandbox-api.polygon.technology` |
   | `pk_live_` | `https://api.polygon.technology` |
 
+- **Sign-in methods.** Turn on Email, Google or Apple in the OMS Dashboard. Guest sign-in has to be
+  enabled for your project.
 - **OIDC redirects.** Register your return URI, such as `yourapp://auth/callback`, as an app URL
   scheme or universal link.
 - **Own sign-in providers.** A Google ID token needs a web client ID that OMS accepts as the
