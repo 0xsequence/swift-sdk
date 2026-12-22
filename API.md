@@ -157,10 +157,10 @@ Signs in as a guest with a key kept on this device, without an email or OIDC acc
 public func deleteGuestAccount() throws
 ```
 
-Discards the guest account on this device: signs out a guest session, then deletes the guest
-key and the guest's saved wallet IDs. The guest wallet cannot be reached again afterwards,
-unless an account was linked to it. A session upgraded from a guest is kept: its key goes
-when that session ends.
+Discards the guest account on this device: signs out a guest session or cancels a guest
+sign-in in progress, then deletes the guest key and the guest's saved wallet IDs. The guest
+wallet cannot be reached again afterwards, unless an account was linked to it. A session
+upgraded from a guest is kept: its key goes when that session ends.
 
 ### `WalletClient.listAccounts()`
 

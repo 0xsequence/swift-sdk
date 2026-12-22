@@ -163,6 +163,39 @@ private func callbackURL(for authorizationURL: String, redirect: String, code: S
     #expect(third.wallet.id != first.wallet.id)
 }
 
+@Test func TestDeletingTheGuestKeepsAnAccountsPendingWalletSelection() async throws {
+    let fixture = makeFakeWaasClient()
+    try await fixture.client.startEmailAuth(email: "user@example.com")
+    guard case .walletSelection(let selection) = try await fixture.client.completeEmailAuth(
+        code: FakeWaas.emailCode,
+        walletSelection: .manual
+    ) else {
+        Issue.record("Expected a pending wallet selection")
+        return
+    }
+
+    try fixture.client.deleteGuestAccount()
+
+    let created = try await selection.createAndSelectWallet()
+    #expect(fixture.client.activeWallet?.id == created.wallet.id)
+}
+
+@Test func TestDeletingTheGuestCancelsAGuestSignInThatHasNoWalletYet() async throws {
+    let fixture = makeFakeWaasClient()
+    let completeAuth = fixture.waas.hold(WaasAPI.CompleteAuth.urlPath)
+    let client = fixture.client
+    let signIn = Task { try await client.signInAsGuest() }
+    await completeAuth.waitForRequest()
+
+    try fixture.client.deleteGuestAccount()
+    completeAuth.release()
+
+    await #expect(throws: OMSWalletError.self) { _ = try await signIn.value }
+    #expect(fixture.client.session == nil)
+    #expect(!fixture.guestSigner.hasStoredCredential)
+    #expect(fixture.waas.walletCount() == 0)
+}
+
 @Test func TestWalletImportSignsWithTheGuestKeyWhileAGuestIsSignedIn() async throws {
     let fixture = makeFakeWaasClient()
     let client = fixture.client

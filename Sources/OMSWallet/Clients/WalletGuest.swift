@@ -90,13 +90,14 @@ extension WalletClient {
         }
     }
 
-    /// Discards the guest account on this device: signs out a guest session, then deletes the guest
-    /// key and the guest's saved wallet IDs. The guest wallet cannot be reached again afterwards,
-    /// unless an account was linked to it. A session upgraded from a guest is kept: its key goes
-    /// when that session ends.
+    /// Discards the guest account on this device: signs out a guest session or cancels a guest
+    /// sign-in in progress, then deletes the guest key and the guest's saved wallet IDs. The guest
+    /// wallet cannot be reached again afterwards, unless an account was linked to it. A session
+    /// upgraded from a guest is kept: its key goes when that session ends.
     public func deleteGuestAccount() throws {
         try runOMSWalletOperation(.walletDeleteGuestAccount) {
-            if sessionAuth?.isGuest == true || activePendingWalletSelection != nil {
+            // With the guest key in use and no wallet yet, a guest sign-in is still under way.
+            if sessionAuth?.isGuest == true || (credentialSession.slot == .guest && activeWallet == nil) {
                 try clearSession(clearOidcRedirectAuth: true)
             }
             do {
