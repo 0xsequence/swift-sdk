@@ -2,23 +2,11 @@ import Foundation
 
 struct ParsedPublishableKey: Equatable, Sendable {
     let projectId: String
-    let walletApiUrl: String
-    let indexerGatewayUrl: String
-    let solanaIndexerGatewayUrl: String
-    let tronIndexerGatewayUrl: String
+    let environment: OMSWalletEnvironment
     let walletImportTrustedPcr0s: Set<String>
     /// How an enclave release is endorsed for this stage; `nil` where none is, and the `council`
     /// and `both` attestation policies are refused there.
     let endorsement: EndorsementConfig?
-
-    func environment() -> OMSWalletEnvironment {
-        OMSWalletEnvironment(
-            walletApiUrl: walletApiUrl,
-            indexerGatewayUrl: indexerGatewayUrl,
-            solanaIndexerGatewayUrl: solanaIndexerGatewayUrl,
-            tronIndexerGatewayUrl: tronIndexerGatewayUrl
-        )
-    }
 }
 
 private struct PublishableKeyRoute {
@@ -112,10 +100,12 @@ func parsePublishableKey(_ publishableKey: String) throws -> ParsedPublishableKe
 
     return ParsedPublishableKey(
         projectId: "prj_\(keyParts[0])",
-        walletApiUrl: route.apiUrl,
-        indexerGatewayUrl: "\(route.apiUrl)/v1/IndexerGateway/",
-        solanaIndexerGatewayUrl: "\(route.apiUrl)/v1/SolanaIndexerGateway/",
-        tronIndexerGatewayUrl: "\(route.apiUrl)/v1/TronIndexerGateway/",
+        environment: OMSWalletEnvironment(
+            walletApiUrl: route.apiUrl,
+            indexerGatewayUrl: "\(route.apiUrl)/v1/IndexerGateway/",
+            solanaIndexerGatewayUrl: "\(route.apiUrl)/v1/SolanaIndexerGateway/",
+            tronIndexerGatewayUrl: "\(route.apiUrl)/v1/TronIndexerGateway/"
+        ),
         walletImportTrustedPcr0s: route.walletImportTrustedPcr0s,
         endorsement: route.endorsement
     )

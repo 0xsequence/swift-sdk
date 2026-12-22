@@ -620,7 +620,7 @@ symbol	swift.init	AccessGrantType.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	BalancesResult.init(status:page:nativeBalances:balances:errors:)	init(status: Int, page: TokenBalancesPage?, nativeBalances: [NativeTokenBalance], balances: [ContractTokenBalance], errors: [IndexerNetworkError] = [])
 symbol	swift.init	ContractCallParamConstraint.init(name:type:operation:value:cumulative:)	init(name: String, type: String, operation: SmartSessionRuleOperation, value: String, cumulative: Bool? = nil)
 symbol	swift.init	ContractTokenBalance.init(contractType:contractAddress:accountAddress:tokenId:balance:blockHash:blockNumber:chainId:balanceUSD:priceUSD:priceUpdatedAt:uniqueCollectibles:isSummary:contractInfo:tokenMetadata:)	init(contractType: String, contractAddress: String, accountAddress: String, tokenId: String, balance: String, blockHash: String, blockNumber: Int64, chainId: Int64, balanceUSD: String? = nil, priceUSD: String? = nil, priceUpdatedAt: String? = nil, uniqueCollectibles: String? = nil, isSummary: Bool? = nil, contractInfo: TokenContractInfo? = nil, tokenMetadata: TokenMetadata? = nil)
-symbol	swift.init	ContractTokenBalance.init(from:)	init(from decoder: Decoder) throws
+symbol	swift.init	ContractTokenBalance.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	ContractVerificationStatus.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	CustomOIDCProviderConfiguration.init(issuer:clientID:authorizationURL:providerRedirectURI:provider:providerLabel:scopes:authorizeParams:authMode:providerType:)	init(issuer: String, clientID: String, authorizationURL: String, providerRedirectURI: String, provider: String? = nil, providerLabel: String? = nil, scopes: [String] = [], authorizeParams: [String : String] = [:], authMode: OIDCAuthMode = .authCodePKCE, providerType: OAuthProviderType = .oidc)
 symbol	swift.init	EncryptedWalletImportKeyMaterial.init(keyId:cipherSuite:encapsulatedKey:ciphertext:)	init(keyId: String, cipherSuite: WalletImportCipherSuite, encapsulatedKey: String, ciphertext: String)
@@ -645,7 +645,7 @@ symbol	swift.init	LinkedAccount.init(identity:walletId:email:linkedAt:isCaller:)
 symbol	swift.init	MetadataOptions.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	MetadataOptions.init(verifiedOnly:unverifiedOnly:includeContracts:)	init(verifiedOnly: Bool? = nil, unverifiedOnly: Bool? = nil, includeContracts: [String]? = nil)
 symbol	swift.init	NativeTokenBalance.init(accountAddress:name:symbol:balance:chainId:balanceUSD:priceUSD:priceUpdatedAt:)	init(accountAddress: String, name: String, symbol: String, balance: String, chainId: Int64, balanceUSD: String? = nil, priceUSD: String? = nil, priceUpdatedAt: String? = nil)
-symbol	swift.init	NativeTokenBalance.init(from:)	init(from decoder: Decoder) throws
+symbol	swift.init	NativeTokenBalance.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	Network.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	OAuthProviderType.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	OIDCAuthMode.init(rawValue:)	init?(rawValue: String)
@@ -697,10 +697,10 @@ symbol	swift.init	TokenBalancesPageRequest.init(page:column:before:after:sort:pa
 symbol	swift.init	TokenContractInfo.init(chainId:address:source:name:type:symbol:decimals:logoURI:deployed:bytecodeHash:extensions:updatedAt:queuedAt:status:)	init(chainId: Int64, address: String, source: String, name: String, type: String, symbol: String, decimals: Int? = nil, logoURI: String? = nil, deployed: Bool, bytecodeHash: String, extensions: [String : JSONValue], updatedAt: String, queuedAt: String? = nil, status: String)
 symbol	swift.init	TokenContractInfo.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	TokenMetadata.init(chainId:contractAddress:tokenId:source:name:description:image:video:audio:properties:attributes:imageData:externalUrl:backgroundColor:animationUrl:decimals:updatedAt:assets:status:queuedAt:lastFetched:)	init(chainId: Int64? = nil, contractAddress: String? = nil, tokenId: String, source: String, name: String, description: String? = nil, image: String? = nil, video: String? = nil, audio: String? = nil, properties: [String : JSONValue]? = nil, attributes: [[String : JSONValue]], imageData: String? = nil, externalUrl: String? = nil, backgroundColor: String? = nil, animationUrl: String? = nil, decimals: Int? = nil, updatedAt: String? = nil, assets: [TokenMetadataAsset]? = nil, status: String, queuedAt: String? = nil, lastFetched: String? = nil)
-symbol	swift.init	TokenMetadata.init(from:)	init(from decoder: Decoder) throws
-symbol	swift.init	TokenMetadataAsset.init(from:)	init(from decoder: Decoder) throws
+symbol	swift.init	TokenMetadata.init(from:)	init(from decoder: any Decoder) throws
+symbol	swift.init	TokenMetadataAsset.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	TokenMetadataAsset.init(id:collectionId:tokenId:url:metadataField:name:filesize:mimeType:width:height:updatedAt:)	init(id: Int64? = nil, collectionId: Int64? = nil, tokenId: String? = nil, url: String? = nil, metadataField: String? = nil, name: String? = nil, filesize: Int64? = nil, mimeType: String? = nil, width: Int? = nil, height: Int? = nil, updatedAt: String? = nil)
-symbol	swift.init	Transaction.init(from:)	init(from decoder: Decoder) throws
+symbol	swift.init	Transaction.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	Transaction.init(txnHash:blockNumber:blockHash:chainId:metaTxnId:transfers:timestamp:)	init(txnHash: String, blockNumber: Int64, blockHash: String, chainId: Int64, metaTxnId: String? = nil, transfers: [TransactionTransfer] = [], timestamp: String)
 symbol	swift.init	TransactionHistoryResult.init(status:page:transactions:errors:)	init(status: Int, page: TokenBalancesPage?, transactions: [Transaction], errors: [IndexerNetworkError] = [])
 symbol	swift.init	TransactionMode.init(from:)	init(from decoder: Decoder) throws
@@ -711,7 +711,7 @@ symbol	swift.init	TransactionStatusPollingOptions.init(timeoutMs:intervalMs:fast
 symbol	swift.init	TransactionStatusResolution.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	TransactionStatusResponse.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	TransactionStatusResponse.init(status:txnHash:)	init(status: TransactionStatus, txnHash: String? = nil)
-symbol	swift.init	TransactionTransfer.init(from:)	init(from decoder: Decoder) throws
+symbol	swift.init	TransactionTransfer.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	TransactionTransfer.init(transferType:contractAddress:contractType:from:to:tokenIds:amounts:logIndex:amountsUSD:pricesUSD:contractInfo:tokenMetadata:)	init(transferType: String, contractAddress: String, contractType: String, from: String, to: String, tokenIds: [String]? = nil, amounts: [String], logIndex: Int, amountsUSD: [String]? = nil, pricesUSD: [String]? = nil, contractInfo: TokenContractInfo? = nil, tokenMetadata: [String : TokenMetadata]? = nil)
 symbol	swift.init	TronBalance.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	TronFungibleTokenBalance.init(from:)	init(from decoder: Decoder) throws
@@ -735,7 +735,6 @@ symbol	swift.init	WalletKeyOrigin.init(wireValue:)	init(wireValue: String)
 symbol	swift.init	WalletSelectionBehavior.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	WalletType.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	WalletType.init(wireValue:)	init(wireValue: String)
-symbol	swift.method	ContractTokenBalance.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	FeeOptionSelector.callAsFunction(_:)	func callAsFunction(_ options: [FeeOptionWithBalance]) async throws -> FeeOptionSelection?
 symbol	swift.method	FeeOptionSelector.callAsFunction(_:)	func callAsFunction(_ options: [FeeOption]) async throws -> FeeOptionSelection?
 symbol	swift.method	IndexerClient.getBalances(_:)	func getBalances(_ params: GetBalancesParams) async throws -> BalancesResult
@@ -745,7 +744,6 @@ symbol	swift.method	IndexerClient.getTronBalances(_:)	func getTronBalances(_ par
 symbol	swift.method	JSONValue.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	ListAccessPages.AsyncIterator.next()	mutating func next() async throws -> AccessGrantPage?
 symbol	swift.method	ListAccessPages.makeAsyncIterator()	func makeAsyncIterator() -> AsyncIterator
-symbol	swift.method	NativeTokenBalance.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	OMSWalletEmailSessionAuth.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	OMSWalletOAuth2SessionAuth.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	OMSWalletOidcSessionAuth.encode(to:)	func encode(to encoder: Encoder) throws
@@ -754,12 +752,8 @@ symbol	swift.method	OMSWalletSessionChangeObservation.cancel()	func cancel()
 symbol	swift.method	PendingWalletSelection.claimAndSelectWallet(walletId:)	@discardableResult func claimAndSelectWallet(walletId: String) async throws -> WalletActivationResult
 symbol	swift.method	PendingWalletSelection.createAndSelectWallet(reference:)	@discardableResult func createAndSelectWallet(reference: String? = nil) async throws -> WalletActivationResult
 symbol	swift.method	PendingWalletSelection.selectWallet(walletId:)	@discardableResult func selectWallet(walletId: String) async throws -> WalletActivationResult
-symbol	swift.method	TokenMetadata.encode(to:)	func encode(to encoder: Encoder) throws
-symbol	swift.method	TokenMetadataAsset.encode(to:)	func encode(to encoder: Encoder) throws
-symbol	swift.method	Transaction.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	TransactionMode.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	TransactionStatus.encode(to:)	func encode(to encoder: Encoder) throws
-symbol	swift.method	TransactionTransfer.encode(to:)	func encode(to encoder: Encoder) throws
 symbol	swift.method	WalletClient.addSessionChangeObserver(_:)	func addSessionChangeObserver(_ observer: @escaping @MainActor @Sendable (OMSWalletSessionChangeEvent) -> Void) -> OMSWalletSessionChangeObservation
 symbol	swift.method	WalletClient.authorizeRemoteAccess(credentialId:network:grants:expiresAt:sessionId:)	func authorizeRemoteAccess(credentialId: String, network: Network, grants: [SmartSessionGrant], expiresAt: String, sessionId: String? = nil) async throws -> AuthorizedRemoteAccess
 symbol	swift.method	WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:)	func callContract(network: Network, contractAddress: String, method: String, args: [AbiArg]? = nil, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse

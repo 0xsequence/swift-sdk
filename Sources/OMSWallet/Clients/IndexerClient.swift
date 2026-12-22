@@ -265,40 +265,12 @@ public final class IndexerClient: Sendable {
         let bodyData = try encoder.encode(request)
         let bodyString = String(data: bodyData, encoding: .utf8) ?? "{}"
 
-        let response: HttpResponse
-        do {
-            response = try await client.postJson(
-                baseUrl: baseUrl ?? environment.indexerGatewayUrl,
-                path: path,
-                body: bodyString,
-                headers: defaultHeaders(webRPCHeaderValue: webRPCHeaderValue)
-            )
-        } catch let error as CancellationError {
-            throw error
-        } catch let error as HttpError {
-            guard case .transport = error else {
-                throw error
-            }
-            let upstreamError = indexerTransportUpstreamError(error)
-            throw OMSWalletError(
-                code: .requestFailed,
-                message: upstreamError.message ?? error.localizedDescription,
-                operation: operation,
-                retryable: true,
-                upstreamError: upstreamError,
-                underlyingError: error
-            )
-        } catch {
-            let upstreamError = indexerTransportUpstreamError(error)
-            throw OMSWalletError(
-                code: .requestFailed,
-                message: upstreamError.message ?? error.localizedDescription,
-                operation: operation,
-                retryable: true,
-                upstreamError: upstreamError,
-                underlyingError: error
-            )
-        }
+        let response = try await client.postJson(
+            baseUrl: baseUrl ?? environment.indexerGatewayUrl,
+            path: path,
+            body: bodyString,
+            headers: defaultHeaders(webRPCHeaderValue: webRPCHeaderValue)
+        )
         try validateSuccessResponse(response, operation: operation)
 
         do {
@@ -378,23 +350,6 @@ public final class IndexerClient: Sendable {
             )
         }
     }
-}
-
-private func indexerTransportUpstreamError(_ error: any Error) -> OMSWalletUpstreamError {
-    if let httpError = error as? HttpError,
-       case .transport(let underlyingError) = httpError {
-        return OMSWalletUpstreamError(
-            service: .indexer,
-            name: String(describing: type(of: underlyingError)),
-            message: underlyingError.localizedDescription
-        )
-    }
-
-    return OMSWalletUpstreamError(
-        service: .indexer,
-        name: String(describing: type(of: error)),
-        message: error.localizedDescription
-    )
 }
 
 private func indexerResponseUpstreamError(

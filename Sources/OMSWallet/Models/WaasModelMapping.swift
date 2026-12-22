@@ -194,40 +194,24 @@ extension WaasGenerated.Wallet {
     }
 }
 
-extension FeeToken {
-    init(waasValue: WaasGenerated.FeeToken) {
-        self.init(
-            network: waasValue.network,
-            name: waasValue.name,
-            symbol: waasValue.symbol,
-            type: waasValue.type,
-            decimals: waasValue.decimals,
-            logoUrl: waasValue.logoUrl,
-            contractAddress: waasValue.contractAddress,
-            tokenId: waasValue.tokenId
-        )
-    }
-}
-
 extension WaasGenerated.FeeToken {
     var sdkValue: FeeToken {
-        FeeToken(waasValue: self)
-    }
-}
-
-extension FeeOption {
-    init(waasValue: WaasGenerated.FeeOption) {
-        self.init(
-            token: waasValue.token.sdkValue,
-            value: waasValue.value,
-            displayValue: waasValue.displayValue
+        FeeToken(
+            network: network,
+            name: name,
+            symbol: symbol,
+            type: type,
+            decimals: decimals,
+            logoUrl: logoUrl,
+            contractAddress: contractAddress,
+            tokenId: tokenId
         )
     }
 }
 
 extension WaasGenerated.FeeOption {
     var sdkValue: FeeOption {
-        FeeOption(waasValue: self)
+        FeeOption(token: token.sdkValue, value: value, displayValue: displayValue)
     }
 }
 
@@ -241,15 +225,11 @@ extension Page {
     var waasValue: WaasGenerated.Page {
         WaasGenerated.Page(limit: limit, cursor: cursor)
     }
-
-    init(waasValue: WaasGenerated.Page) {
-        self.init(limit: waasValue.limit, cursor: waasValue.cursor)
-    }
 }
 
 extension WaasGenerated.Page {
     var sdkValue: Page {
-        Page(waasValue: self)
+        Page(limit: limit, cursor: cursor)
     }
 }
 
@@ -481,7 +461,7 @@ extension WaasGenerated.SessionInfo {
     }
 }
 
-private func isCanonicalUnsignedDecimal(_ value: String) -> Bool {
+func isCanonicalUnsignedDecimal(_ value: String) -> Bool {
     !value.isEmpty
         && value.utf8.allSatisfy { $0 >= 48 && $0 <= 57 }
         && (value == "0" || !value.hasPrefix("0"))
@@ -493,17 +473,8 @@ func isEthereumAddressValue(_ value: String) -> Bool {
         && value.dropFirst(2).allSatisfy { $0.isASCII && $0.isHexDigit }
 }
 
-extension TransactionStatusResponse {
-    init(waasValue: WaasGenerated.TransactionStatusResponse) {
-        self.init(
-            status: waasValue.status.sdkValue,
-            txnHash: waasValue.txnHash
-        )
-    }
-}
-
 extension WaasGenerated.TransactionStatusResponse {
     var sdkValue: TransactionStatusResponse {
-        TransactionStatusResponse(waasValue: self)
+        TransactionStatusResponse(status: status.sdkValue, txnHash: txnHash)
     }
 }

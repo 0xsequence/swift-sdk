@@ -402,90 +402,44 @@ func emailCodeError(_ error: any Error, operation: OMSWalletOperation, startCall
 private extension WebRPCError {
     func toOMSWalletError(operation: OMSWalletOperation) -> OMSWalletError {
         let normalizedStatus = normalizedStatus
-        let upstreamError = toWaasUpstreamError(status: normalizedStatus)
-        let message = detailedMessage(status: normalizedStatus)
-
-        if kind == .addressAlreadyImported || error == "AddressAlreadyImported" {
-            return OMSWalletError(
-                code: .walletAddressAlreadyImported,
-                message: message,
-                operation: operation,
-                status: 409,
-                retryable: false,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
-        if kind == .commitmentConsumed {
-            return OMSWalletError(
-                code: .authCommitmentConsumed,
-                message: message,
-                operation: operation,
-                status: normalizedStatus,
-                retryable: false,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
-        if kind == .stepUpRequired {
-            return OMSWalletError(
-                code: .stepUpRequired,
-                message: message,
-                operation: operation,
-                status: normalizedStatus,
-                retryable: false,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
-        if kind == .guardRejected || kind == .guardUnavailable {
-            return OMSWalletError(
-                code: kind == .guardRejected ? .guardRejected : .guardUnavailable,
-                message: message,
-                operation: operation,
-                status: normalizedStatus,
-                retryable: kind == .guardUnavailable,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
-        if isHttpWebRPCError(status: normalizedStatus) {
-            return OMSWalletError(
-                code: .httpError,
-                message: message,
-                operation: operation,
-                status: normalizedStatus,
-                retryable: normalizedStatus.map { $0 >= 500 } ?? false,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
-        if kind == .webrpcBadResponse || (kind == .unknown && code == WebRPCErrorKind.unknown.code) {
-            return OMSWalletError(
-                code: .invalidResponse,
-                message: message,
-                operation: operation,
-                status: normalizedStatus,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
+        let (code, status, retryable) = classification(status: normalizedStatus)
         return OMSWalletError(
-            code: .requestFailed,
-            message: message,
+            code: code,
+            message: detailedMessage(status: normalizedStatus),
             operation: operation,
-            status: normalizedStatus,
-            // 7206 after the SDK's own resends: a nonce or account conflict a later attempt can clear.
-            retryable: kind == .preconditionFailed || (normalizedStatus.map { $0 >= 500 } ?? true),
-            upstreamError: upstreamError,
+            status: status,
+            retryable: retryable,
+            upstreamError: toWaasUpstreamError(status: normalizedStatus),
             underlyingError: self
         )
+    }
+
+    private func classification(
+        status: Int?
+    ) -> (code: OMSWalletErrorCode, status: Int?, retryable: Bool?) {
+        if kind == .addressAlreadyImported || error == "AddressAlreadyImported" {
+            return (.walletAddressAlreadyImported, 409, false)
+        }
+        if kind == .commitmentConsumed {
+            return (.authCommitmentConsumed, status, false)
+        }
+        if kind == .stepUpRequired {
+            return (.stepUpRequired, status, false)
+        }
+        if kind == .guardRejected {
+            return (.guardRejected, status, false)
+        }
+        if kind == .guardUnavailable {
+            return (.guardUnavailable, status, true)
+        }
+        if isHttpWebRPCError(status: status) {
+            return (.httpError, status, status.map { $0 >= 500 } ?? false)
+        }
+        if kind == .webrpcBadResponse || (kind == .unknown && code == WebRPCErrorKind.unknown.code) {
+            return (.invalidResponse, status, nil)
+        }
+        // 7206 after the SDK's own resends: a nonce or account conflict a later attempt can clear.
+        return (.requestFailed, status, kind == .preconditionFailed || (status.map { $0 >= 500 } ?? true))
     }
 
     private var normalizedStatus: Int? {

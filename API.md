@@ -1744,8 +1744,7 @@ public struct NativeTokenBalance: Codable, Sendable {
     public let priceUSD: String?
     public let priceUpdatedAt: String?
     public init(accountAddress: String, name: String, symbol: String, balance: String, chainId: Int64, balanceUSD: String? = nil, priceUSD: String? = nil, priceUpdatedAt: String? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1769,8 +1768,7 @@ public struct ContractTokenBalance: Codable, Sendable {
     public let contractInfo: TokenContractInfo?
     public let tokenMetadata: TokenMetadata?
     public init(contractType: String, contractAddress: String, accountAddress: String, tokenId: String, balance: String, blockHash: String, blockNumber: Int64, chainId: Int64, balanceUSD: String? = nil, priceUSD: String? = nil, priceUpdatedAt: String? = nil, uniqueCollectibles: String? = nil, isSummary: Bool? = nil, contractInfo: TokenContractInfo? = nil, tokenMetadata: TokenMetadata? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1870,8 +1868,7 @@ public struct TokenMetadata: Codable, Sendable {
     public let queuedAt: String?
     public let lastFetched: String?
     public init(chainId: Int64? = nil, contractAddress: String? = nil, tokenId: String, source: String, name: String, description: String? = nil, image: String? = nil, video: String? = nil, audio: String? = nil, properties: [String : JSONValue]? = nil, attributes: [[String : JSONValue]], imageData: String? = nil, externalUrl: String? = nil, backgroundColor: String? = nil, animationUrl: String? = nil, decimals: Int? = nil, updatedAt: String? = nil, assets: [TokenMetadataAsset]? = nil, status: String, queuedAt: String? = nil, lastFetched: String? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1891,8 +1888,7 @@ public struct TokenMetadataAsset: Codable, Sendable {
     public let height: Int?
     public let updatedAt: String?
     public init(id: Int64? = nil, collectionId: Int64? = nil, tokenId: String? = nil, url: String? = nil, metadataField: String? = nil, name: String? = nil, filesize: Int64? = nil, mimeType: String? = nil, width: Int? = nil, height: Int? = nil, updatedAt: String? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1942,8 +1938,7 @@ public struct Transaction: Codable, Sendable {
     public let transfers: [TransactionTransfer]
     public let timestamp: String
     public init(txnHash: String, blockNumber: Int64, blockHash: String, chainId: Int64, metaTxnId: String? = nil, transfers: [TransactionTransfer] = [], timestamp: String)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1964,8 +1959,7 @@ public struct TransactionTransfer: Codable, Sendable {
     public let contractInfo: TokenContractInfo?
     public let tokenMetadata: [String : TokenMetadata]?
     public init(transferType: String, contractAddress: String, contractType: String, from: String, to: String, tokenIds: [String]? = nil, amounts: [String], logIndex: Int, amountsUSD: [String]? = nil, pricesUSD: [String]? = nil, contractInfo: TokenContractInfo? = nil, tokenMetadata: [String : TokenMetadata]? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 

@@ -77,11 +77,10 @@ import Testing
     for (publishableKey, apiUrl, walletImportPcr0s) in routes {
         let parsedKey = try parsePublishableKey(publishableKey)
         #expect(parsedKey.projectId == "prj_project")
-        #expect(parsedKey.walletApiUrl == apiUrl)
-        #expect(parsedKey.indexerGatewayUrl == "\(apiUrl)/v1/IndexerGateway/")
-        #expect(parsedKey.solanaIndexerGatewayUrl == "\(apiUrl)/v1/SolanaIndexerGateway/")
-        #expect(parsedKey.tronIndexerGatewayUrl == "\(apiUrl)/v1/TronIndexerGateway/")
-        #expect(parsedKey.environment().tronIndexerGatewayUrl == "\(apiUrl)/v1/TronIndexerGateway/")
+        #expect(parsedKey.environment.walletApiUrl == apiUrl)
+        #expect(parsedKey.environment.indexerGatewayUrl == "\(apiUrl)/v1/IndexerGateway/")
+        #expect(parsedKey.environment.solanaIndexerGatewayUrl == "\(apiUrl)/v1/SolanaIndexerGateway/")
+        #expect(parsedKey.environment.tronIndexerGatewayUrl == "\(apiUrl)/v1/TronIndexerGateway/")
         #expect(parsedKey.walletImportTrustedPcr0s == Set(walletImportPcr0s))
 
         let oms = try OMSWallet(publishableKey: publishableKey)

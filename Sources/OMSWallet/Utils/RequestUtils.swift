@@ -111,20 +111,4 @@ enum OidcIdToken {
         }
         return nil
     }
-
-    private static func base64UrlEncode(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    private static func base64UrlDecode(_ value: String) -> Data? {
-        var base64 = value
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let padding = (4 - base64.count % 4) % 4
-        base64.append(String(repeating: "=", count: padding))
-        return Data(base64Encoded: base64)
-    }
 }

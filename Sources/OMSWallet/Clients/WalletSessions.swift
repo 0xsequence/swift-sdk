@@ -1283,11 +1283,6 @@ private extension AccessGrantType {
     }
 }
 
-private func isCanonicalUnsignedDecimal(_ value: String) -> Bool {
-    guard !value.isEmpty, value.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) else { return false }
-    return value == "0" || !value.hasPrefix("0")
-}
-
 @available(macOS 12.0, iOS 15.0, *)
 public struct ListAccessPages: AsyncSequence {
     public typealias Element = AccessGrantPage
@@ -1331,16 +1326,9 @@ public struct ListAccessPages: AsyncSequence {
                     type: type
                 )
                 hasStarted = true
-                cursor = nonEmptyCursor(response.page?.cursor)
+                cursor = client.nonEmptyCursor(response.page?.cursor)
                 return response
             }
-        }
-
-        private func nonEmptyCursor(_ cursor: String?) -> String? {
-            guard let cursor = cursor?.trimmingCharacters(in: .whitespacesAndNewlines), !cursor.isEmpty else {
-                return nil
-            }
-            return cursor
         }
     }
 }

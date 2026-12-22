@@ -34,7 +34,7 @@ public final class OMSWallet: Sendable {
         try self.init(
             publishableKey: publishableKey,
             parsedKey: parsedKey,
-            environment: parsedKey.environment(),
+            environment: parsedKey.environment,
             attestationPolicy: attestationPolicy
         )
     }

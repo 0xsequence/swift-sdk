@@ -195,28 +195,13 @@ extension WalletClient {
         waitForStatus: Bool = true,
         statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
     ) async throws -> SendTransactionResponse {
-        try await runSessionOperation(.walletSendTransaction) {
-            try requireAddressChecksum(to, field: "to")
-            try await requireActiveEthereumWallet()
-            let walletId = try await requireActiveWalletId()
-            let scope = SendScope(revision: sessionRevisionSnapshot(), walletId: walletId)
-            try requireActiveCredential()
-            let walletAddress = try walletAddressIfNeeded(for: selectFeeOption)
-            return try await sendTransaction(
-                network: network,
-                request: SendTransactionRequest(
-                    to: to,
-                    value: value,
-                    data: nil,
-                    mode: mode
-                ),
-                selectFeeOption: selectFeeOption,
-                waitForStatus: waitForStatus,
-                statusPolling: statusPolling,
-                scope: scope,
-                walletAddress: walletAddress
-            )
-        }
+        try await sendTransaction(
+            network: network,
+            request: SendTransactionRequest(to: to, value: value, mode: mode),
+            selectFeeOption: selectFeeOption,
+            waitForStatus: waitForStatus,
+            statusPolling: statusPolling
+        )
     }
 
     /// Sends a transaction with calldata from the active Ethereum wallet. While the status is
@@ -1082,7 +1067,7 @@ func tronMaxBurnRequest(_ maxBurn: String?) throws -> String? {
     guard let maxBurn else {
         return nil
     }
-    guard isCanonicalDecimal(maxBurn), maxBurn != "0" else {
+    guard isCanonicalUnsignedDecimal(maxBurn), maxBurn != "0" else {
         throw OMSWalletError(code: .validationError, message: "maxBurn must be a positive decimal number of sun")
     }
     return maxBurn
@@ -1094,7 +1079,7 @@ func requireTronMaxBurnFits(_ prepared: PrepareResponse, maxBurn: String?) throw
     guard let maxBurn else {
         return
     }
-    guard let quoted = prepared.maxBurn, isCanonicalDecimal(quoted) else {
+    guard let quoted = prepared.maxBurn, isCanonicalUnsignedDecimal(quoted) else {
         throw OMSWalletError(code: .invalidResponse, message: "WaaS did not confirm the maxBurn cap; nothing was sent")
     }
     // Both are canonical decimals: the longer is larger, and equal lengths compare as text.
@@ -1104,10 +1089,4 @@ func requireTronMaxBurnFits(_ prepared: PrepareResponse, maxBurn: String?) throw
             message: "WaaS quoted a worst-case burn of \(quoted) sun, above the maxBurn cap of \(maxBurn); nothing was sent"
         )
     }
-}
-
-private func isCanonicalDecimal(_ value: String) -> Bool {
-    !value.isEmpty
-        && value.utf8.allSatisfy { $0 >= 48 && $0 <= 57 }
-        && (value == "0" || !value.hasPrefix("0"))
 }

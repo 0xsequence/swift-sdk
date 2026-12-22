@@ -466,17 +466,14 @@ func TestEndorsingPoliciesAreRefusedWithoutShippedTrustedThirdParties(_ key: Str
     let parsedKey = try parsePublishableKey("pk_dev_sdbx_endorse_key")
     let usable = ParsedPublishableKey(
         projectId: parsedKey.projectId,
-        walletApiUrl: parsedKey.walletApiUrl,
-        indexerGatewayUrl: parsedKey.indexerGatewayUrl,
-        solanaIndexerGatewayUrl: parsedKey.solanaIndexerGatewayUrl,
-        tronIndexerGatewayUrl: parsedKey.tronIndexerGatewayUrl,
+        environment: parsedKey.environment,
         walletImportTrustedPcr0s: parsedKey.walletImportTrustedPcr0s,
         endorsement: try endorse().config
     )
     let council = try OMSWallet(
         publishableKey: "pk_dev_sdbx_endorse_key",
         parsedKey: usable,
-        environment: usable.environment(),
+        environment: usable.environment,
         attestationPolicy: .council,
         registry: registry
     )
@@ -484,7 +481,7 @@ func TestEndorsingPoliciesAreRefusedWithoutShippedTrustedThirdParties(_ key: Str
     let again = try OMSWallet(
         publishableKey: "pk_dev_sdbx_endorse_key",
         parsedKey: usable,
-        environment: usable.environment(),
+        environment: usable.environment,
         attestationPolicy: .council,
         registry: registry
     )
@@ -493,7 +490,7 @@ func TestEndorsingPoliciesAreRefusedWithoutShippedTrustedThirdParties(_ key: Str
         _ = try OMSWallet(
             publishableKey: "pk_dev_sdbx_endorse_key",
             parsedKey: usable,
-            environment: usable.environment(),
+            environment: usable.environment,
             attestationPolicy: .pinned,
             registry: registry
         )
