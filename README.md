@@ -100,6 +100,8 @@ Create `OMSWallet` once at app startup. It restores a saved session automaticall
   | `pk_sdbx_` | `https://sandbox-api.polygon.technology` |
   | `pk_live_` | `https://api.polygon.technology` |
 
+- **Allowed origins.** The SDK sends no `Origin` header. Use a publishable key without allowed
+  origins.
 - **Sign-in methods.** Turn on Email, Google or Apple in the OMS Dashboard. Guest sign-in has to be
   enabled for your project.
 - **OIDC redirects.** Register your return URI, such as `yourapp://auth/callback`, as an app URL

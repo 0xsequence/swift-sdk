@@ -31,9 +31,7 @@ session (a hard limit). The default is `WalletClient.defaultSessionLifetimeSecon
 custom values must be from 1 through `WalletClient.maxSessionLifetimeSeconds` (15,552,000 seconds,
 180 days). The SDK validates the value before sending
 the one-time code. The lifetime is a ceiling: the wallet API ends an idle session sooner and extends
-the expiry while the session is used. Wallet API versions without sliding expiry clamp the requested
-lifetime to their 30-day maximum and have no idle timeout, so the 180-day default gives a fixed
-30-day session there.
+the expiry while the session is used.
 
 The SDK refreshes `session.expiresAt` from the wallet API after restoring a session and, while the
 session is in use, after a successful wallet call when the last refresh is at least six hours old

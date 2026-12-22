@@ -28,8 +28,8 @@ import Testing
 
 @Test(arguments: [
     (200, ""),
-    (401, " (HTTP 401). Check the publishable key and, for web apps, that this origin is in its allowed origins "
-        + "in the OMS Dashboard."),
+    (401, " (HTTP 401). Check the publishable key in the OMS Dashboard. It must have no allowed origins, "
+        + "because this SDK sends no origin."),
     (502, " (HTTP 502). The request failed before it reached the wallet service."),
 ])
 func TestPublicErrorContractsAttestationFailuresRemainNonRetryable(status: Int, detail: String) async throws {
@@ -236,8 +236,8 @@ func TestPublicErrorContractsAttestationFailuresRemainNonRetryable(status: Int, 
     ),
     (
         401, #"{"error":"AccessError","code":7007,"msg":"Access error","status":401}"#,
-        "Access error. Check the publishable key and, for web apps, that this origin is in its allowed origins "
-            + "in the OMS Dashboard."
+        "Access error. Check the publishable key in the OMS Dashboard. It must have no allowed origins, "
+            + "because this SDK sends no origin."
     ),
     (401, #"{"error":"Unauthorized","code":7207,"msg":"Unauthorized","status":401}"#, "Unauthorized"),
     (

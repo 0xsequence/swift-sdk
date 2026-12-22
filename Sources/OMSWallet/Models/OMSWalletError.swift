@@ -168,8 +168,8 @@ public struct OMSWalletError: Error, LocalizedError, @unchecked Sendable {
     }
 }
 
-private let publishableKeyHint = "Check the publishable key and, for web apps, that this origin is in its allowed origins "
-    + "in the OMS Dashboard."
+private let publishableKeyHint = "Check the publishable key in the OMS Dashboard. It must have no allowed origins, "
+    + "because this SDK sends no origin."
 
 /// `message`, followed for HTTP 401 by what to check.
 func messageWithKeyHint(_ message: String, status: Int?) -> String {
