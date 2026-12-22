@@ -4306,3 +4306,19 @@ extension SignedWaasTransport {
         )
     }
 }
+
+@Test func TestSignInWithAnUnreadableOidcIdTokenKeepsTheCurrentSession() async throws {
+    let fixture = makeMockWalletClient()
+    let wallet = testWallet(id: "wallet-existing", address: "0x1111111111111111111111111111111111111111")
+    try seedSession(fixture, wallet: activeTestWallet(wallet.address, id: wallet.id))
+
+    await #expect(throws: OMSWalletError.self) {
+        try await fixture.client.signInWithOidcIdToken(
+            idToken: "not-a-token",
+            issuer: "https://accounts.google.com",
+            audience: "demo-web-client-id"
+        )
+    }
+
+    #expect(fixture.client.walletId == wallet.id)
+}

@@ -127,11 +127,11 @@ extension WalletClient {
     ) async throws -> CompleteAuthResult {
         try await runOMSWalletOperation(.walletSignInWithOidcIdToken) {
             let validatedSessionLifetimeSeconds = try requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
+            let expiresAt = try OidcIdToken.expiresAtEpochSeconds(idToken)
             let signIn = try beginSignIn()
             var signerCredentialId: String?
 
             do {
-                let expiresAt = try OidcIdToken.expiresAtEpochSeconds(idToken)
                 let (commitment, _) = try await commitSignInVerifier(
                     idTokenCommitRequest(idToken, issuer: issuer, audience: audience, expiresAt: expiresAt),
                     in: signIn,
