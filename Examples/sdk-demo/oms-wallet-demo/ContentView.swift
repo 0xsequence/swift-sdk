@@ -3025,7 +3025,7 @@ struct SendTransactionWindow: View {
     var showsCloseButton: Bool = true
 
     @State private var toText: String = ""
-    @State private var amountText: String = "1000"
+    @State private var amountText: String = "0.001"
     @State private var network: Network = Network.amoy
     @State private var result: SendTransactionResponse?
     @State private var isSending: Bool = false
@@ -3058,7 +3058,7 @@ struct SendTransactionWindow: View {
                     #endif
             }
 
-            FieldGroup(title: "Amount") {
+            FieldGroup(title: "Amount (\(network.nativeTokenSymbol))") {
                 TextField("Enter amount", text: $amountText)
                     .tokenTextInput()
                     #if os(iOS)
@@ -3075,7 +3075,7 @@ struct SendTransactionWindow: View {
                         let txResult = try await vm.omsWallet.wallet.sendTransaction(
                             network: network,
                             to: toText,
-                            value: amountText,
+                            value: try parseUnits(value: amountText, decimals: 18),
                             selectFeeOption: .custom { options in
                                 try await vm.selectFeeOption(options)
                             }
