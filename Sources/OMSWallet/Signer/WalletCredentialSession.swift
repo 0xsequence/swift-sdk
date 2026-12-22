@@ -155,10 +155,15 @@ final class WalletCredentialSession: @unchecked Sendable {
                 guard !unusable.isEmpty else {
                     return true
                 }
-                if case .stored(let credentials) = loadCredentials(), credentials.slot == .main,
-                   unusable.contains(credentials.signerCredentialId.lowercased()) {
+                switch loadCredentials() {
+                case .unavailable:
+                    return false
+                case .stored(let credentials) where credentials.slot == .main
+                    && unusable.contains(credentials.signerCredentialId.lowercased()):
                     let ended = credentials.expiring(at: ISO8601DateFormatter().string(from: endedAt))
                     try keychain.set(ended.jsonString(), forKey: credentialsStorageKey)
+                case .none, .stored:
+                    break
                 }
                 try signer.deleteUnusableKeys()
                 currentSigner = signerFactory()

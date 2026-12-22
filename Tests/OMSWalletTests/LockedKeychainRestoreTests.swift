@@ -300,6 +300,46 @@ private func waitForSessionExpiry(_ client: WalletClient, _ expiresAt: String) a
     #expect(launched.fixture.client.walletId == wallet.id)
 }
 
+@Test @MainActor func TestUnreadableGuestKeyWaitsAndKeepsTheRecord() throws {
+    let guestSigner = MockCredentialSigner()
+    guestSigner.replaceKey(credentialId: "0xguest-key")
+    let keychain = InMemoryKeychain()
+    let trigger = ProtectedDataTrigger()
+    let projectId = "proj_\(UUID().uuidString)"
+    let storageKey = Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
+    _ = try keychain.set(
+        StorableCredentials(
+            wallet: wallet,
+            signerCredentialId: "0xguest-key",
+            alg: guestSigner.alg,
+            expiresAt: "2099-01-01T00:00:00Z",
+            auth: .guest,
+            expiryBounds: testExpiryBounds,
+            signerSlot: .guest
+        ).jsonString(),
+        forKey: storageKey
+    )
+    guestSigner.isLocked = true
+
+    let fixture = makeMockWalletClient(
+        projectId: projectId,
+        keychain: keychain,
+        guestSigner: guestSigner,
+        runWhenProtectedDataAvailable: trigger.run
+    )
+
+    #expect(fixture.client.walletId.isEmpty)
+    #expect(try keychain.string(forKey: storageKey) != nil)
+    #expect(guestSigner.clearCallCount == 0)
+
+    guestSigner.isLocked = false
+    trigger.fire()
+
+    #expect(fixture.client.walletId == wallet.id)
+    #expect(fixture.client.session?.auth.isGuest == true)
+    #expect(fixture.client.credentialSession.slot == .guest)
+}
+
 @Test func TestDeletingTheGuestAccountBeforeARestoreKeepsTheUpgradedSessionsKey() throws {
     let guestSigner = MockCredentialSigner()
     let keychain = InMemoryKeychain()
