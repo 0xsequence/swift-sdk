@@ -211,55 +211,41 @@ extension WalletClient {
         try await guestKeyGate.run { try await body() }
     }
 
-    /// Instead of ending a guest session whose credential ended (or is about to), signs the guest
-    /// in again with its key in the background and returns `true`; `end` runs when that fails.
-    /// Returns `false`, doing nothing, for any other session. Call with the session lock held.
-    func divertGuestSessionEndLocked(of session: SessionState, end: (@Sendable () -> Void)?) -> Bool {
-        guard current === session, isActiveGuestLocked else {
-            return false
+    /// The silent sign-in of the guest session `session`, started unless one is under way; `nil` for
+    /// any other session. Call with the session lock held.
+    func guestRenewalLocked(_ session: SessionState) -> Task<Bool, Never>? {
+        guard current === session, session.signedIn?.auth.isGuest == true,
+              session.signerSlot == .guest, session.wallet != nil else {
+            return nil
         }
-        if session.guestReauthentication == nil {
-            startGuestReauthenticationLocked(for: session, end: end)
+        if let renewal = session.guestRenewal {
+            return renewal
         }
-        return true
-    }
-
-    private var isActiveGuestLocked: Bool {
-        current.signedIn?.auth.isGuest == true && current.signerSlot == .guest && current.wallet != nil
-    }
-
-    /// Signs a guest session in again with its key, joining an attempt already under way. Returns
-    /// whether the session continues.
-    func reauthenticateGuest() async -> Bool {
-        let attempt = withSessionLock { () -> Task<Bool, Never>? in
-            guard isActiveGuestLocked else {
-                return nil
-            }
-            if current.guestReauthentication == nil {
-                startGuestReauthenticationLocked(for: current, end: nil)
-            }
-            return current.guestReauthentication
-        }
-        guard let attempt else {
-            return false
-        }
-        return await attempt.value
-    }
-
-    private func startGuestReauthenticationLocked(for session: SessionState, end: (@Sendable () -> Void)?) {
-        session.guestReauthentication = Task { [weak self] () -> Bool in
+        let renewal = Task { [weak self] () -> Bool in
             guard let self else {
                 return false
             }
-            // Fails only when a sign-out or new sign-in cancelled the attempt.
+            // Fails only when a sign-out or new sign-in cancelled the renewal.
             return (try? await self.withGuestKey {
-                await self.runGuestReauthentication(of: session, end: end)
+                await self.renewGuestSession(session)
             }) ?? false
         }
+        session.guestRenewal = renewal
+        return renewal
     }
 
-    /// `end` runs before the next guest link can start, so it never ends a session that link made.
-    private func runGuestReauthentication(of session: SessionState, end: (@Sendable () -> Void)?) async -> Bool {
+    /// Signs a guest session in again with its key, joining a renewal already under way. Returns
+    /// whether the session continues.
+    func reauthenticateGuest() async -> Bool {
+        guard let renewal = withSessionLock({ guestRenewalLocked(current) }) else {
+            return false
+        }
+        return await renewal.value
+    }
+
+    /// A session that cannot continue ends before the next guest link can start, so this never ends
+    /// a session that link made.
+    private func renewGuestSession(_ session: SessionState) async -> Bool {
         // A link that ran first may have upgraded the guest, which leaves a fresh account session.
         let isUpgraded = withSessionLock { () -> Bool in
             current === session && sessionAuth?.isGuest == false
@@ -275,20 +261,15 @@ extension WalletClient {
         if !isUpgraded, keyMatches {
             continued = (try? await refreshGuestSession(bindingOwnedWallets: false)) != nil
         }
-        let (isCurrent, wasRejected) = withSessionLock { () -> (Bool, Bool) in
+        withSessionLock {
             guard current === session else {
-                return (false, false)
+                return
             }
-            session.guestReauthentication = nil
+            session.guestRenewal = nil
             let wasRejected = session.guestCredentialRejected
             session.guestCredentialRejected = false
-            return (true, wasRejected)
-        }
-        if !continued, isCurrent {
-            if wasRejected {
-                endSessionRejectedByServerWithoutGuestReauth(session)
-            } else {
-                end?()
+            if !continued {
+                endCredentialLocked(session, rejected: wasRejected)
             }
         }
         return continued

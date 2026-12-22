@@ -526,7 +526,7 @@ private func waitUntil(
 /// Starts the background sign-in a guest runs when WaaS rejects its credential.
 private func startGuestRenewal(_ client: WalletClient) throws -> Task<Bool, Never> {
     client.endSessionRejectedByServer(client.current)
-    return try #require(client.withSessionLock { client.current.guestReauthentication })
+    return try #require(client.withSessionLock { client.current.guestRenewal })
 }
 
 enum SwitchedDuringRenewal: CaseIterable, Sendable {
@@ -602,6 +602,27 @@ func TestGuestUpgradeWaitsForARenewalUnderWay(renewalFails: Bool) async throws {
         try await link.value
         try await expectUpgraded(fixture)
     }
+}
+
+@Test func TestGuestSessionEndsWhenItsRenewalFailsAfterAWalletSwitch() async throws {
+    let now = LockedBox(Date())
+    let fixture = makeFakeWaasClient(currentDate: { now.withValue { $0 } })
+    let client = fixture.client
+    let (_, other) = try await guestWithTwoWallets(fixture)
+    let otherWallet = try #require(try await client.listWallets().first { $0.id == other })
+    now.withValue { $0 = $0.addingTimeInterval(TimeInterval(WalletClient.defaultSessionLifetimeSeconds) + 60) }
+    let held = fixture.waas.hold(WaasAPI.CompleteAuth.urlPath)
+    fixture.waas.inject(503, name: "Unavailable", code: 0, for: WaasAPI.CompleteAuth.urlPath)
+    fixture.waas.inject(503, name: "Unavailable", code: 0, for: WaasAPI.GetCredential.urlPath)
+    #expect(!client.expireCurrentSessionIfNeeded())
+    let renewal = try #require(client.withSessionLock { client.current.guestRenewal })
+    await held.waitForRequest()
+
+    try client.commitWallet(otherWallet, to: client.current)
+    held.release()
+
+    #expect(await renewal.value == false)
+    #expect(client.session == nil)
 }
 
 // MARK: - Linked accounts

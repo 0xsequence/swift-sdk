@@ -31,7 +31,7 @@ final class SessionState: @unchecked Sendable {
     /// The in-flight `getCredential` refresh, shared by its concurrent callers.
     var credentialRefresh: Task<CredentialRefreshOutcome, Never>?
     /// The silent guest sign-in in flight, shared by every caller that needs it.
-    var guestReauthentication: Task<Bool, Never>?
+    var guestRenewal: Task<Bool, Never>?
     /// WaaS rejected the guest credential while the guest signs in again.
     var guestCredentialRejected = false
     /// A guest upgrade sent to WaaS whose outcome is not known yet.
@@ -87,7 +87,7 @@ final class SessionState: @unchecked Sendable {
     func retire() {
         expiryTask?.cancel()
         sessionRead?.cancel()
-        guestReauthentication?.cancel()
+        guestRenewal?.cancel()
         if case .restoring(let cancelWait) = phase {
             cancelWait?()
         }

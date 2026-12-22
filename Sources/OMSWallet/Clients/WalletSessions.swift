@@ -207,14 +207,32 @@ extension WalletClient {
             }
             // A guest signs in again in the background; the call goes on and joins it if WaaS
             // refuses the credential.
-            if divertGuestSessionEndLocked(of: current, end: { [weak self] in
-                self?.endExpiredSession(session)
-            }) {
-                return false
-            }
-            expireLocked(session)
-            return true
+            return endOrRenewLocked(current, rejected: false) == nil
         }
+    }
+
+    /// Ends `session` because its credential expired, or because WaaS `rejected` it. A guest signs
+    /// in again with its key instead, and ends only when that fails; that renewal is returned. Call
+    /// with the session lock held.
+    private func endOrRenewLocked(_ session: SessionState, rejected: Bool) -> Task<Bool, Never>? {
+        guard let renewal = guestRenewalLocked(session) else {
+            endCredentialLocked(session, rejected: rejected)
+            return nil
+        }
+        // The renewal may have started because the session expired, which would not report this.
+        if rejected {
+            session.guestCredentialRejected = true
+        }
+        return renewal
+    }
+
+    /// Ends `session` if it is current and its credential expired or was `rejected`.
+    func endCredentialLocked(_ session: SessionState, rejected: Bool) {
+        guard current === session, let snapshot = session.snapshot,
+              rejected || isSessionExpired(snapshot) else {
+            return
+        }
+        expireLocked(snapshot).rejectedByServer = rejected
     }
 
     /// Throws, after ending this client's session, when the keychain no longer holds the key the
@@ -367,23 +385,7 @@ extension WalletClient {
             guard isCurrentSessionSnapshotLocked(session), isSessionExpired(session) else {
                 return
             }
-            if divertGuestSessionEndLocked(of: current, end: { [weak self] in
-                self?.endExpiredSession(session)
-            }) {
-                return
-            }
-            expireLocked(session)
-        }
-    }
-
-    /// Ends `session` as expired while it is still current and expired, without signing a guest in
-    /// again: for a guest whose silent sign-in failed.
-    func endExpiredSession(_ session: WalletSessionSnapshot) {
-        withSessionLock {
-            guard isCurrentSessionSnapshotLocked(session), isSessionExpired(session) else {
-                return
-            }
-            expireLocked(session)
+            _ = endOrRenewLocked(current, rejected: false)
         }
     }
 
@@ -397,10 +399,10 @@ extension WalletClient {
         }
         // A guest's key signs in again instead of asking whether WaaS extended the credential.
         if session.auth.isGuest {
+            // A renewal that fails ends the session.
             if await reauthenticateGuest() {
                 return
             }
-            endExpiredSession(session)
             throw OMSWalletError.sessionExpired()
         }
         if withSessionLock({ current.signedIn?.expiryBounds?.hasPassed(at: currentDate()) == true }) {
@@ -504,13 +506,7 @@ extension WalletClient {
                 // The server's expiry has already passed by the local clock; end it as local
                 // expiry does rather than refreshing again. A guest signs in again instead.
                 current.phase = .active(signedIn, wallet)
-                if divertGuestSessionEndLocked(of: session, end: { [weak self] in
-                    self?.endExpiredSession(snapshot)
-                }) {
-                    return .superseded
-                }
-                expireLocked(snapshot)
-                return .ended
+                return endOrRenewLocked(session, rejected: false) == nil ? .ended : .superseded
             }
             commitLocked(signedIn, wallet: wallet, as: .expiryUpdated)
             return .refreshed
@@ -584,25 +580,7 @@ extension WalletClient {
     /// expired, unless a newer sign-in or sign-out already replaced it.
     func endSessionRejectedByServer(_ session: SessionState) {
         withSessionLock {
-            guard current === session, current.snapshot != nil else {
-                return
-            }
-            if divertGuestSessionEndLocked(of: session, end: nil) {
-                // The sign-in under way may have been started by local expiry, which does not
-                // report a rejection.
-                session.guestCredentialRejected = true
-                return
-            }
-            endSessionRejectedByServerWithoutGuestReauth(session)
-        }
-    }
-
-    func endSessionRejectedByServerWithoutGuestReauth(_ session: SessionState) {
-        withSessionLock {
-            guard current === session, let snapshot = current.snapshot else {
-                return
-            }
-            expireLocked(snapshot).rejectedByServer = true
+            _ = endOrRenewLocked(session, rejected: true)
         }
     }
 
@@ -621,8 +599,8 @@ extension WalletClient {
             // A guest whose credential WaaS refused signs in again: the call fails with WaaS's
             // answer once that finished, and a retry uses the new credential.
             if isCredentialRejectedByServer(error),
-               let guestReauthentication = withSessionLock({ current.guestReauthentication }) {
-                _ = await guestReauthentication.value
+               let renewal = withSessionLock({ current.guestRenewal }) {
+                _ = await renewal.value
             }
             guard let session,
                   isCredentialRejectedByServer(error),
