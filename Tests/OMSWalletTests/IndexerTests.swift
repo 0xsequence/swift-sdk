@@ -168,6 +168,43 @@ import Testing
     #expect(page["pageSize"] as? Int == 100)
 }
 
+@Test func TestIndexerResultsListTheNetworksThatFailed() async throws {
+    let token = #"{"contractType":"ERC20","contractAddress":"0xtoken","accountAddress":"0xwallet","tokenID":"0","balance":"5","blockHash":"0x1","blockNumber":1,"chainId":137}"#
+    let native = #"{"accountAddress":"0xwallet","name":"POL","symbol":"POL","balance":"7","chainId":137}"#
+    let balances = IndexerRequestRecorder(
+        responseBody: Data(
+            """
+            {"nativeBalances":[
+               {"chainId":137,"results":[\(native),{"chainId":137,"errorReason":"native down"}]},
+               {"chainId":8453,"results":null,"errorReason":"upstream down"}],
+             "balances":[
+               {"chainId":137,"results":[\(token)],"errorReason":"partial"},
+               {"chainId":8453,"results":[],"errorReason":"upstream down"},
+               {"chainId":10,"results":[],"errorReason":""}]}
+            """.utf8
+        )
+    )
+
+    let result = try await makeRecordingIndexerClient(recorder: balances)
+        .getBalances(GetBalancesParams(walletAddress: "0xwallet", networks: [.polygon, .base]))
+
+    #expect(result.nativeBalances.map(\.balance) == ["7"])
+    #expect(result.balances.map(\.balance) == ["5"])
+    #expect(result.errors.map(\.chainId) == [137, 8453, 137])
+    #expect(result.errors.map(\.reason) == ["native down", "upstream down", "partial"])
+
+    let history = IndexerRequestRecorder(
+        responseBody: Data(#"{"transactions":[{"chainId":8453,"results":null,"errorReason":"upstream down"}]}"#.utf8)
+    )
+
+    let historyResult = try await makeRecordingIndexerClient(recorder: history)
+        .getTransactionHistory(GetTransactionHistoryParams(walletAddress: "0xwallet", networks: [.base]))
+
+    #expect(historyResult.transactions.isEmpty)
+    #expect(historyResult.errors.map(\.chainId) == [8453])
+    #expect(historyResult.errors.map(\.reason) == ["upstream down"])
+}
+
 @Test func TestGetSolanaBalancesUsesSolanaGatewayAndDecodesStrictAssets() async throws {
     let recorder = IndexerRequestRecorder(
         responseBody: Data(

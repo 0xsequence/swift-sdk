@@ -69,6 +69,19 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
   or fee selection) now throws `.sessionMissing` and submits nothing. Before, the transaction was
   still submitted.
 
+### EVM address checksums
+
+A mixed-case EVM address whose EIP-55 checksum does not match now throws `.validationError` before
+any request, when it is a `sendTransaction` recipient, a `callContract` `contractAddress` or
+`address` argument, or the token, recipient or contract of an `authorizeRemoteAccess` grant. All
+lowercase and all uppercase addresses are accepted as before.
+
+### Indexer network errors
+
+`BalancesResult` and `TransactionHistoryResult` gain `errors: [IndexerNetworkError]`, the networks
+that failed to answer. Their balances or transactions are missing from the result, not zero. Both
+initializers default it to `[]`.
+
 ### Typed data numbers
 
 The typed data signing and verification methods send `typedData` as JSON text, so integers are

@@ -49,6 +49,9 @@ conformance	GetSolanaBalancesParams	Swift.Sendable
 conformance	GetTransactionHistoryParams	Swift.Sendable
 conformance	GetTronBalancesParams	Swift.Sendable
 conformance	IndexerClient	Swift.Sendable
+conformance	IndexerNetworkError	Swift.Decodable
+conformance	IndexerNetworkError	Swift.Encodable
+conformance	IndexerNetworkError	Swift.Sendable
 conformance	IndexerNetworkType	Swift.Decodable
 conformance	IndexerNetworkType	Swift.Encodable
 conformance	IndexerNetworkType	Swift.Equatable
@@ -607,7 +610,7 @@ symbol	swift.init	AbiArg.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	AbiArg.init(type:value:)	init(type: String, value: JSONValue)
 symbol	swift.init	AccessGrantPage.init(grants:page:)	init(grants: [AccessGrant], page: Page? = nil)
 symbol	swift.init	AccessGrantType.init(rawValue:)	init?(rawValue: String)
-symbol	swift.init	BalancesResult.init(status:page:nativeBalances:balances:)	init(status: Int, page: TokenBalancesPage?, nativeBalances: [NativeTokenBalance], balances: [ContractTokenBalance])
+symbol	swift.init	BalancesResult.init(status:page:nativeBalances:balances:errors:)	init(status: Int, page: TokenBalancesPage?, nativeBalances: [NativeTokenBalance], balances: [ContractTokenBalance], errors: [IndexerNetworkError] = [])
 symbol	swift.init	ContractCallParamConstraint.init(name:type:operation:value:cumulative:)	init(name: String, type: String, operation: SmartSessionRuleOperation, value: String, cumulative: Bool? = nil)
 symbol	swift.init	ContractTokenBalance.init(contractType:contractAddress:accountAddress:tokenId:balance:blockHash:blockNumber:chainId:balanceUSD:priceUSD:priceUpdatedAt:uniqueCollectibles:isSummary:contractInfo:tokenMetadata:)	init(contractType: String, contractAddress: String, accountAddress: String, tokenId: String, balance: String, blockHash: String, blockNumber: Int64, chainId: Int64, balanceUSD: String? = nil, priceUSD: String? = nil, priceUpdatedAt: String? = nil, uniqueCollectibles: String? = nil, isSummary: Bool? = nil, contractInfo: TokenContractInfo? = nil, tokenMetadata: TokenMetadata? = nil)
 symbol	swift.init	ContractTokenBalance.init(from:)	init(from decoder: Decoder) throws
@@ -627,6 +630,7 @@ symbol	swift.init	GetBalancesParams.init(walletAddress:networks:networkType:cont
 symbol	swift.init	GetSolanaBalancesParams.init(walletAddress:networks:includeMetadata:omitNativeBalances:mintAddresses:excludedMintAddresses:)	init(walletAddress: String, networks: [SolanaNetwork] = [.mainnet, .devnet], includeMetadata: Bool = true, omitNativeBalances: Bool? = nil, mintAddresses: [String] = [], excludedMintAddresses: [String] = [])
 symbol	swift.init	GetTransactionHistoryParams.init(walletAddress:networks:networkType:contractAddresses:transactionHashes:metaTransactionIds:fromBlock:toBlock:tokenId:includeMetadata:omitPrices:metadataOptions:page:)	init(walletAddress: String, networks: [Network]? = nil, networkType: IndexerNetworkType? = nil, contractAddresses: [String]? = nil, transactionHashes: [String]? = nil, metaTransactionIds: [String]? = nil, fromBlock: Int? = nil, toBlock: Int? = nil, tokenId: String? = nil, includeMetadata: Bool = true, omitPrices: Bool? = nil, metadataOptions: MetadataOptions? = nil, page: TokenBalancesPageRequest? = nil)
 symbol	swift.init	GetTronBalancesParams.init(walletAddress:networks:includeMetadata:omitNativeBalances:contractAddresses:excludedContractAddresses:)	init(walletAddress: String, networks: [TronNetwork] = [.mainnet, .nile], includeMetadata: Bool = true, omitNativeBalances: Bool? = nil, contractAddresses: [String] = [], excludedContractAddresses: [String] = [])
+symbol	swift.init	IndexerNetworkError.init(from:)	init(from decoder: any Decoder) throws
 symbol	swift.init	IndexerNetworkType.init(rawValue:)	init?(rawValue: String)
 symbol	swift.init	JSONValue.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	LinkedAccount.init(identity:walletId:email:linkedAt:isCaller:)	init(identity: OMSWalletIdentity, walletId: String, email: String? = nil, linkedAt: String, isCaller: Bool)
@@ -690,7 +694,7 @@ symbol	swift.init	TokenMetadataAsset.init(from:)	init(from decoder: Decoder) thr
 symbol	swift.init	TokenMetadataAsset.init(id:collectionId:tokenId:url:metadataField:name:filesize:mimeType:width:height:updatedAt:)	init(id: Int64? = nil, collectionId: Int64? = nil, tokenId: String? = nil, url: String? = nil, metadataField: String? = nil, name: String? = nil, filesize: Int64? = nil, mimeType: String? = nil, width: Int? = nil, height: Int? = nil, updatedAt: String? = nil)
 symbol	swift.init	Transaction.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	Transaction.init(txnHash:blockNumber:blockHash:chainId:metaTxnId:transfers:timestamp:)	init(txnHash: String, blockNumber: Int64, blockHash: String, chainId: Int64, metaTxnId: String? = nil, transfers: [TransactionTransfer] = [], timestamp: String)
-symbol	swift.init	TransactionHistoryResult.init(status:page:transactions:)	init(status: Int, page: TokenBalancesPage?, transactions: [Transaction])
+symbol	swift.init	TransactionHistoryResult.init(status:page:transactions:errors:)	init(status: Int, page: TokenBalancesPage?, transactions: [Transaction], errors: [IndexerNetworkError] = [])
 symbol	swift.init	TransactionMode.init(from:)	init(from decoder: Decoder) throws
 symbol	swift.init	TransactionMode.init(wireValue:)	init(wireValue: String)
 symbol	swift.init	TransactionStatus.init(from:)	init(from decoder: Decoder) throws
@@ -810,6 +814,7 @@ symbol	swift.property	AuthorizedRemoteAccess.expiresAt	let expiresAt: String
 symbol	swift.property	AuthorizedRemoteAccess.sessionId	let sessionId: String
 symbol	swift.property	AuthorizedRemoteAccess.walletId	let walletId: String
 symbol	swift.property	BalancesResult.balances	let balances: [ContractTokenBalance]
+symbol	swift.property	BalancesResult.errors	let errors: [IndexerNetworkError]
 symbol	swift.property	BalancesResult.nativeBalances	let nativeBalances: [NativeTokenBalance]
 symbol	swift.property	BalancesResult.page	let page: TokenBalancesPage?
 symbol	swift.property	BalancesResult.status	let status: Int
@@ -903,6 +908,8 @@ symbol	swift.property	GetTronBalancesParams.includeMetadata	let includeMetadata:
 symbol	swift.property	GetTronBalancesParams.networks	let networks: [TronNetwork]
 symbol	swift.property	GetTronBalancesParams.omitNativeBalances	let omitNativeBalances: Bool?
 symbol	swift.property	GetTronBalancesParams.walletAddress	let walletAddress: String
+symbol	swift.property	IndexerNetworkError.chainId	let chainId: Int64
+symbol	swift.property	IndexerNetworkError.reason	let reason: String
 symbol	swift.property	LinkedAccount.email	let email: String?
 symbol	swift.property	LinkedAccount.identity	let identity: OMSWalletIdentity
 symbol	swift.property	LinkedAccount.isCaller	let isCaller: Bool
@@ -1127,6 +1134,7 @@ symbol	swift.property	Transaction.metaTxnId	let metaTxnId: String?
 symbol	swift.property	Transaction.timestamp	let timestamp: String
 symbol	swift.property	Transaction.transfers	let transfers: [TransactionTransfer]
 symbol	swift.property	Transaction.txnHash	let txnHash: String
+symbol	swift.property	TransactionHistoryResult.errors	let errors: [IndexerNetworkError]
 symbol	swift.property	TransactionHistoryResult.page	let page: TokenBalancesPage?
 symbol	swift.property	TransactionHistoryResult.status	let status: Int
 symbol	swift.property	TransactionHistoryResult.transactions	let transactions: [Transaction]
@@ -1250,6 +1258,7 @@ symbol	swift.struct	GetBalancesParams	struct GetBalancesParams
 symbol	swift.struct	GetSolanaBalancesParams	struct GetSolanaBalancesParams
 symbol	swift.struct	GetTransactionHistoryParams	struct GetTransactionHistoryParams
 symbol	swift.struct	GetTronBalancesParams	struct GetTronBalancesParams
+symbol	swift.struct	IndexerNetworkError	struct IndexerNetworkError
 symbol	swift.struct	LinkedAccount	struct LinkedAccount
 symbol	swift.struct	ListAccessPages	struct ListAccessPages
 symbol	swift.struct	ListAccessPages.AsyncIterator	struct AsyncIterator

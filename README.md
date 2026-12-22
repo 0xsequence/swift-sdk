@@ -636,7 +636,13 @@ for balance in result.balances {
     print(balance.contractAddress, balance.balance)
     print(balance.contractInfo?.symbol ?? "", balance.contractInfo?.decimals ?? 0)
 }
+for error in result.errors {
+    print(error.chainId, error.reason)
+}
 ```
+
+`getBalances` and `getTransactionHistory` still succeed when a network fails to answer, and list it
+in `errors`. The balances or transactions of such a network are missing from the result, not zero.
 
 Query native SOL and fungible token balances through the Solana indexer gateway:
 
@@ -753,6 +759,13 @@ let txResult = try await omsWallet.wallet.callContract(
 Pass the bare function name, such as `"transfer"`, not a signature such as
 `"transfer(address,uint256)"`. The wallet service builds the signature from the argument types, and
 the SDK rejects any other value with `.validationError` before sending a request.
+
+The SDK checks the [EIP-55](https://eips.ethereum.org/EIPS/eip-55) checksum of every EVM address
+that receives funds, is called or is granted access: the `sendTransaction` recipient, the
+`callContract` `contractAddress` and `address` arguments (also inside arrays and tuples), and the
+token, recipient and contract of `authorizeRemoteAccess` grants. A mixed-case address with a wrong
+checksum throws `.validationError` before any request. All-lowercase and all-uppercase addresses
+carry no checksum and are accepted.
 
 To return immediately after execute without status polling, pass
 `waitForStatus: false`. You can then call `getTransactionStatus` with the

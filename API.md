@@ -1654,6 +1654,18 @@ public enum TronTokenStandard: String, Codable, Sendable {
 }
 ```
 
+### `IndexerNetworkError`
+
+```swift
+public struct IndexerNetworkError: Codable, Sendable {
+    public let chainId: Int64
+    public let reason: String
+    public init(from decoder: any Decoder) throws
+}
+```
+
+A network that did not answer a balance or transaction history request.
+
 ### `GetBalancesParams`
 
 ```swift
@@ -1679,7 +1691,9 @@ public struct BalancesResult: Sendable {
     public let page: TokenBalancesPage?
     public let nativeBalances: [NativeTokenBalance]
     public let balances: [ContractTokenBalance]
-    public init(status: Int, page: TokenBalancesPage?, nativeBalances: [NativeTokenBalance], balances: [ContractTokenBalance])
+    /// Networks that failed to answer. Their balances are missing from this result, not zero.
+    public let errors: [IndexerNetworkError]
+    public init(status: Int, page: TokenBalancesPage?, nativeBalances: [NativeTokenBalance], balances: [ContractTokenBalance], errors: [IndexerNetworkError] = [])
 }
 ```
 
@@ -1877,7 +1891,9 @@ public struct TransactionHistoryResult: Sendable {
     public let status: Int
     public let page: TokenBalancesPage?
     public let transactions: [Transaction]
-    public init(status: Int, page: TokenBalancesPage?, transactions: [Transaction])
+    /// Networks that failed to answer. Their transactions are missing from this result.
+    public let errors: [IndexerNetworkError]
+    public init(status: Int, page: TokenBalancesPage?, transactions: [Transaction], errors: [IndexerNetworkError] = [])
 }
 ```
 
