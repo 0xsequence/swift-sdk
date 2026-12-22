@@ -196,6 +196,28 @@ private func callbackURL(for authorizationURL: String, redirect: String, code: S
     #expect(fixture.waas.walletCount() == 0)
 }
 
+@Test func TestGuestSignInFailsWhenItsSavedWalletCannotBeRead() async throws {
+    let fixture = makeFakeWaasClient()
+    let guest = try await fixture.client.signInAsGuest()
+    try fixture.client.signOut()
+    let signIns = fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath)
+    let guestKey = Constants.guestStorageKey(environment: fixture.environment, scope: fixture.projectId)
+    fixture.keychain.unreadableKey = guestKey
+
+    await expectOMSError(.storageError) { _ = try await fixture.client.signInAsGuest() }
+    #expect(fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath) == signIns)
+    #expect(fixture.client.session == nil)
+
+    // Once it can be read again, the guest reaches the same wallet.
+    fixture.keychain.unreadableKey = nil
+    #expect(try await fixture.client.signInAsGuest().wallet.id == guest.wallet.id)
+
+    // A record whose content cannot be decoded is ignored and written again.
+    try fixture.client.signOut()
+    try fixture.keychain.set("not json", forKey: guestKey)
+    #expect(try await fixture.client.signInAsGuest().wallet.id == guest.wallet.id)
+}
+
 @Test func TestWalletImportSignsWithTheGuestKeyWhileAGuestIsSignedIn() async throws {
     let fixture = makeFakeWaasClient()
     let client = fixture.client
@@ -308,7 +330,7 @@ private func guestWithTwoWallets(_ fixture: FakeWaasFixture) async throws -> (ac
     let second = try await fixture.client.createWallet(walletType: .ethereum)
     _ = try await fixture.client.useWallet(walletId: first.wallet.id)
     #expect(fixture.client.activeWallet?.id == first.wallet.id)
-    #expect(fixture.client.credentialSession.loadGuestRecord()?.walletIds.values.contains(second.wallet.id) == false)
+    #expect(try fixture.client.credentialSession.loadGuestRecord()?.walletIds.values.contains(second.wallet.id) == false)
     return (first.wallet.id, second.wallet.id)
 }
 
@@ -327,7 +349,7 @@ func TestGuestStoredWalletFailureOtherThanNotOwnedKeepsTheGuest(_ failure: FakeW
     #expect(error?.code != .guestWalletUnreachable)
     #expect(error?.retryable == true)
     #expect(fixture.guestSigner.hasStoredCredential)
-    #expect(fixture.client.credentialSession.loadGuestRecord()?.walletIds["ethereum"] == guest.wallet.id)
+    #expect(try fixture.client.credentialSession.loadGuestRecord()?.walletIds["ethereum"] == guest.wallet.id)
 
     // A retry reaches the same wallet.
     let retried = try await fixture.client.signInAsGuest()
@@ -391,7 +413,7 @@ func TestGuestLinkFailsWhenAnOwnedWalletCannotBeBound(_ failure: FakeWaas.UseWal
     #expect(fixture.waas.requestCount(WaasAPI.LinkAndSwitchAccount.urlPath) == 0)
     #expect(fixture.client.session?.auth.isGuest == true)
     #expect(fixture.client.activeWallet?.id == active)
-    #expect(fixture.client.credentialSession.loadGuestRecord() != nil)
+    #expect(try fixture.client.credentialSession.loadGuestRecord() != nil)
 
     // While signing in again after a step-up refusal: the refused link is the only one sent.
     try await fixture.client.startEmailLink(email: "user@example.com")
@@ -400,7 +422,7 @@ func TestGuestLinkFailsWhenAnOwnedWalletCannotBeBound(_ failure: FakeWaas.UseWal
     #expect(await captureOMSError { try await fixture.client.completeEmailLink(code: FakeWaas.emailCode) } != nil)
     #expect(fixture.waas.requestCount(WaasAPI.LinkAndSwitchAccount.urlPath) == 1)
     #expect(fixture.client.session?.auth.isGuest == true)
-    #expect(fixture.client.credentialSession.loadGuestRecord() != nil)
+    #expect(try fixture.client.credentialSession.loadGuestRecord() != nil)
     #expect(fixture.guestSigner.hasStoredCredential)
     #expect(fixture.waas.linkedIdentities(other).map(\.type.wireValue) == ["device"])
 }
@@ -426,7 +448,7 @@ private func guestLinkingAnEmail(_ fixture: FakeWaasFixture) async throws -> Wal
 
 private func expectUpgraded(_ fixture: FakeWaasFixture) async throws {
     #expect(fixture.client.session?.auth.email == "user@example.com")
-    #expect(fixture.client.credentialSession.loadGuestRecord() == nil)
+    #expect(try fixture.client.credentialSession.loadGuestRecord() == nil)
     // Listing needs the wallet bound to the account's sign-in.
     let accounts = try await fixture.client.listAccounts()
     #expect(accounts.map(\.identity.type) == ["email"])
@@ -634,7 +656,7 @@ func TestGuestUpgradeWaitsForARenewalUnderWay(renewalFails: Bool) async throws {
     #expect(fixture.client.session?.auth.isGuest == false)
     #expect(fixture.client.activeWallet?.id == guest.wallet.id)
     #expect(fixture.waas.linkedIdentities(guest.wallet.id).map(\.type.wireValue) == ["email"])
-    #expect(fixture.client.credentialSession.loadGuestRecord() == nil)
+    #expect(try fixture.client.credentialSession.loadGuestRecord() == nil)
     #expect(try await fixture.client.signMessage(network: .polygon, message: "hello") == "0xsigned")
 
     // The guest key now signs the email session, and goes when it ends.

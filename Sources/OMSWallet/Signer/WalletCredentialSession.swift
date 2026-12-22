@@ -292,9 +292,17 @@ final class WalletCredentialSession {
         }
     }
 
-    func loadGuestRecord() -> GuestRecord? {
-        withLock {
-            guard let json = try? keychain.string(forKey: guestStorageKey),
+    /// The saved guest record, or `nil` when there is none or its content is not one. Throws when
+    /// the keychain cannot be read.
+    func loadGuestRecord() throws -> GuestRecord? {
+        try withLock {
+            let json: String?
+            do {
+                json = try keychain.string(forKey: guestStorageKey)
+            } catch KeychainManager.KeychainError.unexpectedData {
+                return nil
+            }
+            guard let json,
                   let record = try? WebRPCJSON.makeDecoder().decode(GuestRecord.self, from: Data(json.utf8)),
                   record.version == GuestRecord.currentVersion else {
                 return nil

@@ -3864,6 +3864,21 @@ final class InMemoryKeychain: KeychainManaging {
     private let lock = NSLock()
     private var storage: [String: String] = [:]
     private var locked = false
+    private var unreadable: String?
+
+    /// Reads of this key fail; everything else works.
+    var unreadableKey: String? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return unreadable
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            unreadable = newValue
+        }
+    }
 
     /// While set, every operation fails as the keychain does while the device is locked
     /// (`errSecInteractionNotAllowed` for `WhenUnlocked` items).
@@ -3899,6 +3914,9 @@ final class InMemoryKeychain: KeychainManaging {
         lock.lock()
         defer { lock.unlock() }
         try throwIfLockedLocked()
+        if key == unreadable {
+            throw KeychainManager.KeychainError.unhandledError(status: errSecIO)
+        }
         return storage[storageKey(key: key, service: service)]
     }
 

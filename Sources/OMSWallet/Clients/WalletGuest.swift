@@ -30,7 +30,12 @@ extension WalletClient {
                 return _sessionRevision
             }
             do {
-                let record = credentialSession.loadGuestRecord()
+                let record: WalletCredentialSession.GuestRecord?
+                do {
+                    record = try credentialSession.loadGuestRecord()
+                } catch {
+                    throw OMSWalletError.storageError(message: "Guest account read failed.", underlyingError: error)
+                }
                 let (response, expiryBounds) = try await authenticateGuest()
                 guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
                     throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
