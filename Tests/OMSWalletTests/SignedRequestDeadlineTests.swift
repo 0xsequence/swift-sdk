@@ -57,6 +57,23 @@ private final class HangingTransport: WebRPCTransport, @unchecked Sendable {
     }
 }
 
+extension SignedRequestGate {
+    /// Takes `credentialId`'s turn, as a request in flight does, until the returned closure is
+    /// called.
+    func hold(_ credentialId: String? = nil) async -> @Sendable () -> Void {
+        let (started, start) = AsyncStream<Never>.makeStream()
+        let (running, end) = AsyncStream<Never>.makeStream()
+        _ = Task {
+            try await run(credentialId) {
+                start.finish()
+                for await _ in running {}
+            }
+        }
+        for await _ in started {}
+        return { end.finish() }
+    }
+}
+
 private func sessionTransport(
     base: any WebRPCTransport,
     gate: SignedRequestGate = SignedRequestGate(),
@@ -106,8 +123,8 @@ private func sessionTransport(
 
 @Test func TestRequestThatNeverGetsItsTurnIsNotSentAfterTheDeadline() async throws {
     let gate = SignedRequestGate()
-    // An expiry read holds the gate and never finishes.
-    try await gate.acquire()
+    // An expiry read holds the turn and never finishes.
+    let release = await gate.hold()
     let base = MockWaasTransport()
     let transport = sessionTransport(base: base, gate: gate, deadlineSeconds: 0.2)
     let record = RequestSendRecord()
@@ -121,10 +138,9 @@ private func sessionTransport(
 
     #expect(record.failedBeforeSending)
     #expect(base.totalRequestCount == 0)
-    // The expired waiter left the gate as it was: once the read ends, requests run again.
-    gate.release()
-    try await gate.acquire()
-    gate.release()
+    // The expired request left the queue as it was: once the read ends, requests run again.
+    release()
+    try await gate.run {}
 }
 
 @Test func TestRequestThatHangsAfterItWasSentTimesOutAsPossiblySent() async throws {
@@ -152,34 +168,35 @@ private func sessionTransport(
     }
     #expect(base.cancellationCount == 1)
     // The request released the gate when it was cancelled.
-    try await gate.acquire()
-    gate.release()
+    try await gate.run {}
 }
 
-@Test func TestCancelledWaiterDoesNotHoldTheGate() async throws {
+@Test func TestCancelledQueuedRequestLetsTheNextOneWaitForTheOneInFlight() async throws {
     let gate = SignedRequestGate()
-    try await gate.acquire()
-    let read = Task { try await gate.acquire() }
-    // Let the read start waiting behind the request.
-    try await Task.sleep(nanoseconds: 50_000_000)
-    read.cancel()
-    await #expect(throws: CancellationError.self) { try await read.value }
+    let release = await gate.hold()
+    let base = MockWaasTransport()
+    try base.enqueue(SignMessageResponse(signature: "0xsigned"), for: WaasAPI.SignMessage.urlPath)
+    let transport = sessionTransport(base: base, gate: gate, deadlineSeconds: 10)
+    func send() -> Task<WebRPCHTTPResponse, any Error> {
+        Task {
+            try await transport.post(baseURL: "https://waas.test", path: WaasAPI.SignMessage.urlPath, body: Data("{}".utf8), headers: [:])
+        }
+    }
 
-    let acquired = LockedBox(false)
-    let request = Task {
-        try await gate.acquire()
-        acquired.withValue { $0 = true }
+    let cancelled = send()
+    while !gate.hasWaiters {
+        await Task.yield()
     }
+    cancelled.cancel()
+    // It is answered at once, while the request ahead of it still runs.
+    await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+
+    let next = send()
     try await Task.sleep(nanoseconds: 50_000_000)
-    #expect(!acquired.withValue { $0 })
-    // The release goes to the waiting request, not to the cancelled read.
-    gate.release()
-    for _ in 0..<40 where !acquired.withValue({ $0 }) {
-        try await Task.sleep(nanoseconds: 25_000_000)
-    }
-    #expect(acquired.withValue { $0 })
-    gate.release()
-    _ = try await request.value
+    #expect(base.totalRequestCount == 0)
+    release()
+    #expect(try await next.value.statusCode == 200)
+    #expect(base.totalRequestCount == 1)
 }
 
 @Test func TestRequestStartedByAResponseIsNotHeldToTheAnsweredRequestsSender() async throws {
@@ -355,9 +372,9 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     #expect(record.failedBeforeSending)
     // The request keeps its turn until its signer stops; then it ends without sending.
     signer.release()
-    try await gate.acquire()
+    let release = await gate.hold()
     #expect(!signer.isSigning)
-    gate.release()
+    release()
     try await Task.sleep(nanoseconds: 100_000_000)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/SignMessage") == 0)
 }
@@ -444,9 +461,9 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     #expect(Date().timeIntervalSince(cancelledAt) < 1)
     #expect(signer.isSigning)
     // The request keeps its turn until its signer stops, and then sends nothing.
-    try await gate.acquire()
+    let release = await gate.hold()
     #expect(!signer.isSigning)
-    gate.release()
+    release()
     try await Task.sleep(nanoseconds: 100_000_000)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/SignMessage") == 0)
 }

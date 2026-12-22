@@ -235,9 +235,7 @@ extension WalletClient {
     /// Runs `body` once no other guest sign-in or guest link is running. `body` must not wait for
     /// `reauthenticateGuest()`, which takes the same turn.
     func withGuestKey<T>(_ body: () async throws -> T) async throws -> T {
-        try await guestKeyGate.acquire()
-        defer { guestKeyGate.release() }
-        return try await body()
+        try await guestKeyGate.run { try await body() }
     }
 
     /// Instead of ending a guest session whose credential ended (or is about to), signs the guest

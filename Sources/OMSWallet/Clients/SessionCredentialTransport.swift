@@ -10,70 +10,44 @@ import Foundation
 /// credential it replaced. Other processes using the same credential are not covered, so the
 /// transport still resends a 7206 (see `SessionCredentialTransport.maxStaleNonceRetries`).
 final class SignedRequestGate: @unchecked Sendable {
-    private struct Queue {
-        var isHeld = false
-        /// Waiting acquirers in arrival order; a release hands the gate to the first.
-        var waiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
-    }
-
     private let lock = NSLock()
-    /// The queues in use, by credential ID (`nil` before the signer has a key); a queue no request
-    /// holds or waits for is removed.
-    private var queues: [String?: Queue] = [:]
+    /// The queues with calls in them, by credential ID (`nil` before the signer has a key): the task
+    /// that ends when the last turn asked for does, and the number of calls not yet returned.
+    private var queues: [String?: (last: Task<Void, Never>, count: Int)] = [:]
 
     /// Whether anyone is waiting for a turn; tests wait on it.
     var hasWaiters: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return queues.values.contains { !$0.waiters.isEmpty }
+        lock.withLock { queues.values.contains { $0.count > 1 } }
     }
 
-    /// Waits for the request's turn among those of `credentialId`. Throws `CancellationError`,
-    /// without holding the gate, when the task is cancelled first.
-    func acquire(credentialId: String? = nil) async throws {
-        let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                lock.lock()
-                // A cancellation before this point found no waiter to remove.
-                if Task.isCancelled {
-                    lock.unlock()
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                var queue = queues[credentialId] ?? Queue()
-                guard queue.isHeld else {
-                    queue.isHeld = true
-                    queues[credentialId] = queue
-                    lock.unlock()
-                    continuation.resume()
-                    return
-                }
-                queue.waiters.append((id, continuation))
-                queues[credentialId] = queue
-                lock.unlock()
+    /// Runs `body` once every earlier call for `credentialId` has finished. A call cancelled while
+    /// it waits throws `CancellationError` at once, and the calls behind it keep waiting for the
+    /// one ahead of it.
+    func run<T>(_ credentialId: String? = nil, _ body: () async throws -> T) async throws -> T {
+        let (turn, begin) = AsyncStream<Never>.makeStream()
+        let (running, end) = AsyncStream<Never>.makeStream()
+        lock.withLock {
+            let queue = queues[credentialId]
+            let last = Task {
+                await queue?.last.value
+                begin.finish()
+                for await _ in running {}
             }
-        } onCancel: {
-            lock.lock()
-            let index = queues[credentialId]?.waiters.firstIndex { $0.id == id }
-            let continuation = index.flatMap { queues[credentialId]?.waiters.remove(at: $0).continuation }
-            lock.unlock()
-            continuation?.resume(throwing: CancellationError())
+            queues[credentialId] = (last, (queue?.count ?? 0) + 1)
         }
-    }
-
-    /// Hands `credentialId`'s gate to its next waiter, or frees it.
-    func release(credentialId: String? = nil) {
-        lock.lock()
-        guard var queue = queues[credentialId], !queue.waiters.isEmpty else {
-            queues[credentialId] = nil
-            lock.unlock()
-            return
+        defer {
+            end.finish()
+            lock.withLock {
+                queues[credentialId]?.count -= 1
+                if queues[credentialId]?.count == 0 {
+                    queues[credentialId] = nil
+                }
+            }
         }
-        let next = queue.waiters.removeFirst()
-        queues[credentialId] = queue
-        lock.unlock()
-        next.continuation.resume()
+        // Ends early when this call is cancelled.
+        for await _ in turn {}
+        try Task.checkCancellation()
+        return try await body()
     }
 }
 
@@ -189,44 +163,6 @@ final class SignedRequestAttempt: @unchecked Sendable {
     }
 }
 
-/// Resumes the caller once, with whichever settles first: its request, the request's deadline, or
-/// the caller's cancellation. A result that arrives before the continuation is installed is kept
-/// and delivered when it is.
-private final class SignedRequestRace: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<WebRPCHTTPResponse, any Error>?
-    private var result: Result<WebRPCHTTPResponse, any Error>?
-    private var isResumed = false
-
-    func install(_ continuation: CheckedContinuation<WebRPCHTTPResponse, any Error>) {
-        lock.lock()
-        guard let result else {
-            self.continuation = continuation
-            lock.unlock()
-            return
-        }
-        isResumed = true
-        lock.unlock()
-        continuation.resume(with: result)
-    }
-
-    func settle(_ result: Result<WebRPCHTTPResponse, any Error>) {
-        lock.lock()
-        guard self.result == nil, !isResumed else {
-            lock.unlock()
-            return
-        }
-        self.result = result
-        let continuation = self.continuation
-        self.continuation = nil
-        if continuation != nil {
-            isResumed = true
-        }
-        lock.unlock()
-        continuation?.resume(with: result)
-    }
-}
-
 /// Wraps the transport of a client that signs with the wallet session's credential (the signed
 /// WaaS client and the wallet-import client, never the public client). It applies the
 /// `SignedRequestGate`, resends a request WaaS rejected for a stale nonce, bounds the whole of it
@@ -292,40 +228,42 @@ struct SessionCredentialTransport: WebRPCTransport {
             }
         }
         let deadlineSeconds = self.deadlineSeconds
-        let race = SignedRequestRace()
+        // The caller is answered once, with whichever comes first: the request's result, its
+        // deadline, or the caller's cancellation.
+        let (answers, answer) = AsyncStream<Result<WebRPCHTTPResponse, any Error>>.makeStream(
+            bufferingPolicy: .bufferingOldest(1)
+        )
         let deadline = Task {
             try? await Task.sleep(nanoseconds: UInt64(deadlineSeconds * 1_000_000_000))
             guard !Task.isCancelled else {
                 return
             }
-            // Settled before the send is cancelled, so the caller gets the timeout and not the
+            // Answered before the send is cancelled, so the caller gets the timeout and not the
             // cancellation it causes. An expired attempt is never sent: its transport's
             // `markSending()` refuses.
             if attempt.expire() {
                 sendRecord?.recordFailedBeforeSending()
-                race.settle(.failure(RequestNotSentError(underlying: URLError(.timedOut))))
+                answer.yield(.failure(RequestNotSentError(underlying: URLError(.timedOut))))
             } else {
                 // It may have reached WaaS; the caller cannot assume it did not.
-                race.settle(.failure(URLError(.timedOut)))
+                answer.yield(.failure(URLError(.timedOut)))
             }
             send.cancel()
         }
         Task {
             let result = await send.result
             deadline.cancel()
-            race.settle(result)
+            answer.yield(result)
         }
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                race.install(continuation)
-            }
-        } onCancel: {
-            // The caller gave up: it is answered now, and a signer still running never sends.
-            _ = attempt.expire()
-            race.settle(.failure(CancellationError()))
-            deadline.cancel()
-            send.cancel()
+        for await result in answers {
+            return try result.get()
         }
+        // No answer: the caller was cancelled. It is answered now, and a signer still running never
+        // sends.
+        _ = attempt.expire()
+        deadline.cancel()
+        send.cancel()
+        throw CancellationError()
     }
 
     private func send(
@@ -339,55 +277,49 @@ struct SessionCredentialTransport: WebRPCTransport {
         // Read before queueing: the key the request is to be signed with, and its queue.
         let signer = attempt.signer
         let credentialId = try await SignerWork.run { signer?.credentialIdIfPresent }
-        try await gate.acquire(credentialId: credentialId)
-        guard attempt.begin() else {
-            gate.release(credentialId: credentialId)
-            throw CancellationError()
-        }
-        if let record = RequestSendRecord.current, !record.maySend() {
-            record.recordFailedBeforeSending()
-            gate.release(credentialId: credentialId)
-            throw RequestNotSentError(underlying: CancellationError())
-        }
-        let sessionEnd = self.sessionEnd
-        if let end = try await SignerWork.run({ sessionEnd(madeIn, credentialId) }) {
-            RequestSendRecord.current?.recordFailedBeforeSending()
-            gate.release(credentialId: credentialId)
-            throw WebRPCTransportError(message: end.rawValue)
-        }
-        let revision = activeSessionRevision()
-        var response: WebRPCHTTPResponse
-        do {
-            // The gate stays held across resends, so each fresh nonce is still taken in order.
-            var retries = 0
-            while true {
-                response = try await base.post(baseURL: baseURL, path: path, body: body, headers: headers)
-                guard retries < Self.maxStaleNonceRetries,
-                      !Self.notResentOnPreconditionFailed.contains(path),
-                      Self.isPreconditionFailed(response) else {
-                    break
-                }
-                try await Task.sleep(
-                    nanoseconds: UInt64(Self.resendBackoffSeconds * pow(2, Double(retries)) * 1_000_000_000)
-                )
-                retries += 1
+        return try await gate.run(credentialId) {
+            guard attempt.begin() else {
+                throw CancellationError()
             }
-        } catch {
-            if error is RequestNotSentError {
+            if let record = RequestSendRecord.current, !record.maySend() {
+                record.recordFailedBeforeSending()
+                throw RequestNotSentError(underlying: CancellationError())
+            }
+            let sessionEnd = self.sessionEnd
+            if let end = try await SignerWork.run({ sessionEnd(madeIn, credentialId) }) {
                 RequestSendRecord.current?.recordFailedBeforeSending()
+                throw WebRPCTransportError(message: end.rawValue)
             }
-            gate.release(credentialId: credentialId)
-            throw error
-        }
-        // Before the next request gets its turn: this response may end the session. Requests this
-        // starts are not this caller's.
-        if let revision {
-            RequestSendRecord.$current.withValue(nil) {
-                onResponse(response, path, revision)
+            let revision = activeSessionRevision()
+            var response: WebRPCHTTPResponse
+            do {
+                // The turn is held across resends, so each fresh nonce is still taken in order.
+                var retries = 0
+                while true {
+                    response = try await base.post(baseURL: baseURL, path: path, body: body, headers: headers)
+                    guard retries < Self.maxStaleNonceRetries,
+                          !Self.notResentOnPreconditionFailed.contains(path),
+                          Self.isPreconditionFailed(response) else {
+                        break
+                    }
+                    try await Task.sleep(
+                        nanoseconds: UInt64(Self.resendBackoffSeconds * pow(2, Double(retries)) * 1_000_000_000)
+                    )
+                    retries += 1
+                }
+            } catch let error as RequestNotSentError {
+                RequestSendRecord.current?.recordFailedBeforeSending()
+                throw error
             }
+            // Before the next request gets its turn: this response may end the session. Requests
+            // this starts are not this caller's.
+            if let revision {
+                RequestSendRecord.$current.withValue(nil) {
+                    onResponse(response, path, revision)
+                }
+            }
+            return response
         }
-        gate.release(credentialId: credentialId)
-        return response
     }
 
     private static func isPreconditionFailed(_ response: WebRPCHTTPResponse) -> Bool {

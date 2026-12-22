@@ -2788,13 +2788,13 @@ func TestSendDoesNotExecuteWhenTheSessionChangesWhileExecuteWaitsItsTurn(
     await expectSessionChanged(fixture) {
         try await method.send(client, selectFeeOption: .custom { _ in
             // Another signed request holds the turn, so Execute waits for it.
-            try await gate.acquire(credentialId: credentialId)
+            let release = await gate.hold(credentialId)
             Task {
                 while !gate.hasWaiters {
                     await Task.yield()
                 }
                 try interruption.apply(to: client, walletType: method.walletType)
-                gate.release(credentialId: credentialId)
+                release()
             }
             return nil
         })
