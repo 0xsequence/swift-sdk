@@ -218,7 +218,7 @@ extension WalletClient {
         guard let retry else {
             return
         }
-        let sleep = sessionReadRetrySleep
+        let sleep = self.sleep
         let task = Task { [weak self] in
             await sleep(retry.delay)
             guard !Task.isCancelled else {
@@ -386,7 +386,6 @@ extension WalletClient {
         _sessionSignerCredentialId = nil
         _lastCredentialRefreshAt = nil
         _sessionExpiryBounds = nil
-        _sessionExpiryTimerFireDate = nil
         sessionExpiryTask?.cancel()
         sessionExpiryTask = nil
         _cancelSessionRead?()
@@ -478,7 +477,6 @@ extension WalletClient {
         _sessionSignerCredentialId = nil
         _lastCredentialRefreshAt = nil
         _sessionExpiryBounds = nil
-        _sessionExpiryTimerFireDate = nil
         sessionExpiryTask?.cancel()
         sessionExpiryTask = nil
         _cancelSessionRead?()
@@ -504,13 +502,12 @@ extension WalletClient {
 
     /// Schedules the expiry timer for `session` at its expiry.
     func scheduleSessionExpiry(_ session: WalletSessionSnapshot) {
-        let now = currentDate()
-        let delay = max(0, session.expiryDate.timeIntervalSince(now))
+        let delay = max(0, session.expiryDate.timeIntervalSince(currentDate()))
         // A far-future expiry (for example a bad server value) must not overflow the conversion.
         let sleepSeconds = delay.isFinite
             ? min(delay, Self.sessionExpiryMaxTimerDelaySeconds)
             : Self.sessionExpiryMaxTimerDelaySeconds
-        let nanoseconds = UInt64(sleepSeconds * 1_000_000_000)
+        let sleep = self.sleep
         withSessionLock {
             guard isCurrentSessionSnapshotLocked(session) else {
                 return
@@ -519,15 +516,14 @@ extension WalletClient {
             // Created and stored under the lock: with no delay the task can run at once, and the
             // timer handler, which takes this lock, must not reschedule before this one is stored.
             sessionExpiryTask = Task { [weak self] in
-                if nanoseconds > 0 {
-                    try? await Task.sleep(nanoseconds: nanoseconds)
+                if sleepSeconds > 0 {
+                    await sleep(sleepSeconds)
                 }
                 guard !Task.isCancelled else {
                     return
                 }
                 self?.handleSessionExpiryTimer(session)
             }
-            _sessionExpiryTimerFireDate = now.addingTimeInterval(delay)
         }
     }
 
@@ -951,7 +947,6 @@ extension WalletClient {
                     self._sessionSignerCredentialId = nil
                     self._lastCredentialRefreshAt = nil
                     self._sessionExpiryBounds = nil
-                    self._sessionExpiryTimerFireDate = nil
                     // A sign-out or new sign-in makes an earlier expiry old news, whether or not a
                     // change is published.
                     self._latestExpiredChange = nil

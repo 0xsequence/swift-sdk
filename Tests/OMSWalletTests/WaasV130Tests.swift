@@ -790,7 +790,7 @@ func TestGuestLinkSignsInAgainAfterARefusal(isStale: Bool) async throws {
 
 @Test func TestExecuteResendsTheSameTransactionAfterBroadcastFailure() async throws {
     let fixture = makeMockWalletClient()
-    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     try fixture.transport.enqueue(
         sponsoredPrepareResponse("txn-resend"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
@@ -840,7 +840,7 @@ func TestGuestLinkSignsInAgainAfterARefusal(isStale: Bool) async throws {
 
 @Test func TestGuardRefusalsHaveTheirOwnCodesAndSendNothing() async throws {
     let fixture = makeMockWalletClient()
-    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     fixture.transport.enqueueRawHTTPError(
         statusCode: 503,
         body: Data(#"{"error":"GuardUnavailable","code":7316,"msg":"guard unavailable","status":503}"#.utf8),

@@ -53,7 +53,7 @@ private func uniqueProjectKey(prefix: String = "pk_dev_sdbx_", keyId: String = "
 @Test func TestRotatedKeyKeepsTheSessionAndIsUsedForLaterRequests() throws {
     let registry = WalletClientRegistry()
     let fixture = makeMockWalletClient()
-    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     let scope = "test-scope"
     _ = try registry.client(scope: scope, publishableKey: "pk_dev_sdbx_project_key1") { fixture.client }
 

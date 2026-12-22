@@ -76,6 +76,7 @@ private func isOidcAuth(
 
 @Test func TestWalletCompleteEmailAuthAutomaticSelectsFirstMatchingWallet() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let firstWallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
     let secondWallet = testWallet(id: "wallet-2", address: "0x2222222222222222222222222222222222222222")
     let otherTypeWallet = testWallet(
@@ -117,6 +118,7 @@ private func isOidcAuth(
 
 @Test func TestWalletAuthBindsSessionToLocalSignerAcrossProtectedCallsAndRestore() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let wallet = testWallet(id: "wallet-local-signer", address: "0x1111111111111111111111111111111111111111")
     let serverCredential = WaasCredentialInfo(
         credentialId: "server-credential-id",
@@ -213,7 +215,7 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
         started = try await fixture.client.startOIDCRedirectAuth(provider: provider)
     }
     let wallet = testWallet(id: "wallet-existing", address: "0x1111111111111111111111111111111111111111")
-    fixture.client.activeWallet = activeTestWallet(wallet.address, id: wallet.id)
+    try seedSession(fixture, wallet: activeTestWallet(wallet.address, id: wallet.id))
 
     do {
         switch entryPoint {
@@ -317,6 +319,7 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
     let expiresAt = "2026-01-01T00:00:00Z"
     var now = Date(timeIntervalSince1970: 1_767_225_599)
     let fixture = makeMockWalletClient(currentDate: { now })
+    try await startTestEmailSignIn(fixture)
     let wallet = testWallet(id: "wallet-expiring", address: "0x1111111111111111111111111111111111111111")
     let credential = WaasCredentialInfo(
         credentialId: "0xcredential",
@@ -417,7 +420,7 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
     let keychain = InMemoryKeychain()
     let signer = MockCredentialSigner()
     let credentials = StorableCredentials(
-        wallet: activeTestWallet("0xwallet", id: "wallet-id"),
+        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-id"),
         signerCredentialId: "0xmock-credential",
         alg: .ecdsaP256Sha256,
         expiresAt: "2099-01-01T00:00:00Z",
@@ -513,6 +516,7 @@ private func waitForExpiredSession(
     let fixture = makeMockWalletClient(
         currentDate: { now.withValue { $0 } }
     )
+    try await startTestEmailSignIn(fixture)
     let wallet = testWallet(id: "wallet-expired-timer", address: "0x2222222222222222222222222222222222222222")
     let credential = WaasCredentialInfo(
         credentialId: "0xcredential",
@@ -556,6 +560,7 @@ private func waitForExpiredSession(
     let fixture = makeMockWalletClient(
         currentDate: { now.withValue { $0 } }
     )
+    try await startTestEmailSignIn(fixture)
     let wallet = testWallet(id: "wallet-sign-out", address: "0x2222222222222222222222222222222222222222")
     let credential = WaasCredentialInfo(
         credentialId: "0xcredential",
@@ -593,6 +598,7 @@ private func waitForExpiredSession(
 
 @Test func TestWalletCompleteEmailAuthFetchesPaginatedWallets() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let firstWallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
     let secondWallet = testWallet(id: "wallet-2", address: "0x2222222222222222222222222222222222222222")
     let thirdWallet = testWallet(id: "wallet-3", address: "0x3333333333333333333333333333333333333333")
@@ -630,6 +636,7 @@ private func waitForExpiredSession(
 
 @Test func TestPendingWalletSelectionSelectsAndCreatesWallets() async throws {
     let selectFixture = makeMockWalletClient()
+    try await startTestEmailSignIn(selectFixture)
     let firstWallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
     let selectedWallet = testWallet(id: "wallet-2", address: "0x2222222222222222222222222222222222222222")
     try selectFixture.transport.enqueue(
@@ -681,6 +688,7 @@ private func waitForExpiredSession(
     #expect(selectFixture.transport.requestCount(for: WaasAPI.CreateWallet.urlPath) == 0)
 
     let createFixture = makeMockWalletClient()
+    try await startTestEmailSignIn(createFixture)
     let createdWallet = testWallet(id: "wallet-3", address: "0x3333333333333333333333333333333333333333")
     try createFixture.transport.enqueue(
         completeAuthResponse(wallets: []),
@@ -714,6 +722,7 @@ private func waitForExpiredSession(
 
 @Test func TestStalePendingWalletSelectionCannotCreateWalletAfterNewAuth() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let staleCreatedWallet = testWallet(id: "wallet-stale", address: "0x1111111111111111111111111111111111111111")
     try fixture.transport.enqueue(
         completeAuthResponse(wallets: [], email: "first@example.com"),
@@ -775,6 +784,7 @@ private func waitForExpiredSession(
 
 @Test func TestWalletPublicUseCreateAndListWalletsUseVerifiedSession() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let existingWallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
     let listedWallet = testWallet(id: "wallet-2", address: "0x2222222222222222222222222222222222222222")
     let createdWallet = testWallet(id: "wallet-3", address: "0x3333333333333333333333333333333333333333")
@@ -837,6 +847,7 @@ private func waitForExpiredSession(
 
 @Test func TestWalletCompleteEmailAuthSignsOutWhenActivationFails() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let existingWallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
     try fixture.transport.enqueue(
         completeAuthResponse(wallets: [existingWallet]),
@@ -862,8 +873,7 @@ private func waitForExpiredSession(
 
     #expect(fixture.client.walletId == "")
     #expect(fixture.client.activeWallet?.address == nil)
-    #expect(fixture.client.verifier == "")
-    #expect(fixture.client.challenge == "")
+    await expectNoEmailSignInInProgress(fixture)
     #expect(fixture.client.session == nil)
     #expect(fixture.signer.clearCallCount == 1)
     #expect(fixture.signer.hasStoredCredential == false)
@@ -1104,8 +1114,7 @@ private func waitForExpiredSession(
 
     #expect(fixture.client.walletId == "")
     #expect(fixture.client.activeWallet?.address == nil)
-    #expect(fixture.client.verifier == "")
-    #expect(fixture.client.challenge == "")
+    await expectNoEmailSignInInProgress(fixture)
     #expect(fixture.client.session == nil)
     #expect(fixture.signer.hasStoredCredential == false)
     #expect(try fixture.storedCredentials() == nil)
@@ -1197,7 +1206,6 @@ private func waitForExpiredSession(
     #expect(fixture.oidcRedirectAuthStore.pending?.sessionLifetimeSeconds == nil)
     #expect(fixture.oidcRedirectAuthStore.pending?.signerCredentialId == "0xmock-credential")
     #expect(fixture.oidcRedirectAuthStore.pending?.signerKeyType == .ecdsaP256Sha256)
-    #expect(fixture.client.verifier == "oidc-verifier-123")
 }
 
 @Test func TestWalletStartOidcRedirectAuthUsesAppleDefaultsThroughRelay() async throws {
@@ -1876,7 +1884,7 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletListAccessPaginationHelpersUseWaasPages() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     let firstCredential = WaasCredentialInfo(
         credentialId: "credential-1",
         type: .direct,
@@ -1956,7 +1964,7 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletOwnerSmartSessionFlowUsesPublicAndSignedWaasMethods() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     let transfer = WaasGenerated.Grant(
         kind: .nativeTransfer,
         nativeTransfer: WaasGenerated.NativeTransferGrant(
@@ -2040,7 +2048,7 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletSolanaOperationsUseSolanaRequestShapes() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("3gFktQX6vki5M2DzN8Y1ESPUJ4fJ8o6hVQWf8vYvPypD", id: "solana-wallet")
+    try seedSession(fixture, wallet: activeTestWallet("3gFktQX6vki5M2DzN8Y1ESPUJ4fJ8o6hVQWf8vYvPypD", id: "solana-wallet"))
     try fixture.transport.enqueue(
         WaasGenerated.SignMessageResponse(signature: "solana-signature"),
         for: WaasAPI.SignMessage.urlPath
@@ -2098,7 +2106,7 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletSolanaFirstAvailableUsesIndexerBalances() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("4Nd1mYQbqjVU2aR7cJNPyqW9XjHnBYvWQd7ZxYxvT6uP", id: "solana-wallet")
+    try seedSession(fixture, wallet: activeTestWallet("4Nd1mYQbqjVU2aR7cJNPyqW9XjHnBYvWQd7ZxYxvT6uP", id: "solana-wallet"))
     let usdcMint = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
     try fixture.indexerBackend.setSolanaBalancesResponse(
         """
@@ -2194,7 +2202,7 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletSendTransactionDefaultSelectsFirstFeeOptionIdentifierWithoutBalanceLookup() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         PrepareResponse(
@@ -2240,7 +2248,7 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletGetTransactionStatusKeepsCancellationError() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     fixture.transport.enqueueCancellation(for: WaasAPI.TransactionStatusMethod.urlPath)
 
     do {
@@ -2254,7 +2262,7 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletSendTransactionFirstAvailableSelectsFirstFundedFeeOption() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     fixture.indexerBackend.setNativeBalance(
         NativeTokenBalance(
             accountAddress: "0x1111111111111111111111111111111111111111",
@@ -2319,7 +2327,7 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletSendTransactionFirstAvailableRequiresFundedFeeOption() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     fixture.indexerBackend.setNativeBalance(
         NativeTokenBalance(
             accountAddress: "0x1111111111111111111111111111111111111111",
@@ -2410,7 +2418,7 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
 
 @Test func TestWalletSendTransactionCustomSelectorReceivesFeeOptionBalances() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     fixture.indexerBackend.setNativeBalance(
         NativeTokenBalance(
             accountAddress: "0x1111111111111111111111111111111111111111",
@@ -2493,7 +2501,7 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
 
 @Test func TestWalletSendTransactionUnsponsoredCustomSelectorRequiresSelection() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         PrepareResponse(
@@ -2526,7 +2534,7 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
 
 @Test func TestWalletSendTransactionSponsoredInvokesCustomFeeSelectorWithEmptyOptions() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         PrepareResponse(
@@ -2572,7 +2580,7 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
 
 @Test func TestWalletSendTransactionSponsoredContinuesWithFirstAvailable() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         sponsoredPrepareResponse("txn-1"),
@@ -2596,7 +2604,7 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
 
 @Test func TestWalletSendTransactionSponsoredDoesNotExecuteWhenAcknowledgementThrows() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         sponsoredPrepareResponse("txn-1"),
@@ -2685,7 +2693,7 @@ enum SessionInterruption: CaseIterable {
     func apply(to client: WalletClient, walletType: WalletType) throws {
         switch self {
         case .walletSwitch:
-            client.activeWallet = Wallet(id: "wallet-other", type: walletType, address: "0xother", keyOrigin: .enclave)
+            switchTestWallet(client, to: Wallet(id: "wallet-other", type: walletType, address: "0xother", keyOrigin: .enclave))
         case .signOut:
             try client.signOut()
         }
@@ -2694,9 +2702,14 @@ enum SessionInterruption: CaseIterable {
 
 private func sendFixture(_ method: SendMethod) throws -> MockWalletClientFixture {
     let fixture = makeMockWalletClient()
-    activateTestSession(
+    try seedSession(
         fixture,
-        wallet: Wallet(id: "wallet-main", type: method.walletType, address: "0xwallet", keyOrigin: .enclave)
+        wallet: Wallet(
+            id: "wallet-main",
+            type: method.walletType,
+            address: "0x1111111111111111111111111111111111111111",
+            keyOrigin: .enclave
+        )
     )
     try fixture.transport.enqueue(
         sponsoredPrepareResponse("txn-1"),
@@ -2790,7 +2803,7 @@ func TestSendDoesNotExecuteWhenTheSessionChangesWhileExecuteWaitsItsTurn(
 
 @Test func TestWalletCallContractReturnsSendTransactionResponse() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         PrepareResponse(
@@ -2839,7 +2852,7 @@ func TestSendDoesNotExecuteWhenTheSessionChangesWhileExecuteWaitsItsTurn(
 @Test(arguments: [false, true])
 func TestWalletSendTransactionCanSkipStatusPolling(viaCallContract: Bool) async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         sponsoredPrepareResponse("txn-no-poll-1"),
@@ -2882,7 +2895,7 @@ func TestWalletSendTransactionMarksTimedOutWhenPollingDeadlineExpires(
     status: WaasGenerated.TransactionStatus
 ) async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         sponsoredPrepareResponse("txn-pending-1"),
@@ -2921,7 +2934,7 @@ func TestWalletSendTransactionMarksTimedOutWhenPollingDeadlineExpires(
 
     for (index, options) in invalidOptions.enumerated() {
         let fixture = makeMockWalletClient()
-        fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+        try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
         try fixture.transport.enqueue(
             sponsoredPrepareResponse("txn-invalid-polling-\(index)"),
             for: WaasAPI.PrepareEthereumTransaction.urlPath
@@ -2959,7 +2972,7 @@ struct TerminalPollCase: Sendable {
 ])
 func TestWalletSendTransactionStopsPollingOnATerminalStatusOrHash(poll: TerminalPollCase) async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         sponsoredPrepareResponse("txn-terminal"),
@@ -2988,7 +3001,7 @@ func TestWalletSendTransactionStopsPollingOnATerminalStatusOrHash(poll: Terminal
 
 @Test func TestWalletSendTransactionUnsponsoredWithoutFeeOptionsThrows() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     try fixture.transport.enqueue(
         PrepareResponse(
@@ -3040,6 +3053,12 @@ private func expectNoAuthenticatedWalletSession<T>(
     }
 }
 
+private func expectNoEmailSignInInProgress(_ fixture: MockWalletClientFixture) async {
+    await expectNoAuthenticatedWalletSession {
+        try await fixture.client.completeEmailAuth(code: "123456")
+    }
+}
+
 private func isTransactionError(_ error: (any Error)?, _ expected: TransactionError) -> Bool {
     guard let transactionError = error as? TransactionError else {
         return false
@@ -3065,6 +3084,8 @@ struct MockWalletClientFixture {
     let projectId: String
     let oidcRedirectAuthStore: InMemoryOIDCRedirectAuthStore
     let indexerBackend: MockIndexerBackend
+    /// While set, work the client asks to run in the foreground is held and dropped.
+    let holdsSessionRead: LockedBox<Bool>
 
     func storedCredentials() throws -> StorableCredentials? {
         guard let json = try keychain.string(
@@ -3086,20 +3107,52 @@ let testEnvironment = OMSWalletEnvironment(
 /// need a valid cap to restore.
 let testExpiryBounds = SessionExpiryBounds(ceilingEpochSeconds: 4_102_444_800)!
 
-/// Seeds an active wallet session directly, without going through an auth flow.
-func activateTestSession(
+/// Stores `record` and restores it, as a launch of the app does, but holds the expiry read a
+/// restore asks for: the session is active and its expiry has not been read yet.
+func seedSession(_ fixture: MockWalletClientFixture, record: StorableCredentials) throws {
+    _ = try fixture.keychain.set(
+        record.jsonString(),
+        forKey: Constants.credentialsStorageKey(environment: fixture.environment, scope: fixture.projectId)
+    )
+    fixture.holdsSessionRead.withValue { $0 = true }
+    defer { fixture.holdsSessionRead.withValue { $0 = false } }
+    fixture.client.restoreStoredWalletSession()
+    try #require(fixture.client.walletId == record.wallet.id, "The stored session was not restored")
+}
+
+/// Seeds an active email session on `wallet`, signed by the fixture's key.
+func seedSession(
     _ fixture: MockWalletClientFixture,
     wallet: Wallet,
     expiresAt: String = "2099-01-01T00:00:00Z"
-) {
-    fixture.client.activeWallet = wallet
-    fixture.client.sessionExpiresAt = expiresAt
-    fixture.client.sessionAuth = .email(OMSWalletEmailSessionAuth(email: "user@example.com"))
-    fixture.client.withSessionLock {
-        fixture.client._sessionExpiryBounds = testExpiryBounds
-        // A real sign-in or restore records the credential the session signs with.
-        fixture.client._sessionSignerCredentialId = try? fixture.signer.credentialId()
-    }
+) throws {
+    try seedSession(fixture, record: StorableCredentials(
+        wallet: wallet,
+        signerCredentialId: try fixture.signer.credentialId(),
+        alg: fixture.signer.alg,
+        expiresAt: expiresAt,
+        auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+        expiryBounds: testExpiryBounds
+    ))
+}
+
+/// Makes `wallet` the session's active wallet while one of its requests is in flight, which a
+/// wallet activation cannot do at a chosen moment: its own request queues behind that one.
+func switchTestWallet(_ client: WalletClient, to wallet: Wallet) {
+    client.activeWallet = wallet
+}
+
+/// Starts an email sign-in as an app does, leaving the request it made out of the recorded ones.
+/// Its code completes against the challenge `challenge`.
+func startTestEmailSignIn(
+    _ fixture: MockWalletClientFixture,
+    lifetimeSeconds: UInt32 = 604_800,
+    isolation: isolated (any Actor)? = #isolation
+) async throws {
+    try fixture.transport.enqueueCommit(verifier: "verifier", challenge: "challenge")
+    try await fixture.client.startEmailAuth(email: "user@example.com", sessionLifetimeSeconds: lifetimeSeconds)
+    fixture.transport.forgetRequests()
+    fixture.signer.resetClearCallCount()
 }
 
 final class LockedBox<Value>: @unchecked Sendable {
@@ -3162,7 +3215,7 @@ func makeMockWalletClient(
         body()
         return {}
     },
-    sessionReadRetrySleep: @escaping @Sendable (TimeInterval) async -> Void = WalletClient.sleep,
+    sleep: @escaping @Sendable (TimeInterval) async -> Void = WalletClient.sleep,
     runWhenProtectedDataAvailable: @escaping (Bool, @escaping @Sendable () -> Void) -> ForegroundActivation.Cancel = { _, _ in
         {}
     },
@@ -3198,6 +3251,7 @@ func makeMockWalletClient(
         baseURL: environment.walletApiUrl,
         transport: transport
     )
+    let holdsSessionRead = LockedBox(false)
     let client = WalletClient(
         publishableKey: "test-publishable-key",
         projectId: projectId,
@@ -3209,19 +3263,18 @@ func makeMockWalletClient(
         oidcRedirectAuthStore: oidcRedirectAuthStoreOverride ?? oidcRedirectAuthStore,
         oidcNonceGenerator: oidcNonceGenerator,
         currentDate: currentDate,
-        runWhenActive: runWhenActive,
-        sessionReadRetrySleep: sessionReadRetrySleep,
+        runWhenActive: { (body: @escaping @Sendable () -> Void) -> ForegroundActivation.Cancel in
+            if holdsSessionRead.withValue({ $0 }) {
+                return {}
+            }
+            return runWhenActive(body)
+        },
+        sleep: sleep,
         runWhenProtectedDataAvailable: runWhenProtectedDataAvailable,
         walletImportClient: walletImportClient,
         authClient: authClient
     )
     client.executeResendDelay = { _ in }
-    client.verifier = "verifier"
-    client.challenge = "challenge"
-    client.pendingEmailAuth = PendingEmailAuth(
-        email: "user@example.com",
-        sessionLifetimeSeconds: 604_800
-    )
 
     return MockWalletClientFixture(
         client: client,
@@ -3232,7 +3285,8 @@ func makeMockWalletClient(
         environment: environment,
         projectId: projectId,
         oidcRedirectAuthStore: oidcRedirectAuthStore,
-        indexerBackend: indexerBackend
+        indexerBackend: indexerBackend,
+        holdsSessionRead: holdsSessionRead
     )
 }
 
@@ -3761,6 +3815,12 @@ final class MockCredentialSigner: CredentialSigner, @unchecked Sendable {
         return credentialAvailable
     }
 
+    func resetClearCallCount() {
+        lock.lock()
+        defer { lock.unlock() }
+        clearCalls = 0
+    }
+
     var clearCallCount: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -3863,6 +3923,7 @@ final class MockWaasTransport: WebRPCTransport, @unchecked Sendable {
     private var responses: [String: [MockWaasResponse]] = [:]
     private var recordedRequests: [RecordedWebRPCRequest] = []
     private var gates: [String: MockResponseGate] = [:]
+    private var nextGates: [String: MockResponseGate] = [:]
 
     func enqueue<T: Encodable>(_ response: T, for path: String) throws {
         let body = try WebRPCJSON.makeEncoder().encode(response)
@@ -3917,10 +3978,10 @@ final class MockWaasTransport: WebRPCTransport, @unchecked Sendable {
         responses[path, default: []].append(.httpError(statusCode: statusCode, body: body))
     }
 
-    private func gate(for path: String) -> MockResponseGate? {
+    private func takeGate(for path: String) -> MockResponseGate? {
         lock.lock()
         defer { lock.unlock() }
-        return gates[path]
+        return nextGates.removeValue(forKey: path) ?? gates[path]
     }
 
     /// Holds every response for `path` until the returned gate opens.
@@ -3929,6 +3990,15 @@ final class MockWaasTransport: WebRPCTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         gates[path] = gate
+        return gate
+    }
+
+    /// Holds the response to the next request for `path` until the returned gate opens.
+    func holdNextResponse(for path: String) -> MockResponseGate {
+        let gate = MockResponseGate()
+        lock.lock()
+        defer { lock.unlock() }
+        nextGates[path] = gate
         return gate
     }
 
@@ -3963,7 +4033,7 @@ final class MockWaasTransport: WebRPCTransport, @unchecked Sendable {
             path: path,
             body: body
         )
-        await gate(for: path)?.wait()
+        await takeGate(for: path)?.wait()
 
         switch response {
         case .success(let body):
@@ -4027,6 +4097,13 @@ final class MockWaasTransport: WebRPCTransport, @unchecked Sendable {
         return object
     }
 
+    /// Drops the record of the requests made so far.
+    func forgetRequests() {
+        lock.lock()
+        defer { lock.unlock() }
+        recordedRequests = []
+    }
+
     var totalRequestCount: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -4060,15 +4137,35 @@ final class MockResponseGate: @unchecked Sendable {
     private let lock = NSLock()
     private var isOpen = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var isReached = false
+    private var reachedWaiters: [CheckedContinuation<Void, Never>] = []
 
     func wait() async {
         await withCheckedContinuation { continuation in
             lock.lock()
+            isReached = true
+            let reached = reachedWaiters
+            reachedWaiters = []
             if isOpen {
                 lock.unlock()
                 continuation.resume()
             } else {
                 waiters.append(continuation)
+                lock.unlock()
+            }
+            reached.forEach { $0.resume() }
+        }
+    }
+
+    /// Returns once a request is held here.
+    func waitForRequest() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if isReached {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                reachedWaiters.append(continuation)
                 lock.unlock()
             }
         }

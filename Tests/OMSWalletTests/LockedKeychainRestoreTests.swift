@@ -137,11 +137,6 @@ private func launch(
     )
 }
 
-/// The client's restored wallet without the retry a public `activeWallet` read makes.
-private func restoredWallet(_ client: WalletClient) -> Wallet? {
-    client.withSessionLock { client._activeWallet }
-}
-
 @Test @MainActor func TestLockedLaunchRestoresTheSameClientOnceProtectedDataIsAvailable() async throws {
     let launched = try launch { transport in
         try transport.enqueue(credentialResponse(expiresAt: "2099-01-01T00:00:00Z"), for: WaasAPI.GetCredential.urlPath)
@@ -149,7 +144,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     defer { launched.observation.cancel() }
 
     // Locked: nothing restored, nothing reported, and one wait registered.
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(launched.changes.withValue { $0.map(\.name) } == [])
     #expect(launched.trigger.immediateChecks == [true])
 
@@ -176,7 +171,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
 
     // A hint while still locked: the retry fails and waits again, without an immediate recheck.
     launched.trigger.fire()
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(launched.trigger.immediateChecks == [true, false])
     #expect(launched.trigger.pendingCount == 1)
 
@@ -186,7 +181,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     launched.trigger.fire()
     launched.fixture.client.retryDeferredRestore()
 
-    #expect(restoredWallet(launched.fixture.client)?.id == wallet.id)
+    #expect(launched.fixture.client.walletId == wallet.id)
     let credentialReads = { launched.fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) }
     for _ in 0..<40 where credentialReads() == 0 {
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -221,7 +216,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     #expect(launched.trigger.pendingCount == 0)
     launched.trigger.fire()
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(try launched.storedRecord == nil)
 }
 
@@ -230,12 +225,19 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     let launched = try launch()
     defer { launched.observation.cancel() }
     launched.unlock()
-    let staleRevision = launched.fixture.client.withSessionLock { launched.fixture.client._sessionRevision }
-    launched.fixture.client.withSessionLock { launched.fixture.client._sessionRevision += 1 }
+    let staleRevision = launched.fixture.client.sessionRevisionSnapshot()
+    let record = try #require(try launched.storedRecord)
+    try launched.fixture.client.signOut()
+    // A record is there again, as after another sign-in.
+    try launched.keychain.set(record.jsonString(), forKey: Constants.credentialsStorageKey(
+        environment: launched.fixture.environment,
+        scope: launched.fixture.projectId
+    ))
+    launched.signer.resetClearCallCount()
 
     launched.fixture.client.restoreStoredWalletSession(expectedRevision: staleRevision)
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(try launched.storedRecord != nil)
     #expect(launched.signer.clearCallCount == 0)
 }
@@ -244,7 +246,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     let launched = try launch(lockRecord: false, lockKey: false, storeSession: false)
     defer { launched.observation.cancel() }
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(launched.trigger.immediateChecks.isEmpty)
 }
 
@@ -261,7 +263,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     }
     defer { launched.observation.cancel() }
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(launched.changes.withValue { $0.map(\.name) } == [])
     #expect(launched.signer.clearCallCount == 0)
     #expect(try launched.storedRecord != nil)
@@ -269,7 +271,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     launched.unlock()
     launched.trigger.fire()
 
-    #expect(restoredWallet(launched.fixture.client)?.id == wallet.id)
+    #expect(launched.fixture.client.walletId == wallet.id)
     try await waitForSessionExpiry(launched.fixture.client, "2026-01-11T04:00:00.000Z")
     // Restored once readable, then the restore read moved its expiry; never expired.
     try await waitForChanges(launched, ["restored", "expiryUpdated"])
@@ -299,12 +301,12 @@ private func waitForSessionExpiry(_ client: WalletClient, _ expiresAt: String) a
     }
     defer { launched.observation.cancel() }
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(try launched.storedRecord != nil)
     #expect(launched.trigger.immediateChecks == [true])
 
     launched.unlock()
     launched.trigger.fire()
 
-    #expect(restoredWallet(launched.fixture.client)?.id == wallet.id)
+    #expect(launched.fixture.client.walletId == wallet.id)
 }

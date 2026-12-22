@@ -107,7 +107,7 @@ public final class WalletClient: @unchecked Sendable {
     /// Runs the session read once the app is in the foreground (`ForegroundActivation`).
     let runWhenActive: (@escaping @Sendable () -> Void) -> ForegroundActivation.Cancel
     /// Waits before retrying a session read that could not reach the wallet API.
-    let sessionReadRetrySleep: @Sendable (TimeInterval) async -> Void
+    let sleep: @Sendable (TimeInterval) async -> Void
     /// Runs a deferred keychain restore once protected data may be readable
     /// (`ForegroundActivation.runWhenProtectedDataAvailable`); the flag allows an immediate check.
     let runWhenProtectedDataAvailable: (Bool, @escaping @Sendable () -> Void) -> ForegroundActivation.Cancel
@@ -186,8 +186,6 @@ public final class WalletClient: @unchecked Sendable {
     /// The active session's lifetime cap from its sign-in, or `nil` when unknown (a sign-in whose
     /// credential expiry was not after its send).
     var _sessionExpiryBounds: SessionExpiryBounds?
-    /// When the scheduled expiry timer fires.
-    var _sessionExpiryTimerFireDate: Date?
     /// The last session revision ended because WaaS rejected its credential.
     var _serverRejectedSessionRevision: UInt64?
     /// The signer credential the active wallet session was signed in with, or `nil` without one.
@@ -332,7 +330,7 @@ public final class WalletClient: @unchecked Sendable {
         self.oidcNonceGenerator = OIDCRedirectAuth.generateNonce
         self.currentDate = Date.init
         self.runWhenActive = ForegroundActivation.runWhenActive
-        self.sessionReadRetrySleep = WalletClient.sleep
+        self.sleep = WalletClient.sleep
         self.runWhenProtectedDataAvailable = ForegroundActivation.runWhenProtectedDataAvailable
         let makeSignedClient: (any CredentialSigner) -> WaasClient = { signer in
             Self.makeSignedClient(
@@ -390,7 +388,7 @@ public final class WalletClient: @unchecked Sendable {
         signedClientFactory: ((any CredentialSigner) -> WaasClient)? = nil,
         currentDate: @escaping () -> Date = Date.init,
         runWhenActive: @escaping (@escaping @Sendable () -> Void) -> ForegroundActivation.Cancel = ForegroundActivation.runWhenActive,
-        sessionReadRetrySleep: @escaping @Sendable (TimeInterval) async -> Void = WalletClient.sleep,
+        sleep: @escaping @Sendable (TimeInterval) async -> Void = WalletClient.sleep,
         runWhenProtectedDataAvailable: @escaping (Bool, @escaping @Sendable () -> Void) -> ForegroundActivation.Cancel =
             ForegroundActivation.runWhenProtectedDataAvailable,
         walletImportClient: WaasClient? = nil,
@@ -409,7 +407,7 @@ public final class WalletClient: @unchecked Sendable {
         self.oidcNonceGenerator = oidcNonceGenerator
         self.currentDate = currentDate
         self.runWhenActive = runWhenActive
-        self.sessionReadRetrySleep = sessionReadRetrySleep
+        self.sleep = sleep
         self.runWhenProtectedDataAvailable = runWhenProtectedDataAvailable
         let makeSignedClient = signedClientFactory ?? { _ in signedClient }
         self.signedClientFactory = makeSignedClient

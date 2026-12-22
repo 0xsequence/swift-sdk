@@ -121,8 +121,8 @@ enum SignatureVerificationMethod: CaseIterable, CustomTestStringConvertible {
     }
 }
 
-private func activate(_ fixture: MockWalletClientFixture, type: WalletType, address: String) {
-    activateTestSession(fixture, wallet: Wallet(id: "wallet-active", type: type, address: address, keyOrigin: .enclave))
+private func activate(_ fixture: MockWalletClientFixture, type: WalletType, address: String) throws {
+    try seedSession(fixture, wallet: Wallet(id: "wallet-active", type: type, address: address, keyOrigin: .enclave))
 }
 
 @Test(arguments: SignatureVerificationMethod.allCases, [true, false])
@@ -144,7 +144,7 @@ func TestSignatureVerificationWithAddressWorksWhileSignedOut(
 func TestSignatureVerificationWithAddressIgnoresActiveWalletType(_ method: SignatureVerificationMethod) async throws {
     let fixture = makeMockWalletClient()
     let otherType: WalletType = method.walletType == .solana ? .tron : .solana
-    activate(fixture, type: otherType, address: otherType == .solana ? solanaAddress : tronAddress)
+    try activate(fixture, type: otherType, address: otherType == .solana ? solanaAddress : tronAddress)
     try method.enqueueValidResponse(fixture.transport)
 
     _ = try await method.call(fixture.client, walletAddress: method.address)
@@ -156,7 +156,7 @@ func TestSignatureVerificationWithAddressIgnoresActiveWalletType(_ method: Signa
 @Test(arguments: SignatureVerificationMethod.allCases)
 func TestSignatureVerificationWithoutAddressUsesActiveWalletAddress(_ method: SignatureVerificationMethod) async throws {
     let fixture = makeMockWalletClient()
-    activate(fixture, type: method.walletType, address: method.address)
+    try activate(fixture, type: method.walletType, address: method.address)
     try method.enqueueValidResponse(fixture.transport)
 
     let isValid = try await method.call(fixture.client, walletAddress: nil)
@@ -186,7 +186,7 @@ func TestSignatureVerificationWithoutAddressRejectsMismatchedActiveWallet(
 ) async throws {
     let fixture = makeMockWalletClient()
     let otherType: WalletType = method.walletType == .ethereum ? .solana : .ethereum
-    activate(fixture, type: otherType, address: otherType == .ethereum ? ethereumAddress : solanaAddress)
+    try activate(fixture, type: otherType, address: otherType == .ethereum ? ethereumAddress : solanaAddress)
 
     do {
         _ = try await method.call(fixture.client, walletAddress: nil)
@@ -204,7 +204,7 @@ func TestSignatureVerificationRejectsBlankAddress(
     walletAddress: String
 ) async throws {
     let fixture = makeMockWalletClient()
-    activate(fixture, type: method.walletType, address: method.address)
+    try activate(fixture, type: method.walletType, address: method.address)
     try method.enqueueValidResponse(fixture.transport)
 
     do {
@@ -224,7 +224,7 @@ private func sendTypedData(_ typedData: JSONValue) async throws -> [Any] {
     var sent: [Any] = []
     for (type, address) in [(WalletType.ethereum, ethereumAddress), (WalletType.tron, tronAddress)] {
         let fixture = makeMockWalletClient()
-        activate(fixture, type: type, address: address)
+        try activate(fixture, type: type, address: address)
         try fixture.transport.enqueue(SignTypedDataResponse(signature: "0xsig"), for: WaasAPI.SignTypedData.urlPath)
         try fixture.transport.enqueue(
             IsValidTypedDataSignatureResponse(isValid: true),
@@ -277,7 +277,7 @@ func TestTypedDataWithANumberThatMayHaveBeenRoundedIsNotSent(literal: String) as
         from: Data(#"{"message":{"amount":[\#(literal)]}}"#.utf8)
     )
     let fixture = makeMockWalletClient()
-    activate(fixture, type: .ethereum, address: ethereumAddress)
+    try activate(fixture, type: .ethereum, address: ethereumAddress)
 
     for typedData in [decoded, .object(["amount": .number(1e20)]), .number(.infinity)] {
         do {

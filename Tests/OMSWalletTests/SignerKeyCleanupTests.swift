@@ -69,14 +69,14 @@ private struct SharedTag {
 
 @Test @MainActor func TestServerRejectedCredentialKeepsAKeyAnotherProcessStored() async throws {
     let fixture = makeMockWalletClient()
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
     )
     var changes: [OMSWalletSessionChangeEvent] = []
     let observation = fixture.client.addSessionChangeObserver { changes.append($0) }
     defer { observation.cancel() }
-    let revision = fixture.client.withSessionLock { fixture.client._sessionRevision }
+    let revision = fixture.client.sessionRevisionSnapshot()
 
     // While this session's request was in flight, another process signed in with a new key.
     fixture.signer.replaceKey(credentialId: "0xnewer-sign-in")

@@ -85,7 +85,7 @@ private func sessionTransport(
 @Test func TestExecuteThatFailedBeforeSendingIsRequestFailure() async throws {
     // Nothing reached WaaS, so the transaction is not unconfirmed and has no `txnId` to check.
     let fixture = makeMockWalletClient()
-    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     try fixture.transport.enqueue(
         sponsoredPrepareResponse("txn-unsent"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
@@ -332,6 +332,18 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     ])
     let signer = BlockingSigner(blockOn: "/Execute", blockSeconds: 1)
     let projectId = "prj_\(UUID().uuidString)"
+    let keychain = InMemoryKeychain()
+    try keychain.set(
+        StorableCredentials(
+            wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+            signerCredentialId: try signer.credentialId(),
+            alg: signer.alg,
+            expiresAt: "2099-01-01T00:00:00Z",
+            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+            expiryBounds: testExpiryBounds
+        ).jsonString(),
+        forKey: Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
+    )
     let client = WalletClient(
         publishableKey: "pk",
         projectId: projectId,
@@ -339,21 +351,21 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
         credentialSession: WalletCredentialSession(
             environment: testEnvironment,
             projectId: projectId,
-            keychain: InMemoryKeychain(),
+            keychain: keychain,
             signerFactory: { _, _, _ in signer },
             guestSignerFactory: { _, _, _ in MockCredentialSigner() }
         ),
         signedClient: WaasClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
-        publicClient: WaasPublicClient(baseURL: "https://\(host)", transport: MockWaasTransport())
+        publicClient: WaasPublicClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
+        runWhenActive: { _ in {} }
     )
+    // Setting the client applies the deadline to it.
     client.signedRequestDeadlineSeconds = 0.3
     client.signedClient = WaasClient(
         baseURL: "https://\(host)",
         transport: SignedWaasTransport(publishableKey: "pk", scope: projectId, signer: signer, session: CountingURLProtocol.session())
     )
-    client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
-    client.sessionExpiresAt = "2099-01-01T00:00:00Z"
-    client.sessionAuth = .email(OMSWalletEmailSessionAuth(email: "user@example.com"))
+    #expect(client.walletId == "wallet-main")
 
     do {
         _ = try await client.sendTransaction(

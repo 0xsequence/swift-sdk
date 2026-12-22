@@ -279,8 +279,6 @@ private func syntheticAttestationDocument(
         #expect(error.operation == .walletStartEmailAuth)
         #expect(error.errorDescription?.contains("version 1 is older than this request requires") == true)
     }
-    #expect(fixture.client.pendingEmailAuth == nil)
-    #expect(fixture.client.verifier.isEmpty)
     #expect(fixture.transport.requestCount(for: WaasAPI.CompleteAuth.urlPath) == 0)
 }
 
@@ -300,7 +298,7 @@ private func syntheticAttestationDocument(
         signer: signer,
         walletImportClient: WaasClient(baseURL: "https://wallet-import.test", transport: transport)
     )
-    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
     do {
         _ = try await fixture.client.getWalletImportRecipientKey(cipherSuite: .mlkem768X25519Sha256Aes256Gcm)
@@ -322,16 +320,17 @@ private func syntheticAttestationDocument(
         trustedPcr0s: Set([Version1AttestationURLProtocol.pcr0.map { String(format: "%02x", $0) }.joined()]),
         session: URLSession(configuration: configuration)
     )
+    // The sign-in starts as usual; only its completion is answered without a usable attestation.
+    let commits = MockWaasTransport()
+    try commits.enqueueCommit(verifier: "verifier", challenge: "challenge")
     let fixture = makeMockWalletClient(
         signer: signer,
-        authClient: WaasClient(baseURL: "https://wallet-auth.test", transport: transport)
+        authClient: WaasClient(
+            baseURL: "https://wallet-auth.test",
+            transport: RoutingTransport(paths: [WaasAPI.CompleteAuth.urlPath: transport], fallback: commits)
+        )
     )
-    fixture.client.verifier = "verifier"
-    fixture.client.challenge = "challenge"
-    fixture.client.pendingEmailAuth = PendingEmailAuth(
-        email: "user@example.com",
-        sessionLifetimeSeconds: WalletClient.defaultSessionLifetimeSeconds
-    )
+    try await fixture.client.startEmailAuth(email: "user@example.com")
 
     do {
         try await fixture.client.completeEmailAuth(code: "123456")
@@ -340,14 +339,21 @@ private func syntheticAttestationDocument(
         #expect(error.code == .attestationVerificationFailed)
         #expect(error.operation == .walletCompleteEmailAuth)
     }
-    #expect(fixture.client.pendingEmailAuth == nil)
-    #expect(fixture.client.verifier.isEmpty)
 
     do {
         try await fixture.client.completeEmailAuth(code: "123456")
         Issue.record("Expected the ended attempt to require a new sign-in")
     } catch let error as OMSWalletError {
         #expect(error.code == .sessionMissing)
+    }
+}
+
+private struct RoutingTransport: WebRPCTransport {
+    let paths: [String: any WebRPCTransport]
+    let fallback: any WebRPCTransport
+
+    func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
+        try await (paths[path] ?? fallback).post(baseURL: baseURL, path: path, body: body, headers: headers)
     }
 }
 

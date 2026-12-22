@@ -11,9 +11,9 @@ private let tronUsdt = "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf"
 private func makeActiveWalletFixture(
     type: WalletType = .tron,
     address: String = tronWalletAddress
-) -> MockWalletClientFixture {
+) throws -> MockWalletClientFixture {
     let fixture = makeMockWalletClient()
-    activateTestSession(fixture, wallet: Wallet(id: "wallet-id", type: type, address: address, keyOrigin: .enclave))
+    try seedSession(fixture, wallet: Wallet(id: "wallet-id", type: type, address: address, keyOrigin: .enclave))
     return fixture
 }
 
@@ -33,7 +33,7 @@ private func expectValidationError<T>(
 }
 
 @Test func TestTronSendTransactionOmitsDataForPlainTrxTransferInNativeMode() async throws {
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.transport.enqueue(sponsoredPrepareResponse("txn-trx"), for: WaasAPI.PrepareTronTransaction.urlPath)
     try fixture.transport.enqueue(ExecuteResponse(status: .pending), for: WaasAPI.Execute.urlPath)
     try fixture.transport.enqueue(
@@ -65,7 +65,7 @@ private func expectValidationError<T>(
 }
 
 @Test func TestTronSendTransactionForwardsEmptyDataAsPayableFallbackCall() async throws {
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.transport.enqueue(sponsoredPrepareResponse("txn-fallback"), for: WaasAPI.PrepareTronTransaction.urlPath)
     try fixture.transport.enqueue(ExecuteResponse(status: .pending), for: WaasAPI.Execute.urlPath)
 
@@ -91,7 +91,7 @@ private func expectValidationError<T>(
 }
 
 @Test func TestTronCallContractPreparesTrc20TransferThroughWalletServiceEncoder() async throws {
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.transport.enqueue(sponsoredPrepareResponse("txn-trc20"), for: WaasAPI.PrepareTronContractCall.urlPath)
     try fixture.transport.enqueue(ExecuteResponse(status: .pending), for: WaasAPI.Execute.urlPath)
 
@@ -124,7 +124,7 @@ private func expectValidationError<T>(
 
 @Test(arguments: ["transfer(address,uint256)", "transfer ", "", "1transfer", "trans-fer"])
 func TestContractCallsRejectNonBareMethodNamesBeforeAnyRequest(method: String) async throws {
-    let tron = makeActiveWalletFixture()
+    let tron = try makeActiveWalletFixture()
     await expectValidationError(.walletCallTronContract) {
         try await tron.client.callTronContract(
             network: .nile,
@@ -134,7 +134,7 @@ func TestContractCallsRejectNonBareMethodNamesBeforeAnyRequest(method: String) a
         )
     }
 
-    let ethereum = makeActiveWalletFixture(type: .ethereum, address: "0x9999999999999999999999999999999999999999")
+    let ethereum = try makeActiveWalletFixture(type: .ethereum, address: "0x9999999999999999999999999999999999999999")
     await expectValidationError(.walletCallContract) {
         try await ethereum.client.callContract(
             network: .polygon,
@@ -149,7 +149,7 @@ func TestContractCallsRejectNonBareMethodNamesBeforeAnyRequest(method: String) a
 }
 
 @Test func TestContractCallsAcceptBareMethodNames() async throws {
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     for method in ["transfer", "_mint", "balanceOf2"] {
         try fixture.transport.enqueue(sponsoredPrepareResponse("txn-\(method)"), for: WaasAPI.PrepareTronContractCall.urlPath)
         try fixture.transport.enqueue(ExecuteResponse(status: .pending), for: WaasAPI.Execute.urlPath)
@@ -164,7 +164,7 @@ func TestContractCallsRejectNonBareMethodNamesBeforeAnyRequest(method: String) a
 }
 
 @Test func TestTronSponsoredTransactionPassesEmptyFeeOptionsToSelector() async throws {
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.transport.enqueue(sponsoredPrepareResponse("txn-sponsored"), for: WaasAPI.PrepareTronTransaction.urlPath)
     try fixture.transport.enqueue(ExecuteResponse(status: .pending), for: WaasAPI.Execute.urlPath)
     let receivedOptions = LockedBox<[[FeeOptionWithBalance]]>([])
@@ -187,7 +187,7 @@ func TestContractCallsRejectNonBareMethodNamesBeforeAnyRequest(method: String) a
 }
 
 @Test func TestTronFirstAvailablePaysUnsponsoredFeeWithTrxBalance() async throws {
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.indexerBackend.setTronBalancesResponse(
         """
         {
@@ -255,7 +255,7 @@ func TestContractCallsRejectNonBareMethodNamesBeforeAnyRequest(method: String) a
 }
 
 @Test func TestTronFeeBalancesLookUpTrc20ByContractAddress() async throws {
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.indexerBackend.setTronBalancesResponse(
         """
         {
@@ -331,7 +331,7 @@ func TestContractCallsRejectNonBareMethodNamesBeforeAnyRequest(method: String) a
 }
 
 @Test func TestTronSignsMessagesAndTypedDataWithoutEvmNetwork() async throws {
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.transport.enqueue(SignMessageResponse(signature: "0xtron-signature"), for: WaasAPI.SignMessage.urlPath)
     try fixture.transport.enqueue(SignTypedDataResponse(signature: "0xtron-typed"), for: WaasAPI.SignTypedData.urlPath)
     let typedData: JSONValue = .object([
@@ -369,8 +369,8 @@ func TestContractCallsRejectNonBareMethodNamesBeforeAnyRequest(method: String) a
     (WalletType.ethereum, "0x9999999999999999999999999999999999999999"),
     (WalletType.solana, "4Nd1mYQbqjVU2aR7cJNPyqW9XjHnBYvWQd7ZxYxvT6uP")
 ])
-func TestTronOperationsRejectNonTronWalletsBeforeAnyRequest(type: WalletType, address: String) async {
-    let fixture = makeActiveWalletFixture(type: type, address: address)
+func TestTronOperationsRejectNonTronWalletsBeforeAnyRequest(type: WalletType, address: String) async throws {
+    let fixture = try makeActiveWalletFixture(type: type, address: address)
 
     await expectValidationError(.walletSendTronTransaction) {
         try await fixture.client.sendTronTransaction(network: .nile, to: tronRecipient, value: "1")
@@ -387,9 +387,9 @@ func TestTronOperationsRejectNonTronWalletsBeforeAnyRequest(type: WalletType, ad
     #expect(fixture.transport.totalRequestCount == 0)
 }
 
-@Test func TestEvmSolanaAndSmartSessionOperationsRejectTronWalletsBeforeAnyRequest() async {
+@Test func TestEvmSolanaAndSmartSessionOperationsRejectTronWalletsBeforeAnyRequest() async throws {
     // A Tron address in hex form passes an address-shape check; the guard must use the stored type.
-    let fixture = makeActiveWalletFixture(type: .tron, address: tronWalletHex)
+    let fixture = try makeActiveWalletFixture(type: .tron, address: tronWalletHex)
 
     await expectValidationError(.walletSendTransaction) {
         try await fixture.client.sendTransaction(network: .polygon, to: tronWalletHex, value: "1")
@@ -421,7 +421,7 @@ func TestTronOperationsRejectNonTronWalletsBeforeAnyRequest(type: WalletType, ad
 }
 
 @Test func TestCreateWalletActivatesTronWalletThroughTronNetworkFamily() async throws {
-    let fixture = makeActiveWalletFixture(type: .ethereum, address: "0x9999999999999999999999999999999999999999")
+    let fixture = try makeActiveWalletFixture(type: .ethereum, address: "0x9999999999999999999999999999999999999999")
     try fixture.transport.enqueue(
         CreateWalletResponse(
             wallet: WaasWallet(id: "wallet-tron", networkFamily: .tron, keyOrigin: .enclave, address: tronWalletAddress)
@@ -446,9 +446,7 @@ func TestTronOperationsRejectNonTronWalletsBeforeAnyRequest(type: WalletType, ad
     let fixture = makeMockWalletClient(
         walletImportClient: WaasClient(baseURL: "https://wallet-import.test", transport: importTransport)
     )
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
-    fixture.client.sessionExpiresAt = "2099-01-01T00:00:00Z"
-    fixture.client.sessionAuth = .email(OMSWalletEmailSessionAuth(email: "user@example.com"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     // The host runs macOS 26 or later, so the SDK seals with X-Wing.
     let recipient = try XWingMLKEM768X25519.PrivateKey()
     try importTransport.enqueue(
@@ -502,7 +500,7 @@ func TestTronExecuteRefusedWhileRepricingIsRequestFailure(
 ) async throws {
     // Tron's Execute raises these while pricing the transaction again, before claiming it as
     // pending or broadcasting it, so the write is not unconfirmed.
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.transport.enqueue(sponsoredPrepareResponse("txn-refused"), for: WaasAPI.PrepareTronTransaction.urlPath)
     fixture.transport.enqueueRawHTTPError(
         statusCode: 400,
@@ -523,7 +521,7 @@ func TestTronExecuteRefusedWhileRepricingIsRequestFailure(
 
 @Test func TestTronExecuteExpiredStaysUnconfirmed() async throws {
     // `TransactionExpired` can mean an earlier Execute already claimed and broadcast it.
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.transport.enqueue(sponsoredPrepareResponse("txn-claimed"), for: WaasAPI.PrepareTronTransaction.urlPath)
     fixture.transport.enqueueRawHTTPError(
         statusCode: 400,
@@ -542,7 +540,7 @@ func TestTronExecuteRefusedWhileRepricingIsRequestFailure(
 
 @Test func TestEvmExecuteInvalidRequestIsRequestFailure() async throws {
     // WaaS v1.3.0 validates every Execute before submission, so `InvalidRequest` sent nothing.
-    let fixture = makeActiveWalletFixture(type: .ethereum, address: "0x1111111111111111111111111111111111111111")
+    let fixture = try makeActiveWalletFixture(type: .ethereum, address: "0x1111111111111111111111111111111111111111")
     try fixture.transport.enqueue(sponsoredPrepareResponse("txn-evm"), for: WaasAPI.PrepareEthereumTransaction.urlPath)
     fixture.transport.enqueueRawHTTPError(
         statusCode: 400,
@@ -574,7 +572,7 @@ func TestTronExecuteRefusedWhileRepricingIsRequestFailure(
             maxBurn: maxBurn
         )
     }
-    let fixture = makeActiveWalletFixture()
+    let fixture = try makeActiveWalletFixture()
     try fixture.transport.enqueue(prepared("txn-capped", maxBurn: "900000"), for: WaasAPI.PrepareTronTransaction.urlPath)
     try fixture.transport.enqueue(ExecuteResponse(status: .pending), for: WaasAPI.Execute.urlPath)
 

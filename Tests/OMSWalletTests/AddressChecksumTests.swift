@@ -58,7 +58,7 @@ private func expectChecksumRefusal(
 
 @Test func TestSendTransactionRefusesAWrongAddressChecksum() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet(goodAddress)
+    try seedSession(fixture, wallet: activeTestWallet(goodAddress))
 
     await expectChecksumRefusal("to", operation: .walletSendTransaction) {
         _ = try await fixture.client.sendTransaction(network: .amoy, to: badAddress, value: "1")
@@ -74,7 +74,7 @@ private func expectChecksumRefusal(
 
 @Test func TestCallContractRefusesAWrongAddressChecksum() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet(goodAddress)
+    try seedSession(fixture, wallet: activeTestWallet(goodAddress))
     func address(_ value: String) -> JSONValue {
         .object(["type": .string("address"), "value": .string(value)])
     }
@@ -112,7 +112,7 @@ private func expectChecksumRefusal(
 
 @Test func TestAuthorizeRemoteAccessRefusesAWrongAddressChecksum() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet(goodAddress)
+    try seedSession(fixture, wallet: activeTestWallet(goodAddress))
     let cases: [(grant: SmartSessionGrant, field: String)] = [
         (.nativeTransfer(to: [goodAddress, badAddress], limit: "1"), "grants[1].to[1]"),
         (.erc20Transfer(token: badAddress, limit: "1"), "grants[1].token"),
