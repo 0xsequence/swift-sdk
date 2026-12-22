@@ -159,3 +159,38 @@ func TestSignInWhoseKeyIsReplacedDuringCompleteAuthKeepsTheNewerKey(_ method: Re
     #expect(signer.hasStoredCredential)
     #expect(fixture.transport.requestCount(for: WaasAPI.UseWallet.urlPath) == 0)
 }
+
+enum SignInMethod: CaseIterable {
+    case email, idToken, redirect, guest
+}
+
+@Test(arguments: SignInMethod.allCases)
+func TestSignInOvertakenAsItStartsFails(_ method: SignInMethod) async throws {
+    let fixture = makeMockWalletClient()
+    let client = fixture.client
+    try fixture.transport.enqueueCommit(verifier: "verifier", challenge: "challenge")
+    try fixture.transport.enqueueSignIn(newerWallet)
+    // Another start signs out before this one has noted which sign-in it is.
+    fixture.oidcRedirectAuthStore.onNextClear = { try? client.signOut() }
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        switch method {
+        case .email:
+            try await client.startEmailAuth(email: "user@example.com")
+        case .idToken:
+            try await signInWithIdToken(client)
+        case .redirect:
+            _ = try await client.startOIDCRedirectAuth(
+                provider: OMSRelayOIDCProviders.google, omsRelayReturnURI: "myapp://auth/callback"
+            )
+        case .guest:
+            try await client.signInAsGuest()
+        }
+    }
+
+    #expect(error?.code == .sessionMissing)
+    #expect(client.session == nil)
+    #expect(try fixture.storedCredentials() == nil)
+    #expect(fixture.oidcRedirectAuthStore.pending == nil)
+    await #expect(throws: OMSWalletError.self) { try await client.completeEmailAuth(code: "123456") }
+}

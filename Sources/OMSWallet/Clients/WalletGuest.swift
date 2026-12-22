@@ -22,10 +22,10 @@ extension WalletClient {
     @discardableResult
     public func signInAsGuest(walletType: WalletType = WalletType.ethereum) async throws -> WalletActivationResult {
         try await runOMSWalletOperation(.walletSignInAsGuest) {
-            try clearSession(clearOidcRedirectAuth: true)
-            let revision = withSessionLock { () -> UInt64 in
+            let revision = try beginSignIn()
+            try withSessionLock {
+                try requireCurrentSessionRevisionLocked(revision)
                 credentialSession.useSlot(.guest)
-                return _sessionRevision
             }
             do {
                 let record: WalletCredentialSession.GuestRecord?

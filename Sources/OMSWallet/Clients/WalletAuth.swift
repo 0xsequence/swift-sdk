@@ -20,8 +20,7 @@ extension WalletClient {
     ) async throws {
         try await runOMSWalletOperation(.walletStartEmailAuth) {
             let validatedSessionLifetimeSeconds = try requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
-            try signOut()
-            let authRevision = sessionRevisionSnapshot()
+            let authRevision = try runOMSWalletOperation(.walletSignOut) { try beginSignIn() }
 
             do {
                 let params = CommitVerifierRequest(
@@ -120,8 +119,7 @@ extension WalletClient {
     ) async throws -> CompleteAuthResult {
         try await runOMSWalletOperation(.walletSignInWithOidcIdToken) {
             let validatedSessionLifetimeSeconds = try requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
-            try clearSession(clearOidcRedirectAuth: true)
-            let authRevision = sessionRevisionSnapshot()
+            let authRevision = try beginSignIn()
 
             do {
                 let expiresAt = try OidcIdToken.expiresAtEpochSeconds(idToken)
@@ -256,10 +254,7 @@ extension WalletClient {
         let requestedSessionLifetimeSeconds = try sessionLifetimeSeconds.map(requireWaasSessionLifetimeSeconds)
         let isLink = linkWalletIds != nil
         let previousSessionEmail = isLink ? nil : reauthenticationSessionEmail()
-        if !isLink {
-            try clearSession(clearOidcRedirectAuth: true)
-        }
-        let authRevision = sessionRevisionSnapshot()
+        let authRevision = try isLink ? sessionRevisionSnapshot() : beginSignIn()
         var pendingAuth: PendingOIDCRedirectAuth?
 
         do {

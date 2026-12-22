@@ -3735,6 +3735,13 @@ final class InMemoryKeychain: KeychainManaging {
 final class InMemoryOIDCRedirectAuthStore: OIDCRedirectAuthStore, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var pending: PendingOIDCRedirectAuth?
+    private var clearHook: (@Sendable () -> Void)?
+
+    /// Run once, by the next `clear()`, which a sign-out calls last.
+    var onNextClear: (@Sendable () -> Void)? {
+        get { lock.withLock { clearHook } }
+        set { lock.withLock { clearHook = newValue } }
+    }
 
     func load() throws -> PendingOIDCRedirectAuth? {
         lock.lock()
@@ -3749,9 +3756,12 @@ final class InMemoryOIDCRedirectAuthStore: OIDCRedirectAuthStore, @unchecked Sen
     }
 
     func clear() throws {
-        lock.lock()
-        defer { lock.unlock() }
-        pending = nil
+        let hook = lock.withLock {
+            pending = nil
+            defer { clearHook = nil }
+            return clearHook
+        }
+        hook?()
     }
 }
 

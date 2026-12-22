@@ -880,17 +880,27 @@ extension WalletClient {
         }
     }
 
+    /// Signs out and returns the revision of the sign-in that starts now, read in the same step, so
+    /// that only one of two overlapping starts is current.
+    func beginSignIn() throws -> UInt64 {
+        guard let revision = try clearSession(clearOidcRedirectAuth: true) else {
+            throw OMSWalletError.sessionMissing()
+        }
+        return revision
+    }
+
+    /// Returns the revision it left, or `nil` when `requiredSessionRevision` is no longer current.
     @discardableResult
     func clearSession(
         clearOidcRedirectAuth: Bool,
         requiredSessionRevision: UInt64? = nil
-    ) throws -> Bool {
+    ) throws -> UInt64? {
         let clearState = {
             do {
-                return try self.withSessionLock {
+                return try self.withSessionLock { () -> UInt64? in
                     if let requiredSessionRevision,
                        self._sessionRevision != requiredSessionRevision {
-                        return false
+                        return nil
                     }
                     // The guest key outlives a guest session: it is the guest's only way back in.
                     // Once the guest was upgraded it is an ordinary session key, and goes with it.
@@ -926,7 +936,7 @@ extension WalletClient {
                     self.sessionExpiresAt = nil
                     self.sessionAuth = nil
                     self.publishSessionChangeLocked(.signedOut)
-                    return true
+                    return self._sessionRevision
                 }
             } catch {
                 throw OMSWalletError.storageError(
@@ -939,8 +949,8 @@ extension WalletClient {
             return try clearState()
         }
         return try withOIDCRedirectAuthProjectLock {
-            guard try clearState() else {
-                return false
+            guard let revision = try clearState() else {
+                return nil
             }
             do {
                 try oidcRedirectAuthStore.clear()
@@ -950,7 +960,7 @@ extension WalletClient {
                     underlyingError: error
                 )
             }
-            return true
+            return revision
         }
     }
 
