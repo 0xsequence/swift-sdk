@@ -35,8 +35,9 @@ extension WalletClient {
                 } catch {
                     throw OMSWalletError.storageError(message: "Guest account read failed.", underlyingError: error)
                 }
-                let (commitment, committedWith) = try await commitSignInVerifier(Self.deviceCommitRequest, in: signIn)
-                signerCredentialId = committedWith
+                let (commitment, committedWith) = try await commitSignInVerifier(
+                    Self.deviceCommitRequest, in: signIn, keyInUse: &signerCredentialId
+                )
                 let (response, expiryBounds) = try await completeDeviceAuth(verifier: commitment.verifier)
                 try recordAuthentication(
                     response,

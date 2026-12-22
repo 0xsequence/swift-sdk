@@ -22,6 +22,8 @@ extension WalletClient {
             let validatedSessionLifetimeSeconds = try requireWaasSessionLifetimeSeconds(sessionLifetimeSeconds)
             let signIn = try runOMSWalletOperation(.walletSignOut) { try beginSignIn() }
 
+            var signerCredentialId: String?
+
             do {
                 let params = CommitVerifierRequest(
                     identityType: IdentityType.email,
@@ -30,7 +32,9 @@ extension WalletClient {
                     handle: email
                 )
 
-                let (response, signerCredentialId) = try await commitSignInVerifier(params, in: signIn)
+                let (response, committedWith) = try await commitSignInVerifier(
+                    params, in: signIn, keyInUse: &signerCredentialId
+                )
                 try withSessionLock {
                     try requireCurrentSession(signIn)
                     signIn.phase = .signingIn(PendingEmailAuth(
@@ -38,11 +42,11 @@ extension WalletClient {
                         challenge: response.challenge,
                         email: email,
                         sessionLifetimeSeconds: validatedSessionLifetimeSeconds,
-                        signerCredentialId: signerCredentialId
+                        signerCredentialId: committedWith
                     ))
                 }
             } catch {
-                abandonSignIn(signIn, signedWith: nil)
+                abandonSignIn(signIn, signedWith: signerCredentialId)
                 throw error
             }
         }
@@ -128,11 +132,11 @@ extension WalletClient {
 
             do {
                 let expiresAt = try OidcIdToken.expiresAtEpochSeconds(idToken)
-                let (commitment, committedWith) = try await commitSignInVerifier(
+                let (commitment, _) = try await commitSignInVerifier(
                     idTokenCommitRequest(idToken, issuer: issuer, audience: audience, expiresAt: expiresAt),
-                    in: signIn
+                    in: signIn,
+                    keyInUse: &signerCredentialId
                 )
-                signerCredentialId = committedWith
                 let (auth, expiryBounds) = try await sendCompleteAuth(
                     CompleteAuthRequest(
                         identityType: .oidc,
@@ -204,18 +208,27 @@ extension WalletClient {
         return value
     }
 
-    /// A sign-in's first request, which creates the signing key when there is none. Also returns
-    /// the key the sign-in goes on with; a sign-in superseded meanwhile stops here.
+    /// A sign-in's first request, which creates the signing key when there is none. Also returns the
+    /// key the sign-in goes on with, which `keyInUse` names even when the request fails, so that a
+    /// failed sign-in deletes only its own. A sign-in superseded meanwhile stops here.
     func commitSignInVerifier(
         _ request: CommitVerifierRequest,
-        in session: SessionState
+        in session: SessionState,
+        keyInUse: inout String?
     ) async throws -> (CommitVerifierResponse, signerCredentialId: String) {
+        keyInUse = try withSessionLock {
+            try requireCurrentSession(session)
+            // A key that cannot be created is left for signing to report.
+            return try? signer.credentialId()
+        }
         let response = try await SignedRequestAttempt.$createsKey.withValue(true) {
             try await authClient.commitVerifier(request)
         }
         return try withSessionLock {
             try requireCurrentSession(session)
-            return (response, try signer.credentialId())
+            let signerCredentialId = try keyInUse ?? signer.credentialId()
+            keyInUse = signerCredentialId
+            return (response, signerCredentialId)
         }
     }
 

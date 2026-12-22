@@ -115,11 +115,7 @@ final class WalletCredentialSession: @unchecked Sendable {
                 }
                 guard try record.alg == signer.alg
                     && signer.credentialId().lowercased() == record.signerCredentialId.lowercased() else {
-                    // A guest key that does not match the record is a newer guest's: it is never
-                    // deleted.
-                    if record.slot == .main {
-                        try signer.clear()
-                    }
+                    // The key is another sign-in's, so only the record goes.
                     try keychain.delete(forKey: credentialsStorageKey)
                     return .absent
                 }
@@ -188,20 +184,16 @@ final class WalletCredentialSession: @unchecked Sendable {
     }
 
     /// Deletes what a failed sign-in left: the stored session and, unless it is a guest's, the key
-    /// `credentialId` it went on with (the main key when it failed before it had one). A session
-    /// another sign-in sharing the keychain stored since stays, as does a key that replaced it.
+    /// `credentialId` it went on with (`nil` when it never had one). A session another sign-in
+    /// sharing the keychain stored since stays, as does a key that replaced it.
     func discardSignIn(signedWith credentialId: String?, slot: SignerSlot) throws {
         try withLock {
             if let stored = try record(),
                stored.signerCredentialId.lowercased() != credentialId?.lowercased() {
                 return
             }
-            if slot == .main {
-                if let credentialId {
-                    try mainSigner.clear(ifCredentialId: credentialId)
-                } else {
-                    try mainSigner.clear()
-                }
+            if slot == .main, let credentialId {
+                try mainSigner.clear(ifCredentialId: credentialId)
             }
             try keychain.delete(forKey: credentialsStorageKey)
         }

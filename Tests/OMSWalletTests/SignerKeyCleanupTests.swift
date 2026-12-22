@@ -166,3 +166,23 @@ func TestSignInElsewhereDuringARequestKeepsItsStoredSession(_ request: RequestIn
     #expect(fixture.client.session == nil)
     #expect(fixture.signer.clearCallCount == 0)
 }
+
+@Test func TestRestoreDiscardsARecordWhoseKeyWasReplacedAndKeepsTheKey() throws {
+    let signer = MockCredentialSigner()
+    let fixture = makeMockWalletClient(
+        signer: signer,
+        storedCredentials: StorableCredentials(
+            wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-older"),
+            signerCredentialId: "0xolder-sign-in",
+            alg: signer.alg,
+            expiresAt: "2099-01-01T00:00:00Z",
+            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+            expiryBounds: testExpiryBounds
+        )
+    )
+
+    #expect(fixture.client.session == nil)
+    #expect(try fixture.storedCredentials() == nil)
+    #expect(signer.hasStoredCredential)
+    #expect(signer.clearCallCount == 0)
+}

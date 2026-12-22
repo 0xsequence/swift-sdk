@@ -17,6 +17,7 @@ private struct Aftermath: Equatable {
     var keepsRecord: Bool
     var keepsMainKey: Bool
     var keepsGuestKey: Bool
+    var keepsPendingRedirect: Bool
     var event: String
 }
 
@@ -24,18 +25,31 @@ private func expectedAftermath(_ kind: SessionKind, _ ending: SessionEnding) -> 
     switch ending {
     case .signOut:
         // The guest key is a guest's only way back to its wallet; once upgraded it goes too.
-        return Aftermath(keepsRecord: false, keepsMainKey: false, keepsGuestKey: kind != .upgradedGuest, event: "signedOut")
+        return Aftermath(
+            keepsRecord: false,
+            keepsMainKey: false,
+            keepsGuestKey: kind != .upgradedGuest,
+            keepsPendingRedirect: false,
+            event: "signedOut"
+        )
     case .expiry, .serverRejection:
         // The record stays as the sign-in hint, and only the session's own key goes.
         return Aftermath(
             keepsRecord: true,
             keepsMainKey: kind != .account,
             keepsGuestKey: kind != .upgradedGuest,
+            keepsPendingRedirect: true,
             event: "expired"
         )
     case .keyReplacedElsewhere:
         // Everything left belongs to the sign-in that replaced this one.
-        return Aftermath(keepsRecord: true, keepsMainKey: true, keepsGuestKey: true, event: "signedOut")
+        return Aftermath(
+            keepsRecord: true,
+            keepsMainKey: true,
+            keepsGuestKey: true,
+            keepsPendingRedirect: true,
+            event: "signedOut"
+        )
     }
 }
 
@@ -55,6 +69,23 @@ func TestEndedSessionLeavesWhatItsKindAndEndCallFor(_ kind: SessionKind, _ endin
         auth: kind == .guest ? .guest : .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
         expiryBounds: SessionExpiryBounds(ceilingEpochSeconds: expiresAt.timeIntervalSince1970),
         signerSlot: kind == .account ? .main : .guest
+    ))
+    // A redirect another sign-in sharing the keychain started.
+    try fixture.oidcRedirectAuthStore.save(PendingOIDCRedirectAuth(
+        verifier: "verifier",
+        challenge: "challenge",
+        nonce: "nonce",
+        authMode: .authCodePKCE,
+        redirectUri: "omsclientswiftdemo://auth/callback",
+        issuer: "https://issuer.example",
+        provider: nil,
+        providerLabel: nil,
+        authorizationScope: fixture.projectId,
+        walletType: .ethereum,
+        walletSelection: nil,
+        sessionLifetimeSeconds: nil,
+        signerCredentialId: "0xnewer-sign-in",
+        signerKeyType: .ecdsaP256Sha256
     ))
     var events: [String] = []
     let observation = fixture.client.addSessionChangeObserver { events.append($0.name) }
@@ -96,6 +127,7 @@ func TestEndedSessionLeavesWhatItsKindAndEndCallFor(_ kind: SessionKind, _ endin
         keepsRecord: try fixture.storedCredentials() != nil,
         keepsMainKey: fixture.signer.hasStoredCredential,
         keepsGuestKey: fixture.guestSigner.hasStoredCredential,
+        keepsPendingRedirect: fixture.oidcRedirectAuthStore.pending != nil,
         event: events.joined(separator: ",")
     ) == expectedAftermath(kind, ending))
     #expect(fixture.client.session == nil)
