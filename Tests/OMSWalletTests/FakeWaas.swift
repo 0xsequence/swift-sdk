@@ -48,6 +48,35 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     private var injected: [String: [(Int, Data)]] = [:]
     private var useWalletFailures: [String: [UseWalletFailure]] = [:]
 
+    private var lostAnswers: [String: [LostAnswer]] = [:]
+    private var holds: [String: Hold] = [:]
+
+    /// What the caller gets instead of the answer to a request WaaS has committed.
+    enum LostAnswer: Sendable {
+        case transport(URLError.Code)
+        case status(Int, name: String, code: Int)
+        case unattested
+    }
+
+    /// A request kept from reaching WaaS until `release()`.
+    final class Hold: Sendable {
+        private let arrived = AsyncStream.makeStream(of: Void.self)
+        private let released = AsyncStream.makeStream(of: Void.self)
+
+        func waitForRequest() async {
+            for await _ in arrived.stream { return }
+        }
+
+        func release() {
+            released.continuation.yield()
+        }
+
+        fileprivate func wait() async {
+            arrived.continuation.yield()
+            for await _ in released.stream { return }
+        }
+    }
+
     enum UseWalletFailure: Sendable {
         case status(Int, name: String, code: Int)
         case transport(URLError.Code)
@@ -65,6 +94,22 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
             injected[path, default: []].append(
                 (status, Data(#"{"error":"\#(name)","code":\#(code),"msg":"\#(name)","status":\#(status)}"#.utf8))
             )
+        }
+    }
+
+    /// Commits the next request to `path`, then answers it with `answer`.
+    func loseAnswer(_ answer: LostAnswer, for path: String) {
+        withLock {
+            lostAnswers[path, default: []].append(answer)
+        }
+    }
+
+    /// Holds the next request to `path`.
+    func hold(_ path: String) -> Hold {
+        withLock {
+            let hold = Hold()
+            holds[path] = hold
+            return hold
         }
     }
 
@@ -131,7 +176,8 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     // MARK: Transport
 
     func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
-        try withLock {
+        await withLock { holds.removeValue(forKey: path) }?.wait()
+        return try withLock {
             requests.append((path, body))
             if path == WaasAPI.UseWallet.urlPath,
                let walletId = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["walletId"] as? String,
@@ -154,7 +200,20 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
                 return WebRPCHTTPResponse(statusCode: status, body: data)
             }
             do {
-                return WebRPCHTTPResponse(statusCode: 200, body: try handle(path: path, body: body))
+                let answer = try handle(path: path, body: body)
+                guard var queue = lostAnswers[path], !queue.isEmpty else {
+                    return WebRPCHTTPResponse(statusCode: 200, body: answer)
+                }
+                let lost = queue.removeFirst()
+                lostAnswers[path] = queue
+                switch lost {
+                case .transport(let code):
+                    throw URLError(code)
+                case .status(let status, let name, let code):
+                    throw Failure(status: status, name: name, code: code)
+                case .unattested:
+                    throw WebRPCTransportError(message: WalletImportAttestationError.transportPrefix + "no document")
+                }
             } catch let failure as Failure {
                 return WebRPCHTTPResponse(
                     statusCode: failure.status,
@@ -373,7 +432,9 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
             return try encode(WaasGenerated.ListWalletsResponse(wallets: credential.identity.map(walletsOf) ?? []))
 
         case WaasAPI.GetCredential.urlPath:
-            let (key, credential) = try liveCredential()
+            var (key, credential) = try liveCredential()
+            // WaaS does not fill in `identity` here.
+            credential.identity = nil
             return try encode(WaasAPI.GetCredential.Response(credential: credentialInfo(key, credential)))
 
         case WaasAPI.SignMessage.urlPath:
@@ -433,6 +494,9 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
         case WaasAPI.LinkAndSwitchAccount.urlPath:
             let request = try decode(WaasGenerated.LinkAndSwitchAccountRequest.self, body)
             let (key, credential) = try liveCredential()
+            guard commitments[request.verifier]?.consumed != true else {
+                throw Failure.commitmentConsumed
+            }
             guard let callerIdentity = credential.identity, callerIdentity.type == .device else {
                 throw Failure.unauthorized
             }
@@ -450,13 +514,13 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
                 key: key,
                 purpose: .link
             )
-            // The account replaces the guest on its wallets and becomes the credential's identity;
-            // the wallet bindings go dormant until UseWallet.
+            // The account takes the wallets and becomes the credential's identity, the guest leaves
+            // every wallet it created, and the wallet bindings go dormant until UseWallet.
+            for walletId in Array(accounts.keys) {
+                accounts[walletId]?.removeAll { same($0, callerIdentity) }
+            }
             for walletId in request.walletIds {
-                var linked = accounts[walletId] ?? []
-                linked.removeAll { same($0, callerIdentity) }
-                linked.append(identity)
-                accounts[walletId] = linked
+                accounts[walletId, default: []].append(identity)
             }
             let switched = Credential(
                 identity: identity,

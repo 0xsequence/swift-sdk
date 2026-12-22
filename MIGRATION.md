@@ -55,12 +55,12 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
 ### Errors
 
 - `createWallet`, `claimWallet`, `importWallet`, `importEncryptedWallet`, and the wallet a sign-in
-  creates or claims, throw `.walletOutcomeUnconfirmed` when the request fails after WaaS may have
-  stored the wallet (previously `.requestFailed` or `.httpError`). Call `listWallets()` before
-  trying again. A stale nonce (`7206`) is no longer resent for these methods.
+  creates or claims, throw `.walletOutcomeUnconfirmed` when WaaS answers `7206`, since it may
+  already have stored the wallet (previously `.requestFailed` or `.httpError`). Call
+  `listWallets()` before trying again. A stale nonce (`7206`) is no longer resent for these methods.
 - A request still rejected for its nonce (`7206`) after the resends now has `retryable == true`:
   WaaS answers `7206` before the method runs.
-- An `Execute` WaaS refuses with `InvalidRequest` (`7200`), `TransactionNotFound` (`7308`),
+- A first `Execute` WaaS refuses with `InvalidRequest` (`7200`), `TransactionNotFound` (`7308`),
   `InvalidFeeOption` (`7310`), `GuardRejected` (`7315`) or `GuardUnavailable` (`7316`) is now a
   request failure on every chain, without `txnId`: WaaS v1.3.0 returns these before submitting.
   An `Execute` with no answer, a 5xx or `TransactionBroadcastFailed` (`7311`) is sent again with

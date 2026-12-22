@@ -66,6 +66,11 @@ extension WalletClient {
     /// The signed-in identity stays signed in, except for a guest: linking upgrades the guest, so
     /// the email becomes the session's identity and takes over every guest wallet. A wrong code
     /// keeps the attempt for another try.
+    ///
+    /// If an upgrade's answer is lost, for example to a dropped connection, the SDK checks whether
+    /// it went through and finishes it, or does so when the link is tried again. If only selecting
+    /// the wallet afterwards fails, this throws but the session is already the account's: call
+    /// `useWallet(walletId:)` with the active wallet's ID.
     public func completeEmailLink(code: String) async throws {
         try await runSessionOperation(.walletCompleteEmailLink) {
             guard let attempt = withSessionLock({ () -> PendingEmailLink? in
@@ -106,7 +111,8 @@ extension WalletClient {
     ///
     /// The signed-in identity stays signed in, except for a guest, whom linking upgrades (see
     /// `completeEmailLink(code:)`). `provider` and `providerLabel` name the provider in the
-    /// upgraded guest's session auth.
+    /// upgraded guest's session auth. An ID token works once: get a fresh one for each sign-in or
+    /// link attempt.
     public func linkOidcIdToken(
         idToken: String,
         issuer: String,
@@ -328,7 +334,17 @@ extension WalletClient {
             return [try await requireActiveWalletId()]
         }
         _ = try await requireActiveWalletId()
-        return try await refreshGuestSession(bindingOwnedWallets: true)
+        let revision = sessionRevisionSnapshot()
+        return try await withGuestKey {
+            try requireCurrentSessionRevision(revision)
+            if let unsettled = unsettledGuestUpgrade() {
+                _ = try await settleGuestUpgrade(unsettled)
+            }
+            guard sessionAuth?.isGuest == true else {
+                return [walletId]
+            }
+            return try await refreshGuestSession(bindingOwnedWallets: true)
+        }
     }
 
     /// Links the verified account to `walletIds`. A guest's session switches to that account,
@@ -340,80 +356,256 @@ extension WalletClient {
         verifier: String,
         answer: String,
         operation: OMSWalletOperation,
-        sessionAuth sessionAuthOf: (CompleteAuthResponse) -> OMSWalletSessionAuth
+        sessionAuth sessionAuthOf: @escaping @Sendable (CompleteAuthResponse) -> OMSWalletSessionAuth
     ) async throws {
-        guard sessionAuth?.isGuest == true else {
-            _ = try await authClient.linkAccount(
-                WaasGenerated.LinkAccountRequest(
+        if sessionAuth?.isGuest == true {
+            let revision = sessionRevisionSnapshot()
+            let isLinked = try await withGuestKey { () -> Bool in
+                try requireCurrentSessionRevision(revision)
+                if let unsettled = unsettledGuestUpgrade(), try await settleGuestUpgrade(unsettled) {
+                    // Only the upgrade's own retry is done; a new proof is still to be linked.
+                    return unsettled.verifier == verifier
+                }
+                guard sessionAuth?.isGuest == true else {
+                    return false
+                }
+                let upgrade = UnsettledGuestUpgrade(
+                    revision: revision,
+                    identityType: identityType,
+                    verifier: verifier,
+                    sessionAuthOf: sessionAuthOf
+                )
+                try await upgradeGuest(
+                    upgrade,
                     walletIds: walletIds,
-                    identityType: identityType,
                     authMode: authMode,
-                    verifier: verifier,
-                    answer: answer
-                )
-            )
-            return
-        }
-        let revision = sessionRevisionSnapshot()
-        let lifetime = WalletClient.defaultSessionLifetimeSeconds
-        let linkAndSwitch = { (ids: [String]) async throws -> (CompleteAuthResponse, SessionExpiryBounds?) in
-            let sentAt = self.currentDate()
-            let response = try await self.authClient.linkAndSwitchAccount(
-                WaasGenerated.LinkAndSwitchAccountRequest(
-                    walletIds: ids,
-                    identityType: identityType,
-                    authMode: authMode,
-                    verifier: verifier,
                     answer: answer,
-                    lifetime: lifetime
+                    operation: operation
                 )
-            )
-            let bounds = SessionExpiryBounds(
-                signInSentAt: sentAt,
-                expiresAt: response.credential.expiresAt,
-                requestedLifetimeSeconds: lifetime
-            )
-            return (response, bounds)
+                return true
+            }
+            if isLinked {
+                return
+            }
         }
-        let response: CompleteAuthResponse
-        let expiryBounds: SessionExpiryBounds?
+        _ = try await authClient.linkAccount(
+            WaasGenerated.LinkAccountRequest(
+                walletIds: walletIds,
+                identityType: identityType,
+                authMode: authMode,
+                verifier: verifier,
+                answer: answer
+            )
+        )
+    }
+
+    /// Moves the guest's wallets, session and key to the verified account.
+    private func upgradeGuest(
+        _ upgrade: UnsettledGuestUpgrade,
+        walletIds: [String],
+        authMode: AuthMode,
+        answer: String,
+        operation: OMSWalletOperation
+    ) async throws {
         do {
-            (response, expiryBounds) = try await linkAndSwitch(walletIds)
+            try await linkAndSwitch(upgrade, walletIds: walletIds, authMode: authMode, answer: answer, operation: operation)
         } catch {
-            // A step-up refusal burns no attempt: sign the guest in again and retry once.
-            guard toOMSWalletError(error, operation: operation).code == .stepUpRequired else {
+            // A guest sign-in after the upgrade would take the key back from the account.
+            guard sessionAuth?.isGuest == true else {
                 throw error
             }
-            (response, expiryBounds) = try await linkAndSwitch(try await refreshGuestSession(bindingOwnedWallets: true))
+            // Neither refusal burns an attempt. `Unauthorized` means a guest sign-in since the
+            // link started left a wallet unbound.
+            let refusal = toOMSWalletError(error, operation: operation)
+            let isUnauthorized = refusal.upstreamError?.service == .waas
+                && refusal.upstreamError?.code == String(WebRPCErrorKind.unauthorized.code)
+            guard refusal.code == .stepUpRequired || isUnauthorized else {
+                throw error
+            }
+            try await linkAndSwitch(
+                upgrade,
+                walletIds: try await refreshGuestSession(bindingOwnedWallets: true),
+                authMode: authMode,
+                answer: answer,
+                operation: operation
+            )
         }
-        guard OMSWalletSession.parseDate(response.credential.expiresAt) != nil else {
+    }
+
+    private func linkAndSwitch(
+        _ upgrade: UnsettledGuestUpgrade,
+        walletIds: [String],
+        authMode: AuthMode,
+        answer: String,
+        operation: OMSWalletOperation
+    ) async throws {
+        var upgrade = upgrade
+        upgrade.sentAt = currentDate()
+        // Unsettled until WaaS definitely refuses it or the account session is saved.
+        try withSessionLock {
+            try requireCurrentSessionRevisionLocked(upgrade.revision)
+            _unsettledGuestUpgrade = upgrade
+        }
+        let sendRecord = RequestSendRecord()
+        let response: CompleteAuthResponse
+        do {
+            response = try await RequestSendRecord.$current.withValue(sendRecord) {
+                try await authClient.linkAndSwitchAccount(
+                    WaasGenerated.LinkAndSwitchAccountRequest(
+                        walletIds: walletIds,
+                        identityType: upgrade.identityType,
+                        authMode: authMode,
+                        verifier: upgrade.verifier,
+                        answer: answer,
+                        lifetime: WalletClient.defaultSessionLifetimeSeconds
+                    )
+                )
+            }
+        } catch {
+            try requireCurrentSessionRevision(upgrade.revision)
+            // WaaS may have committed it: no answer, a 5xx, an answer not proven to be WaaS's, or
+            // a commitment an earlier attempt used.
+            let answered = (error as? WebRPCError).flatMap { $0.code >= 0 ? $0 : nil }
+            let isRefused = sendRecord.failedBeforeSending || answered.map {
+                $0.code != WebRPCErrorKind.commitmentConsumed.code && $0.status < 500
+            } == true
+            if isRefused {
+                withSessionLock { _unsettledGuestUpgrade = nil }
+                throw error
+            }
+            // An answer that failed attestation fails the call; the next attempt asks WaaS again.
+            if toOMSWalletError(error, operation: operation).code != .attestationVerificationFailed,
+               (try? await settleGuestUpgrade(upgrade)) == true {
+                return
+            }
+            throw error
+        }
+        try requireCurrentSessionRevision(upgrade.revision)
+        try await finishGuestUpgrade(upgrade, response: response, isWalletBound: false)
+    }
+
+    private func unsettledGuestUpgrade() -> UnsettledGuestUpgrade? {
+        withSessionLock {
+            _unsettledGuestUpgrade.flatMap { $0.revision == _sessionRevision ? $0 : nil }
+        }
+    }
+
+    /// Asks WaaS whose key signs this session, after an upgrade whose answer was lost, and finishes
+    /// the upgrade if it is the account's. Returns whether it is. The requests are attested like
+    /// the upgrade itself: believing a false answer would end with the guest key deleted.
+    private func settleGuestUpgrade(_ upgrade: UnsettledGuestUpgrade) async throws -> Bool {
+        let walletId = self.walletId
+        _ = try await authClient.useWallet(UseWalletRequest(walletId: walletId))
+        var caller: WaasGenerated.Account?
+        var cursor: String?
+        repeat {
+            let page = try await authClient.listAccounts(
+                WaasGenerated.ListAccountsRequest(
+                    walletId: walletId,
+                    page: cursor.map { Page(cursor: $0).waasValue }
+                )
+            )
+            caller = page.accounts.first { $0.isCaller }
+            cursor = nonEmptyCursor(page.page?.cursor)
+        } while caller == nil && cursor != nil
+        try requireCurrentSessionRevision(upgrade.revision)
+        if caller?.identity.type == .device {
+            withSessionLock { _unsettledGuestUpgrade = nil }
+            return false
+        }
+        guard let caller, caller.identity.type.wireValue == upgrade.identityType.wireValue else {
+            throw OMSWalletError(code: .invalidResponse, message: "ListAccounts response does not name the linked account")
+        }
+        let credential = try await authClient.getCredential().credential
+        try await finishGuestUpgrade(
+            upgrade,
+            response: CompleteAuthResponse(
+                identity: caller.identity,
+                wallets: [],
+                email: caller.email,
+                credential: credential
+            ),
+            isWalletBound: self.walletId == walletId
+        )
+        return true
+    }
+
+    /// Makes the session the account's. WaaS has switched the key, so nothing here undoes that.
+    private func finishGuestUpgrade(
+        _ upgrade: UnsettledGuestUpgrade,
+        response: CompleteAuthResponse,
+        isWalletBound: Bool
+    ) async throws {
+        let expiresAt = response.credential.expiresAt
+        guard OMSWalletSession.parseDate(expiresAt) != nil else {
             throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
         }
-        let auth = sessionAuthOf(response)
-        let (walletId, snapshot) = try withSessionLock { () -> (String, WalletSessionSnapshot?) in
-            try requireCurrentSessionRevisionLocked(revision)
+        let auth = upgrade.sessionAuthOf(response)
+        let expiryBounds = SessionExpiryBounds(
+            signInSentAt: upgrade.sentAt,
+            expiresAt: expiresAt,
+            requestedLifetimeSeconds: WalletClient.defaultSessionLifetimeSeconds
+        )
+        // Saved before the wallet is bound, so a launch after a crash does not restore a guest.
+        let snapshot = try withSessionLock { () -> WalletSessionSnapshot? in
+            try requireCurrentSessionRevisionLocked(upgrade.revision)
             guard let wallet = _activeWallet else {
                 throw OMSWalletError.sessionMissing()
             }
             try credentialSession.persist(
                 wallet: wallet,
-                expiresAt: response.credential.expiresAt,
+                expiresAt: expiresAt,
                 auth: auth,
                 expiryBounds: expiryBounds
             )
-            sessionExpiresAt = response.credential.expiresAt
+            sessionExpiresAt = expiresAt
             sessionAuth = auth
             _sessionExpiryBounds = expiryBounds
             _lastCredentialRefreshAt = currentDate()
-            publishSessionChangeLocked(.signedIn)
-            return (wallet.id, currentSessionLocked())
+            _unsettledGuestUpgrade = nil
+            return currentSessionLocked()
         }
         if let snapshot {
             scheduleSessionExpiry(snapshot)
         }
         // The upgrade stands; a stale guest record only points at wallets the key no longer reaches.
         try? credentialSession.deleteGuestRecord()
+        defer {
+            withSessionLock {
+                if _sessionRevision == upgrade.revision {
+                    publishSessionChangeLocked(.signedIn)
+                }
+            }
+        }
         // The switch leaves the session's wallet bindings dormant.
-        _ = try await signedClient.useWallet(UseWalletRequest(walletId: walletId))
+        if !isWalletBound {
+            try await bindWalletAfterUpgrade(revision: upgrade.revision)
+        }
     }
+
+    private func bindWalletAfterUpgrade(revision: UInt64) async throws {
+        var backoff: [TimeInterval] = [0.5, 1.5]
+        while true {
+            try requireCurrentSessionRevision(revision)
+            do {
+                _ = try await signedClient.useWallet(UseWalletRequest(walletId: walletId))
+                return
+            } catch {
+                guard !backoff.isEmpty, toOMSWalletError(error, operation: .walletUseWallet).retryable == true else {
+                    throw error
+                }
+                await executeResendDelay(backoff.removeFirst())
+            }
+        }
+    }
+}
+
+/// A `LinkAndSwitchAccount` that may have upgraded the guest session of `revision`.
+struct UnsettledGuestUpgrade: Sendable {
+    let revision: UInt64
+    let identityType: WaasGenerated.IdentityType
+    let verifier: String
+    let sessionAuthOf: @Sendable (WaasGenerated.CompleteAuthResponse) -> OMSWalletSessionAuth
+    /// When the request was last sent.
+    var sentAt = Date.distantPast
 }

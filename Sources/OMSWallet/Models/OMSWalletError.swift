@@ -27,8 +27,9 @@ public enum OMSWalletErrorCode: String, Sendable {
     /// The project's guard co-signer could not be reached (WaaS 7316); nothing was signed or sent.
     case guardUnavailable = "OMS_GUARD_UNAVAILABLE"
     /// WaaS answered that the guest's saved wallet is gone or no longer owned by this device's guest
-    /// key (7300 or 7301), for example after the guest was upgraded on another device. Sign in with
-    /// the linked account, or call `deleteGuestAccount()` to start a new guest.
+    /// key (7300 or 7301), for example after the guest was upgraded on another device. An account may
+    /// own the wallet already, so offer account sign-in first; `deleteGuestAccount()` starts a new
+    /// guest.
     case guestWalletUnreachable = "OMS_GUEST_WALLET_UNREACHABLE"
 }
 

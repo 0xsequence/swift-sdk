@@ -52,7 +52,7 @@ public final class WalletClient: @unchecked Sendable {
         try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
     }
 
-    /// Waits between resends of an Execute whose outcome is unknown; tests shorten it.
+    /// Waits between resends of a request; tests shorten it.
     var executeResendDelay: @Sendable (TimeInterval) async -> Void = WalletClient.sleep
 
     static let defaultTransactionStatusPollTimeoutMs: UInt64 = 60_000
@@ -198,6 +198,10 @@ public final class WalletClient: @unchecked Sendable {
     private var _sessionChangeObservers: [SessionChangeObserverRegistration] = []
     /// The silent guest sign-in in flight, shared by every caller that needs it.
     var _guestReauthentication: Task<Bool, Never>?
+    /// Held while the guest signs in again or a guest link runs; see `withGuestKey(_:)`.
+    let guestKeyGate = SignedRequestGate()
+    /// A guest upgrade sent to WaaS whose outcome is not known yet.
+    var _unsettledGuestUpgrade: UnsettledGuestUpgrade?
     /// The email link `startEmailLink` started, until `completeEmailLink` uses it.
     var _pendingEmailLink: PendingEmailLink?
     private var _verifier = ""

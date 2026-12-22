@@ -16,8 +16,8 @@ extension WalletClient {
     ///
     /// Throws `guestWalletUnreachable` when WaaS answers that the guest wallet saved on this device
     /// is gone or no longer owned by the guest key (`WalletNotFound` 7300 or `AccountNotFound`
-    /// 7301): sign in with an account linked to that wallet instead, or call `deleteGuestAccount()`
-    /// to start a new guest. Any other failure
+    /// 7301). An account may own it already, so offer account sign-in first;
+    /// `deleteGuestAccount()` starts a new guest. Any other failure
     /// reaching that wallet throws its usual request error and keeps the guest key and saved wallet
     /// IDs, so a retry reaches the same wallet.
     @discardableResult
@@ -58,11 +58,7 @@ extension WalletClient {
                             requiredSessionRevision: revision
                         )
                     } catch where isWalletUnreachableAnswer(error) {
-                        throw OMSWalletError(
-                            code: .guestWalletUnreachable,
-                            message: "The guest wallet is not reachable with this device key. If the guest was upgraded, sign in with the linked account; deleteGuestAccount starts a new guest.",
-                            underlyingError: error
-                        )
+                        throw guestWalletUnreachableError(error)
                     }
                 } else if let owned = try await walletsFromAuthResponse(response).first(where: { $0.type == walletType }) {
                     result = try await useWallet(
@@ -141,17 +137,14 @@ extension WalletClient {
 
     /// Signs the guest in again with its key and binds the active wallet to the new sign-in, and
     /// with `bindingOwnedWallets` first every other wallet the guest identity owns (all pages of
-    /// the sign-in's wallet list). Returns the IDs bound, the active wallet last. A wallet WaaS
-    /// answers is gone or no longer the guest's (7300, 7301) is left out; any other failure throws,
-    /// so a link never runs without a wallet the guest still owns. The session continues with the
-    /// new credential's expiry.
+    /// the sign-in's wallet list). Returns the IDs bound. A wallet WaaS answers is gone or no
+    /// longer the guest's (7300, 7301) is left out, except the active one, which throws
+    /// `guestWalletUnreachable`; any other failure throws, so a link never runs without a wallet
+    /// the guest still owns. A wallet switched to meanwhile is the one bound and kept. The session
+    /// continues with the new credential's expiry. Call inside `withGuestKey(_:)`.
     func refreshGuestSession(bindingOwnedWallets: Bool) async throws -> [String] {
-        let (revision, activeWalletId) = try withSessionLock { () -> (UInt64, String) in
-            guard sessionAuth?.isGuest == true, credentialSession.slot == .guest,
-                  let walletId = _activeWallet?.id else {
-                throw OMSWalletError.sessionMissing()
-            }
-            return (_sessionRevision, walletId)
+        let (revision, initialWalletId) = try withSessionLock { () -> (UInt64, String) in
+            (_sessionRevision, try guestWalletIdLocked())
         }
         let (response, expiryBounds) = try await authenticateGuest()
         try requireCurrentSessionRevision(revision)
@@ -159,40 +152,87 @@ extension WalletClient {
             throw OMSWalletError(code: .invalidResponse, message: "Auth response has an invalid credential expiresAt")
         }
         var bound: [String] = []
-        if bindingOwnedWallets {
-            for wallet in try await walletsFromAuthResponse(response)
-            where wallet.id != activeWalletId && !bound.contains(wallet.id) {
-                do {
-                    _ = try await signedClient.useWallet(UseWalletRequest(walletId: wallet.id))
-                    bound.append(wallet.id)
-                } catch where isWalletUnreachableAnswer(error) {
-                    // Gone, or linked to another account since: the guest cannot carry it over.
-                }
+        func bindIfReachable(_ walletId: String) async throws {
+            do {
+                _ = try await signedClient.useWallet(UseWalletRequest(walletId: walletId))
+                bound.append(walletId)
+            } catch where isWalletUnreachableAnswer(error) {
+                // Gone, or linked to another account since: the guest cannot carry it over.
             }
         }
-        let wallet = try await signedClient.useWallet(UseWalletRequest(walletId: activeWalletId)).wallet.sdkValue
-        let snapshot = try withSessionLock { () -> WalletSessionSnapshot? in
-            try requireCurrentSessionRevisionLocked(revision)
-            guard StorableCredentials.isValidStoredWallet(wallet), wallet.id == activeWalletId else {
+        if bindingOwnedWallets {
+            for wallet in try await walletsFromAuthResponse(response)
+            where wallet.id != initialWalletId && !bound.contains(wallet.id) {
+                try await bindIfReachable(wallet.id)
+            }
+        }
+        var snapshot: WalletSessionSnapshot?
+        var isApplied = false
+        while !isApplied {
+            let walletId = try withSessionLock { () -> String in
+                try requireCurrentSessionRevisionLocked(revision)
+                return try guestWalletIdLocked()
+            }
+            let wallet: Wallet
+            do {
+                wallet = try await signedClient.useWallet(UseWalletRequest(walletId: walletId)).wallet.sdkValue
+            } catch {
+                // A failure for a wallet switched away from says nothing about the one now active.
+                if withSessionLock({ (try? guestWalletIdLocked()) != walletId && _sessionRevision == revision }) {
+                    continue
+                }
+                throw isWalletUnreachableAnswer(error) ? guestWalletUnreachableError(error) : error
+            }
+            guard StorableCredentials.isValidStoredWallet(wallet), wallet.id == walletId else {
                 throw OMSWalletError(code: .invalidResponse, message: "Wallet response does not match the active wallet")
             }
-            try credentialSession.persist(
-                wallet: wallet,
-                expiresAt: response.credential.expiresAt,
-                auth: .guest,
-                expiryBounds: expiryBounds
-            )
-            _activeWallet = wallet
-            sessionExpiresAt = response.credential.expiresAt
-            _sessionExpiryBounds = expiryBounds
-            _lastCredentialRefreshAt = currentDate()
-            publishSessionChangeLocked(.expiryUpdated)
-            return currentSessionLocked()
+            if !bound.contains(walletId) {
+                bound.append(walletId)
+            }
+            (isApplied, snapshot) = try withSessionLock { () -> (Bool, WalletSessionSnapshot?) in
+                try requireCurrentSessionRevisionLocked(revision)
+                // The app switched wallets meanwhile: bind the one it switched to.
+                guard try guestWalletIdLocked() == walletId else {
+                    return (false, nil)
+                }
+                try credentialSession.persist(
+                    wallet: wallet,
+                    expiresAt: response.credential.expiresAt,
+                    auth: .guest,
+                    expiryBounds: expiryBounds
+                )
+                _activeWallet = wallet
+                sessionExpiresAt = response.credential.expiresAt
+                _sessionExpiryBounds = expiryBounds
+                _lastCredentialRefreshAt = currentDate()
+                publishSessionChangeLocked(.expiryUpdated)
+                return (true, currentSessionLocked())
+            }
         }
         if let snapshot {
             scheduleSessionExpiry(snapshot)
         }
-        return bound + [activeWalletId]
+        // Switched away from before it could be bound: the link still has to carry it.
+        if bindingOwnedWallets, !bound.contains(initialWalletId) {
+            try await bindIfReachable(initialWalletId)
+        }
+        return bound
+    }
+
+    private func guestWalletIdLocked() throws -> String {
+        guard sessionAuth?.isGuest == true, credentialSession.slot == .guest,
+              let walletId = _activeWallet?.id else {
+            throw OMSWalletError.sessionMissing()
+        }
+        return walletId
+    }
+
+    /// Runs `body` once no other guest sign-in or guest link is running. `body` must not wait for
+    /// `reauthenticateGuest()`, which takes the same turn.
+    func withGuestKey<T>(_ body: () async throws -> T) async throws -> T {
+        try await guestKeyGate.acquire()
+        defer { guestKeyGate.release() }
+        return try await body()
     }
 
     /// Instead of ending a guest session whose credential ended (or is about to), signs the guest
@@ -230,27 +270,24 @@ extension WalletClient {
     }
 
     private func startGuestReauthenticationLocked(revision: UInt64, end: (@Sendable () -> Void)?) {
-        let task = Task { [weak self] () -> Bool in
+        _guestReauthentication = Task { [weak self] () -> Bool in
             guard let self else {
                 return false
             }
-            let continued = await self.runGuestReauthentication(revision: revision)
-            let isCurrent = self.withSessionLock { () -> Bool in
-                guard self._sessionRevision == revision else {
-                    return false
-                }
-                self._guestReauthentication = nil
-                return true
-            }
-            if !continued, isCurrent {
-                end?()
-            }
-            return continued
+            // Fails only when a sign-out or new sign-in cancelled the attempt.
+            return (try? await self.withGuestKey {
+                await self.runGuestReauthentication(revision: revision, end: end)
+            }) ?? false
         }
-        _guestReauthentication = task
     }
 
-    private func runGuestReauthentication(revision: UInt64) async -> Bool {
+    /// `end` runs before the next guest link can start, so it never ends a session that link made.
+    private func runGuestReauthentication(revision: UInt64, end: (@Sendable () -> Void)?) async -> Bool {
+        // A link that ran first may have upgraded the guest, which leaves a fresh account session.
+        let isUpgraded = withSessionLock { () -> Bool in
+            _sessionRevision == revision && sessionAuth?.isGuest == false
+        }
+        var continued = isUpgraded
         // A key that is gone or replaced would sign in as a new guest, who cannot reach this wallet.
         let keyMatches = withSessionLock { () -> Bool in
             guard _sessionRevision == revision, let credentialId = _sessionSignerCredentialId else {
@@ -258,16 +295,30 @@ extension WalletClient {
             }
             return (try? sessionSignerMatchesLocked(credentialId)) == true
         }
-        guard keyMatches, withSessionLock({ _activeWallet != nil }) else {
-            return false
+        if !isUpgraded, keyMatches {
+            continued = (try? await refreshGuestSession(bindingOwnedWallets: false)) != nil
         }
-        do {
-            _ = try await refreshGuestSession(bindingOwnedWallets: false)
+        let isCurrent = withSessionLock { () -> Bool in
+            guard _sessionRevision == revision else {
+                return false
+            }
+            _guestReauthentication = nil
             return true
-        } catch {
-            return false
         }
+        if !continued, isCurrent {
+            end?()
+        }
+        return continued
     }
+}
+
+@available(macOS 12.0, iOS 15.0, *)
+func guestWalletUnreachableError(_ error: any Error) -> OMSWalletError {
+    OMSWalletError(
+        code: .guestWalletUnreachable,
+        message: "The guest wallet is not reachable with this device key. If the guest was upgraded, sign in with the linked account; deleteGuestAccount starts a new guest.",
+        underlyingError: error
+    )
 }
 
 /// Whether WaaS answered that the caller's identity cannot reach a wallet: `WalletNotFound` (7300),

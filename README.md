@@ -317,7 +317,8 @@ with `.requestFailed`; `upstreamError?.name` is `"AccountNotFound"`.
 
 For native iOS sign-in, prefer an OIDC ID-token flow when the provider SDK can
 supply a token. For example, pass a Google Sign-In ID token to OMS with the
-issuer and audience used to mint it:
+issuer and audience used to mint it. An ID token works once: get a fresh one for each sign-in or
+link attempt.
 
 ```swift
 let result = try await omsWallet.wallet.signInWithOidcIdToken(
@@ -462,16 +463,20 @@ Linking an account while signed in as a guest upgrades the guest: the account ta
 wallet the guest owns (including wallets the guest created or imported) and becomes the session's
 identity. If any of those wallets cannot be reached for a reason other than WaaS answering that it
 is gone or no longer the guest's (7300, 7301), the link is not sent: the call throws the request
-error, and the guest session, key and wallet IDs stay, so retry the link. After an upgrade on this
+error, and the guest session, key and wallet IDs stay, so retry the link. If the connection drops
+while the upgrade completes, the SDK checks whether it went through and finishes it, or does so when
+the link is tried again. If only selecting the wallet fails, the link call throws but the session is
+already the account's: call `useWallet` with the active wallet's ID. After an upgrade on this
 device, the guest's saved wallet IDs are deleted and the key goes when the upgraded session ends;
 the next `signInAsGuest` starts a new guest.
 
 A guest cannot revoke its own access (`revokeAccess(credentialId:)` without a `sessionId` throws
 `.validationError`), since that would lose the guest wallet. When WaaS answers that the guest wallet
-saved on the device is gone or no longer owned by the guest key (7300 or 7301), `signInAsGuest`
-throws `.guestWalletUnreachable` instead of creating another wallet: sign in with an account linked
-to that wallet, or call `deleteGuestAccount()` to start a new guest. Any other failure reaching that wallet throws its request error and keeps the key and wallet
-IDs; retry `signInAsGuest`.
+saved on the device is gone or no longer owned by the guest key (7300 or 7301), `signInAsGuest`, and
+linking from a guest session, throw `.guestWalletUnreachable`. An account may own that wallet
+already, so offer account sign-in first; `deleteGuestAccount()` starts a new guest. The SDK never
+creates a replacement wallet. Any other failure reaching that wallet throws its request error and
+keeps the key and wallet IDs; retry the call.
 
 ### Link Accounts
 

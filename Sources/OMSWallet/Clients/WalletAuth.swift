@@ -89,7 +89,8 @@ extension WalletClient {
     ///
     /// With `.automatic`, this selects the first existing wallet matching `walletType`,
     /// or creates one when none exists. With `.manual`, this verifies auth and returns
-    /// a `PendingWalletSelection` so the app can select or create a wallet later.
+    /// a `PendingWalletSelection` so the app can select or create a wallet later. An ID token works
+    /// once: get a fresh one for each sign-in or link attempt.
     @discardableResult
     public func signInWithOidcIdToken(
         idToken: String,

@@ -21,6 +21,13 @@ final class SignedRequestGate: @unchecked Sendable {
     /// holds or waits for is removed.
     private var queues: [String?: Queue] = [:]
 
+    /// Whether anyone is waiting for a turn; tests wait on it.
+    var hasWaiters: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return queues.values.contains { !$0.waiters.isEmpty }
+    }
+
     /// Waits for the request's turn among those of `credentialId`. Throws `CancellationError`,
     /// without holding the gate, when the task is cancelled first.
     func acquire(credentialId: String? = nil) async throws {
