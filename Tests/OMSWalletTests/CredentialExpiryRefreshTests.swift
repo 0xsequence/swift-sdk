@@ -525,21 +525,6 @@ private func fireExpiryTimer(_ client: WalletClient) throws {
     client.scheduleSessionExpiry(try #require(client.currentSessionSnapshot()))
 }
 
-/// Fires the expiry timer with WaaS answering `GetCredential` with 7203, and
-/// expects the session to end.
-@MainActor
-private func expectTimerEndsSession(_ fixture: MockWalletClientFixture, getCredentialCount: Int) async throws {
-    fixture.transport.enqueueRawHTTPError(statusCode: 400, body: keyExpiredBody, for: WaasAPI.GetCredential.urlPath)
-    var changes: [OMSWalletSessionChangeEvent] = []
-    let observation = fixture.client.addSessionChangeObserver { changes.append($0) }
-    defer { observation.cancel() }
-    try fireExpiryTimer(fixture.client)
-    try await waitUntil { changes.last?.name == "expired" }
-    #expect(changes.map(\.name) == ["expired"])
-    #expect(fixture.client.session == nil)
-    #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == getCredentialCount)
-}
-
 @MainActor
 private func signMessage(_ fixture: MockWalletClientFixture) async throws {
     try fixture.transport.enqueue(SignMessageResponse(signature: "0xsigned"), for: WaasAPI.SignMessage.urlPath)
@@ -777,9 +762,10 @@ enum SignInPath: CaseIterable, Sendable {
         )
     )
     if path == .oidcIdToken || path == .oidcRedirect {
-        try fixture.transport.enqueue(
-            CommitVerifierResponse(verifier: "oidc-verifier", loginHint: "", challenge: "pkce-challenge"),
-            for: WaasAPI.CommitVerifier.urlPath
+        try fixture.transport.enqueueCommit(
+            verifier: "oidc-verifier",
+            loginHint: "",
+            challenge: "pkce-challenge"
         )
     }
     try fixture.transport.enqueue(completeAuth, for: WaasAPI.CompleteAuth.urlPath)
@@ -798,12 +784,7 @@ enum SignInPath: CaseIterable, Sendable {
         )
     case .oidcRedirect:
         let started = try await fixture.client.startOIDCRedirectAuth(
-            provider: CustomOIDCProviderConfiguration(
-                issuer: "https://issuer.example",
-                clientID: "client-123",
-                authorizationURL: "https://issuer.example/oauth/authorize",
-                providerRedirectURI: "omsclientswiftdemo://auth/callback"
-            ),
+            provider: testOIDCProvider,
             sessionLifetimeSeconds: lifetime
         )
         _ = try await fixture.client.handleOIDCRedirectCallback(

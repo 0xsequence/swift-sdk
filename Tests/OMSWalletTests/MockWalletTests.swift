@@ -36,13 +36,10 @@ private func isOidcAuth(
         type: .solana,
         address: "0x2222222222222222222222222222222222222222"
     )
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "default-lifetime-verifier",
-            loginHint: "user@example.com",
-            challenge: "default-lifetime-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "default-lifetime-verifier",
+        loginHint: "user@example.com",
+        challenge: "default-lifetime-challenge"
     )
     try fixture.transport.enqueue(
         completeAuthResponse(wallets: [availableWallet, otherTypeWallet]),
@@ -130,14 +127,7 @@ private func isOidcAuth(
     let localSignerCredentialId = try fixture.signer.credentialId()
     #expect(serverCredential.credentialId != localSignerCredentialId)
 
-    try fixture.transport.enqueue(
-        completeAuthResponse(wallets: [wallet], credential: serverCredential),
-        for: WaasAPI.CompleteAuth.urlPath
-    )
-    try fixture.transport.enqueue(
-        UseWalletResponse(wallet: wallet),
-        for: WaasAPI.UseWallet.urlPath
-    )
+    try fixture.transport.enqueueSignIn(wallet, credential: serverCredential)
     try fixture.transport.enqueue(
         ListWalletsResponse(wallets: [wallet], page: nil),
         for: WaasAPI.ListWallets.urlPath
@@ -167,22 +157,12 @@ private func isOidcAuth(
 @Test func TestWalletCompleteEmailAuthUsesSessionLifetimeFromStart() async throws {
     let fixture = makeMockWalletClient()
     let wallet = testWallet(id: "wallet-custom-lifetime", address: "0x1111111111111111111111111111111111111111")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "custom-lifetime-verifier",
-            loginHint: "user@example.com",
-            challenge: "custom-lifetime-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "custom-lifetime-verifier",
+        loginHint: "user@example.com",
+        challenge: "custom-lifetime-challenge"
     )
-    try fixture.transport.enqueue(
-        completeAuthResponse(wallets: [wallet], email: nil),
-        for: WaasAPI.CompleteAuth.urlPath
-    )
-    try fixture.transport.enqueue(
-        UseWalletResponse(wallet: wallet),
-        for: WaasAPI.UseWallet.urlPath
-    )
+    try fixture.transport.enqueueSignIn(wallet, email: nil)
 
     try await fixture.client.startEmailAuth(email: "user@example.com", sessionLifetimeSeconds: 15_552_000)
     _ = try await fixture.client.completeEmailAuth(code: "123456")
@@ -222,21 +202,13 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
     #expect(WalletClient.maxSessionLifetimeSeconds == 15_552_000)
 
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    let provider = CustomOIDCProviderConfiguration(
-        issuer: "https://issuer.example",
-        clientID: "client-123",
-        authorizationURL: "https://issuer.example/oauth/authorize",
-        providerRedirectURI: "omsclientswiftdemo://auth/callback"
-    )
+    let provider = testOIDCProvider
     var started: StartOIDCRedirectAuthResult?
     if entryPoint == .handleOIDCRedirectCallback {
-        try fixture.transport.enqueue(
-            CommitVerifierResponse(
-                verifier: "oidc-verifier-123",
-                loginHint: "user@example.com",
-                challenge: "pkce-challenge"
-            ),
-            for: WaasAPI.CommitVerifier.urlPath
+        try fixture.transport.enqueueCommit(
+            verifier: "oidc-verifier-123",
+            loginHint: "user@example.com",
+            challenge: "pkce-challenge"
         )
         started = try await fixture.client.startOIDCRedirectAuth(provider: provider)
     }
@@ -293,30 +265,17 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
 @Test func TestWalletStartingEmailAuthAgainReplacesPendingSessionLifetime() async throws {
     let fixture = makeMockWalletClient()
     let wallet = testWallet(id: "wallet-restarted-auth", address: "0x1111111111111111111111111111111111111111")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "first-verifier",
-            loginHint: "first@example.com",
-            challenge: "first-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "first-verifier",
+        loginHint: "first@example.com",
+        challenge: "first-challenge"
     )
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "second-verifier",
-            loginHint: "second@example.com",
-            challenge: "second-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "second-verifier",
+        loginHint: "second@example.com",
+        challenge: "second-challenge"
     )
-    try fixture.transport.enqueue(
-        completeAuthResponse(wallets: [wallet]),
-        for: WaasAPI.CompleteAuth.urlPath
-    )
-    try fixture.transport.enqueue(
-        UseWalletResponse(wallet: wallet),
-        for: WaasAPI.UseWallet.urlPath
-    )
+    try fixture.transport.enqueueSignIn(wallet)
 
     try await fixture.client.startEmailAuth(email: "first@example.com", sessionLifetimeSeconds: 30)
     try await fixture.client.startEmailAuth(email: "second@example.com", sessionLifetimeSeconds: 60)
@@ -332,13 +291,10 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
 
 @Test func TestWalletSignOutClearsPendingEmailAuthAttempt() async throws {
     let fixture = makeMockWalletClient()
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "pending-verifier",
-            loginHint: "user@example.com",
-            challenge: "pending-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "pending-verifier",
+        loginHint: "user@example.com",
+        challenge: "pending-challenge"
     )
 
     try await fixture.client.startEmailAuth(email: "user@example.com", sessionLifetimeSeconds: 30)
@@ -368,14 +324,7 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
         expiresAt: expiresAt,
         isCaller: true
     )
-    try fixture.transport.enqueue(
-        completeAuthResponse(wallets: [wallet], credential: credential),
-        for: WaasAPI.CompleteAuth.urlPath
-    )
-    try fixture.transport.enqueue(
-        UseWalletResponse(wallet: wallet),
-        for: WaasAPI.UseWallet.urlPath
-    )
+    try fixture.transport.enqueueSignIn(wallet, credential: credential)
 
     _ = try await fixture.client.completeEmailAuth(code: "123456")
     var changes: [OMSWalletSessionChangeEvent] = []
@@ -526,13 +475,10 @@ func TestWalletAuthEntryPointsRejectInvalidSessionLifetimeBeforeRequestOrSignOut
     expiredObservation.cancel()
     #expect(initialReplay?.wallet?.address == storedCredentials.wallet.address)
 
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "new-verifier",
-            loginHint: "new@example.com",
-            challenge: "new-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "new-verifier",
+        loginHint: "new@example.com",
+        challenge: "new-challenge"
     )
     try await fixture.client.startEmailAuth(email: "new@example.com")
 
@@ -574,14 +520,7 @@ private func waitForExpiredSession(
         expiresAt: "2026-01-01T00:00:00Z",
         isCaller: true
     )
-    try fixture.transport.enqueue(
-        completeAuthResponse(wallets: [wallet], credential: credential),
-        for: WaasAPI.CompleteAuth.urlPath
-    )
-    try fixture.transport.enqueue(
-        UseWalletResponse(wallet: wallet),
-        for: WaasAPI.UseWallet.urlPath
-    )
+    try fixture.transport.enqueueSignIn(wallet, credential: credential)
     fixture.transport.enqueueRawHTTPError(
         statusCode: 400,
         body: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8),
@@ -624,14 +563,7 @@ private func waitForExpiredSession(
         expiresAt: "2026-01-01T00:00:00Z",
         isCaller: true
     )
-    try fixture.transport.enqueue(
-        completeAuthResponse(wallets: [wallet], credential: credential),
-        for: WaasAPI.CompleteAuth.urlPath
-    )
-    try fixture.transport.enqueue(
-        UseWalletResponse(wallet: wallet),
-        for: WaasAPI.UseWallet.urlPath
-    )
+    try fixture.transport.enqueueSignIn(wallet, credential: credential)
     fixture.transport.enqueueRawHTTPError(
         statusCode: 400,
         body: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8),
@@ -797,13 +729,10 @@ private func waitForExpiredSession(
         return
     }
 
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "second-verifier",
-            loginHint: "second@example.com",
-            challenge: "second-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "second-verifier",
+        loginHint: "second@example.com",
+        challenge: "second-challenge"
     )
     try await fixture.client.startEmailAuth(email: "second@example.com")
     _ = try fixture.signer.credentialId()
@@ -945,13 +874,10 @@ private func waitForExpiredSession(
     let fixture = makeMockWalletClient()
     let idToken = try fakeOidcIdToken()
     let selectedWallet = testWallet(id: "wallet-def", address: "0xdef0000000000000000000000000000000000000")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: ""
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: ""
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1018,13 +944,10 @@ private func waitForExpiredSession(
 @Test func TestWalletSignInWithOidcIdTokenCanReturnManualWalletSelection() async throws {
     let fixture = makeMockWalletClient()
     let availableWallet = testWallet(id: "wallet-def", address: "0xdef0000000000000000000000000000000000000")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: ""
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: ""
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1060,13 +983,10 @@ private func waitForExpiredSession(
 @Test func TestWalletSignInWithOidcIdTokenStoresCustomProviderMetadata() async throws {
     let fixture = makeMockWalletClient()
     let selectedWallet = testWallet(id: "wallet-custom-oidc", address: "0xc057000000000000000000000000000000000000")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: ""
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: ""
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1127,13 +1047,10 @@ private func waitForExpiredSession(
         )
     )
     let selectedWallet = testWallet(id: "wallet-def", address: "0xdef0000000000000000000000000000000000000")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: ""
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: ""
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1158,13 +1075,10 @@ private func waitForExpiredSession(
 
 @Test func TestWalletSignInWithOidcIdTokenSignsOutWhenCompleteAuthFails() async throws {
     let fixture = makeMockWalletClient()
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: ""
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: ""
     )
     fixture.transport.enqueueHTTPError(
         statusCode: 500,
@@ -1199,13 +1113,7 @@ private func waitForExpiredSession(
 
 @Test func TestWalletStartOIDCRedirectAuthCustomGoogleProviderUsesProviderRedirectURI() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try fixture.transport.enqueueCommit(verifier: "oidc-verifier-123", challenge: "pkce-challenge")
     let provider = CustomOIDCProviderConfiguration(
         issuer: "https://accounts.google.com",
         clientID: "913882656162-7l4ofa0ou2hqo90umlkenhdop1f5inba.apps.googleusercontent.com",
@@ -1236,13 +1144,10 @@ private func waitForExpiredSession(
 
 @Test func TestWalletStartOIDCRedirectAuthCommitsVerifierBuildsAuthorizationURLAndStoresPendingAuth() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     let provider = CustomOIDCProviderConfiguration(
         issuer: "https://issuer.example",
@@ -1297,13 +1202,7 @@ private func waitForExpiredSession(
 
 @Test func TestWalletStartOidcRedirectAuthUsesAppleDefaultsThroughRelay() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try fixture.transport.enqueueCommit(verifier: "oidc-verifier-123", challenge: "pkce-challenge")
 
     let result = try await fixture.client.startOIDCRedirectAuth(
         provider: OMSRelayOIDCProviders.apple,
@@ -1338,13 +1237,7 @@ private func waitForExpiredSession(
 
 @Test func TestWalletStartOidcRedirectAuthUsesDerivedRelayForHelperProvider() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try fixture.transport.enqueueCommit(verifier: "oidc-verifier-123", challenge: "pkce-challenge")
 
     let result = try await fixture.client.startOIDCRedirectAuth(
         provider: OMSRelayOIDCProviders.google,
@@ -1389,13 +1282,7 @@ private func waitForExpiredSession(
         currentDate: { Date(timeIntervalSince1970: 1_767_225_599) },
         storedCredentials: storedCredentials
     )
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try fixture.transport.enqueueCommit(verifier: "oidc-verifier-123", challenge: "pkce-challenge")
 
     let result = try await fixture.client.startOIDCRedirectAuth(
         provider: OMSRelayOIDCProviders.google,
@@ -1413,13 +1300,7 @@ private func waitForExpiredSession(
 @Test func TestWalletOidcRedirectAuthCodeModeOmitsPkceAndUsesPendingAuthMode() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
     let selectedWallet = testWallet(id: "wallet-auth-code", address: "0xa7c0de0000000000000000000000000000000000")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try fixture.transport.enqueueCommit(verifier: "oidc-verifier-123", challenge: "pkce-challenge")
     try fixture.transport.enqueue(
         completeAuthResponse(
             identity: Identity(type: .oidc, iss: "https://issuer.example", sub: "oidc-sub-123"),
@@ -1481,13 +1362,10 @@ private func waitForExpiredSession(
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
     let selectedWallet = testWallet(id: "wallet-def", address: "0xdef0000000000000000000000000000000000000")
     let secondWallet = testWallet(id: "wallet-ghi", address: "0x0b10000000000000000000000000000000000000")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1501,12 +1379,7 @@ private func waitForExpiredSession(
         for: WaasAPI.UseWallet.urlPath
     )
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: testOIDCProvider
     )
 
     let result = try await fixture.client.handleOIDCRedirectCallback(
@@ -1554,13 +1427,10 @@ private func waitForExpiredSession(
 @Test func TestWalletHandleOidcRedirectCallbackCompletesAuthFromFragmentResponseMode() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
     let selectedWallet = testWallet(id: "wallet-fragment", address: "0xf4a6000000000000000000000000000000000000")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1574,12 +1444,7 @@ private func waitForExpiredSession(
         for: WaasAPI.UseWallet.urlPath
     )
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        ),
+        provider: testOIDCProvider,
         authorizeParams: ["response_mode": "fragment"]
     )
 
@@ -1610,13 +1475,10 @@ private func waitForExpiredSession(
         type: .solana,
         address: "0x07e4000000000000000000000000000000000000"
     )
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1626,12 +1488,7 @@ private func waitForExpiredSession(
         for: WaasAPI.CompleteAuth.urlPath
     )
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: testOIDCProvider
     )
 
     let result = try await fixture.client.handleOIDCRedirectCallback(
@@ -1662,13 +1519,10 @@ private func waitForExpiredSession(
         type: .solana,
         address: "0x07e4000000000000000000000000000000000000"
     )
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1678,12 +1532,7 @@ private func waitForExpiredSession(
         for: WaasAPI.CompleteAuth.urlPath
     )
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        ),
+        provider: testOIDCProvider,
         walletSelection: .manual,
         sessionLifetimeSeconds: 120
     )
@@ -1712,13 +1561,10 @@ private func waitForExpiredSession(
 @Test func TestWalletHandleOidcRedirectCallbackOverridesPendingCompletionPreferences() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
     let selectedWallet = testWallet(id: "wallet-def", address: "0xdef0000000000000000000000000000000000000")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1732,12 +1578,7 @@ private func waitForExpiredSession(
         for: WaasAPI.UseWallet.urlPath
     )
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        ),
+        provider: testOIDCProvider,
         walletSelection: .manual,
         sessionLifetimeSeconds: 120
     )
@@ -1797,21 +1638,13 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletHandleOidcRedirectCallbackIgnoresUnrelatedCallbackWithoutClearingPendingAuth() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: testOIDCProvider
     )
 
     let result = try await fixture.client.handleOIDCRedirectCallback(
@@ -1831,21 +1664,13 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletHandleOidcRedirectCallbackIgnoresInvalidStateWithoutClearingPendingAuth() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: testOIDCProvider
     )
 
     let result = try await fixture.client.handleOIDCRedirectCallback(
@@ -1879,13 +1704,10 @@ private func expectRealOidcCallbackStillCompletes(
 @Test func TestWalletHandleOidcRedirectCallbackConsumesPendingAuthWhenCancelled() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
     let selectedWallet = testWallet(id: "wallet-def", address: "0xdef0000000000000000000000000000000000000")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -1896,12 +1718,7 @@ private func expectRealOidcCallbackStillCompletes(
     )
     fixture.transport.enqueueCancellation(for: WaasAPI.UseWallet.urlPath)
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: testOIDCProvider
     )
 
     do {
@@ -1923,21 +1740,13 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletHandleOIDCRedirectCallbackThrowsAndClearsPendingAuthForProviderError() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            loginHint: "user@example.com",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier-123",
+        loginHint: "user@example.com",
+        challenge: "pkce-challenge"
     )
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: testOIDCProvider
     )
 
     do {
@@ -1957,13 +1766,7 @@ private func expectRealOidcCallbackStillCompletes(
 
 @Test func TestWalletHandleOIDCRedirectCallbackThrowsNormalizedBackendError() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier-123",
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try fixture.transport.enqueueCommit(verifier: "oidc-verifier-123", challenge: "pkce-challenge")
     fixture.transport.enqueueHTTPError(
         statusCode: 500,
         errorCode: WebRPCErrorKind.identityProviderError.code,
@@ -1971,12 +1774,7 @@ private func expectRealOidcCallbackStillCompletes(
         for: WaasAPI.CompleteAuth.urlPath
     )
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example/oauth/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: testOIDCProvider
     )
 
     do {
@@ -2252,13 +2050,7 @@ private func expectRealOidcCallbackStillCompletes(
         for: WaasPublicAPI.IsValidMessageSignature.urlPath
     )
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "solana-txn",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2099-01-01T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("solana-txn"),
         for: WaasAPI.PrepareSolanaTransfer.urlPath
     )
     try fixture.transport.enqueue(
@@ -2783,13 +2575,7 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
     fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
 
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-1",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-1"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     try fixture.transport.enqueue(
@@ -2813,13 +2599,7 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
     fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
 
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-1",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-1"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
 
@@ -2919,13 +2699,7 @@ private func sendFixture(_ method: SendMethod) throws -> MockWalletClientFixture
         wallet: Wallet(id: "wallet-main", type: method.walletType, address: "0xwallet", keyOrigin: .enclave)
     )
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-1",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2099-01-01T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-1"),
         for: method.preparePath
     )
     try fixture.transport.enqueue(ExecuteResponse(status: .executed), for: WaasAPI.Execute.urlPath)
@@ -3068,13 +2842,7 @@ func TestWalletSendTransactionCanSkipStatusPolling(viaCallContract: Bool) async 
     fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
 
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-no-poll-1",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-no-poll-1"),
         for: viaCallContract
             ? WaasAPI.PrepareEthereumContractCall.urlPath
             : WaasAPI.PrepareEthereumTransaction.urlPath
@@ -3117,13 +2885,7 @@ func TestWalletSendTransactionMarksTimedOutWhenPollingDeadlineExpires(
     fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
 
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-pending-1",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-pending-1"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     try fixture.transport.enqueue(
@@ -3161,13 +2923,7 @@ func TestWalletSendTransactionMarksTimedOutWhenPollingDeadlineExpires(
         let fixture = makeMockWalletClient()
         fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
         try fixture.transport.enqueue(
-            PrepareResponse(
-                txnId: "txn-invalid-polling-\(index)",
-                status: .quoted,
-                feeOptions: [],
-                sponsored: true,
-                expiresAt: "2026-04-27T00:00:00Z"
-            ),
+            sponsoredPrepareResponse("txn-invalid-polling-\(index)"),
             for: WaasAPI.PrepareEthereumTransaction.urlPath
         )
 
@@ -3187,61 +2943,34 @@ func TestWalletSendTransactionMarksTimedOutWhenPollingDeadlineExpires(
     }
 }
 
-@Test func TestWalletSendTransactionReturnsWhenPollingFindsHashBeforeExecuted() async throws {
-    let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
-
-    try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-hash-1",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
-        for: WaasAPI.PrepareEthereumTransaction.urlPath
-    )
-    try fixture.transport.enqueue(
-        ExecuteResponse(status: .pending),
-        for: WaasAPI.Execute.urlPath
-    )
-    try fixture.transport.enqueue(
-        WaasTransactionStatusResponse(status: .pending, txnHash: "0xsubmitted"),
-        for: WaasAPI.TransactionStatusMethod.urlPath
-    )
-
-    let txResult = try await fixture.client.sendTransaction(
-        network: .amoy,
-        request: SendTransactionRequest(to: "0xabc", value: "0")
-    )
-
-    #expect(txResult.txnId == "txn-hash-1")
-    #expect(txResult.status == .pending)
-    #expect(txResult.txnHash == "0xsubmitted")
-    #expect(txResult.statusResolution == .resolved)
-    #expect(fixture.transport.requestCount(for: WaasAPI.TransactionStatusMethod.urlPath) == 1)
+/// The first polled status that ends the wait: a hash before execution, a failure, or a hash for
+/// an already executed transaction.
+struct TerminalPollCase: Sendable {
+    let executed: WaasGenerated.TransactionStatus
+    let polled: WaasGenerated.TransactionStatus
+    let txnHash: String?
+    let status: TransactionStatus
 }
 
-@Test func TestWalletSendTransactionReturnsFailedStatusAsTerminal() async throws {
+@Test(arguments: [
+    TerminalPollCase(executed: .pending, polled: .pending, txnHash: "0xsubmitted", status: .pending),
+    TerminalPollCase(executed: .pending, polled: .failed, txnHash: nil, status: .failed),
+    TerminalPollCase(executed: .executed, polled: .pending, txnHash: "0xfastsubmitted", status: .pending),
+])
+func TestWalletSendTransactionStopsPollingOnATerminalStatusOrHash(poll: TerminalPollCase) async throws {
     let fixture = makeMockWalletClient()
     fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
 
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-failed",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-terminal"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     try fixture.transport.enqueue(
-        ExecuteResponse(status: .pending),
+        ExecuteResponse(status: poll.executed),
         for: WaasAPI.Execute.urlPath
     )
     try fixture.transport.enqueue(
-        WaasTransactionStatusResponse(status: .failed),
+        WaasTransactionStatusResponse(status: poll.polled, txnHash: poll.txnHash),
         for: WaasAPI.TransactionStatusMethod.urlPath
     )
 
@@ -3250,44 +2979,9 @@ func TestWalletSendTransactionMarksTimedOutWhenPollingDeadlineExpires(
         request: SendTransactionRequest(to: "0xabc", value: "0")
     )
 
-    #expect(txResult.txnId == "txn-failed")
-    #expect(txResult.status == .failed)
-    #expect(txResult.txnHash == nil)
-    #expect(txResult.statusResolution == .resolved)
-    #expect(fixture.transport.requestCount(for: WaasAPI.TransactionStatusMethod.urlPath) == 1)
-}
-
-@Test func TestWalletSendTransactionExecutedFastPathAcceptsStatusHash() async throws {
-    let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
-
-    try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-fast-hash-1",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
-        for: WaasAPI.PrepareEthereumTransaction.urlPath
-    )
-    try fixture.transport.enqueue(
-        ExecuteResponse(status: .executed),
-        for: WaasAPI.Execute.urlPath
-    )
-    try fixture.transport.enqueue(
-        WaasTransactionStatusResponse(status: .pending, txnHash: "0xfastsubmitted"),
-        for: WaasAPI.TransactionStatusMethod.urlPath
-    )
-
-    let txResult = try await fixture.client.sendTransaction(
-        network: .amoy,
-        request: SendTransactionRequest(to: "0xabc", value: "0")
-    )
-
-    #expect(txResult.txnId == "txn-fast-hash-1")
-    #expect(txResult.status == .pending)
-    #expect(txResult.txnHash == "0xfastsubmitted")
+    #expect(txResult.txnId == "txn-terminal")
+    #expect(txResult.status == poll.status)
+    #expect(txResult.txnHash == poll.txnHash)
     #expect(txResult.statusResolution == .resolved)
     #expect(fixture.transport.requestCount(for: WaasAPI.TransactionStatusMethod.urlPath) == 1)
 }
@@ -3539,6 +3233,24 @@ func makeMockWalletClient(
         projectId: projectId,
         oidcRedirectAuthStore: oidcRedirectAuthStore,
         indexerBackend: indexerBackend
+    )
+}
+
+let testOIDCProvider = CustomOIDCProviderConfiguration(
+    issuer: "https://issuer.example",
+    clientID: "client-123",
+    authorizationURL: "https://issuer.example/oauth/authorize",
+    providerRedirectURI: "omsclientswiftdemo://auth/callback"
+)
+
+/// A prepared transaction with nothing to pay.
+func sponsoredPrepareResponse(_ txnId: String) -> PrepareResponse {
+    PrepareResponse(
+        txnId: txnId,
+        status: .quoted,
+        feeOptions: [],
+        sponsored: true,
+        expiresAt: "2099-01-01T00:00:00Z"
     )
 }
 
@@ -4159,6 +3871,26 @@ final class MockWaasTransport: WebRPCTransport, @unchecked Sendable {
         responses[path, default: []].append(.success(body))
     }
 
+    func enqueueCommit(verifier: String, loginHint: String? = nil, challenge: String) throws {
+        try enqueue(
+            CommitVerifierResponse(verifier: verifier, loginHint: loginHint, challenge: challenge),
+            for: WaasAPI.CommitVerifier.urlPath
+        )
+    }
+
+    /// Queues the answers of a sign-in that selects the account's one `wallet`.
+    func enqueueSignIn(
+        _ wallet: WaasWallet,
+        email: String? = "user@example.com",
+        credential: WaasCredentialInfo = testCredential
+    ) throws {
+        try enqueue(
+            completeAuthResponse(wallets: [wallet], email: email, credential: credential),
+            for: WaasAPI.CompleteAuth.urlPath
+        )
+        try enqueue(UseWalletResponse(wallet: wallet), for: WaasAPI.UseWallet.urlPath)
+    }
+
     func enqueueHTTPError(
         statusCode: Int,
         errorCode: Int,
@@ -4183,15 +3915,6 @@ final class MockWaasTransport: WebRPCTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         responses[path, default: []].append(.httpError(statusCode: statusCode, body: body))
-    }
-
-    /// Queues the `WebrpcBadRoute` error a server returns for a method it does not have.
-    func enqueueWebRPCBadRoute(for path: String) {
-        enqueueRawHTTPError(
-            statusCode: 404,
-            body: Data(#"{"error":"WebrpcBadRoute","code":-2,"msg":"bad route","status":404}"#.utf8),
-            for: path
-        )
     }
 
     private func gate(for path: String) -> MockResponseGate? {

@@ -133,9 +133,6 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
         withLock { credentials[key]?.expiresAt = now().addingTimeInterval(-1) }
     }
 
-    func revokeCredential(_ key: String) {
-        withLock { credentials[key]?.revoked = true }
-    }
 
     /// Makes `key`'s sign-in older than the 10-minute step-up window.
     func ageSignIn(_ key: String) {

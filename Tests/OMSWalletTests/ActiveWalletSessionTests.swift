@@ -32,8 +32,7 @@ private func storedRecordJSON(version: Int = 2, walletJSON: String) -> String {
 @Test func TestCompletedAuthDefinesActiveWalletAndSessionTogether() async throws {
     let fixture = makeMockWalletClient()
     let wallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
-    try fixture.transport.enqueue(completeAuthResponse(wallets: [wallet]), for: WaasAPI.CompleteAuth.urlPath)
-    try fixture.transport.enqueue(UseWalletResponse(wallet: wallet), for: WaasAPI.UseWallet.urlPath)
+    try fixture.transport.enqueueSignIn(wallet)
     #expect(fixture.client.activeWallet == nil)
     #expect(fixture.client.session == nil)
 
@@ -199,12 +198,8 @@ private final class InterleavingTransport: WebRPCTransport, @unchecked Sendable 
 @Test func TestStaleInvalidAuthResponseKeepsNewerSession() async throws {
     let fixture = makeMockWalletClient()
     let newerWallet = testWallet(id: "newer-wallet", address: "0x1111111111111111111111111111111111111111")
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(verifier: "newer-verifier", challenge: "newer-challenge"),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
-    try fixture.transport.enqueue(completeAuthResponse(wallets: [newerWallet]), for: WaasAPI.CompleteAuth.urlPath)
-    try fixture.transport.enqueue(UseWalletResponse(wallet: newerWallet), for: WaasAPI.UseWallet.urlPath)
+    try fixture.transport.enqueueCommit(verifier: "newer-verifier", challenge: "newer-challenge")
+    try fixture.transport.enqueueSignIn(newerWallet)
     let staleResponse = completeAuthResponse(
         wallets: [],
         credential: WaasCredentialInfo(credentialId: "0xstale", type: .direct, expiresAt: "soon", isCaller: true)

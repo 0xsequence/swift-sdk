@@ -86,9 +86,10 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestOidcIdTokenSignInClaimsClaimableWalletOfRequestedType() async throws {
     let fixture = makeMockWalletClient()
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(verifier: "oidc-verifier", loginHint: "user@example.com", challenge: ""),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier",
+        loginHint: "user@example.com",
+        challenge: ""
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -258,14 +259,7 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestClaimWalletFailureSurfacesRequestErrorAndKeepsState() async throws {
     let fixture = makeMockWalletClient()
-    try fixture.transport.enqueue(
-        completeAuthResponse(wallets: [ownedEthereumWallet]),
-        for: WaasAPI.CompleteAuth.urlPath
-    )
-    try fixture.transport.enqueue(
-        UseWalletResponse(wallet: ownedEthereumWallet),
-        for: WaasAPI.UseWallet.urlPath
-    )
+    try fixture.transport.enqueueSignIn(ownedEthereumWallet)
     fixture.transport.enqueueRawHTTPError(
         statusCode: 404,
         body: accountNotFoundBody,

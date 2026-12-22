@@ -17,16 +17,6 @@ private func makeActiveWalletFixture(
     return fixture
 }
 
-private func sponsoredPrepareResponse(_ txnId: String) -> PrepareResponse {
-    PrepareResponse(
-        txnId: txnId,
-        status: .quoted,
-        feeOptions: [],
-        sponsored: true,
-        expiresAt: "2099-01-01T00:00:00Z"
-    )
-}
-
 private func expectValidationError<T>(
     _ operation: OMSWalletOperation,
     _ body: () async throws -> T

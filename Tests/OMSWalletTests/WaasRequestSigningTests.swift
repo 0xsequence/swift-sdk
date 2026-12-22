@@ -353,13 +353,7 @@ private let staleNonceBody = Data(
     let fixture = makeMockWalletClient()
     activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-stale-nonce",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2099-01-01T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-stale-nonce"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueRawHTTPError(statusCode: 412, body: staleNonceBody, for: WaasAPI.Execute.urlPath)

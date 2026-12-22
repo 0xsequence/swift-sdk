@@ -720,22 +720,10 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
 
 @Test func TestPublicErrorContractsOidcLocalErrorsHaveNoUpstreamDetails() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier",
-            loginHint: nil,
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try fixture.transport.enqueueCommit(verifier: "oidc-verifier", challenge: "pkce-challenge")
 
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example.test",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example.test/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: publicErrorOIDCProvider
     )
 
     await expectPublicError(
@@ -751,21 +739,9 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
     )
 
     let invalidLifetimeFixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-789" })
-    try invalidLifetimeFixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier",
-            loginHint: nil,
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try invalidLifetimeFixture.transport.enqueueCommit(verifier: "oidc-verifier", challenge: "pkce-challenge")
     let invalidLifetimeStart = try await invalidLifetimeFixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example.test",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example.test/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: publicErrorOIDCProvider
     )
     await expectPublicError(
         try await invalidLifetimeFixture.client.handleOIDCRedirectCallback(
@@ -783,23 +759,11 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
         oidcRedirectAuthStoreOverride: ThrowingOIDCRedirectAuthStore(),
         oidcNonceGenerator: { "nonce-456" }
     )
-    try storageFixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier",
-            loginHint: nil,
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try storageFixture.transport.enqueueCommit(verifier: "oidc-verifier", challenge: "pkce-challenge")
 
     await expectPublicError(
         try await storageFixture.client.startOIDCRedirectAuth(
-            provider: CustomOIDCProviderConfiguration(
-                issuer: "https://issuer.example.test",
-                clientID: "client-123",
-                authorizationURL: "https://issuer.example.test/authorize",
-                providerRedirectURI: "omsclientswiftdemo://auth/callback"
-            )
+            provider: publicErrorOIDCProvider
         ),
         equals: error(
             code: .storageError,
@@ -965,13 +929,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
 @Test func TestPublicErrorContractsTransactionExecuteFailuresAreUnconfirmedWrites() async throws {
     let fixture = makeRestoredWalletClient()
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-execute",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-execute"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     // No answer WaaS could have sent: the same txnId is sent again three times, then left
@@ -1016,13 +974,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
     // it closes the transaction as failed and never sends it, so the write is not unconfirmed.
     let fixture = makeRestoredWalletClient()
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-reverted",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-reverted"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueRawHTTPError(
@@ -1060,13 +1012,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
     // Execute still rejected after the resends was never submitted.
     let fixture = makeRestoredWalletClient()
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-stale-nonce",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-stale-nonce"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     for _ in 0..<3 {
@@ -1114,13 +1060,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     // 7207 also in Execute's access checks), so the write is not unconfirmed.
     let fixture = makeRestoredWalletClient()
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-refused",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-refused"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueRawHTTPError(
@@ -1229,13 +1169,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
 @Test func TestPublicErrorContractsTransactionStatusPollingFailuresPreserveTxnAndUpstreamDetails() async throws {
     let backendFixture = makeRestoredWalletClient()
     try backendFixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-status",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-status"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     try backendFixture.transport.enqueue(
@@ -1272,13 +1206,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
 
     let transportFixture = makeRestoredWalletClient()
     try transportFixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-transport",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-transport"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     try transportFixture.transport.enqueue(
@@ -1477,6 +1405,13 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     #expect(invalidUrlFailure.retryable == nil)
     #expect(invalidUrlFailure.upstreamError == nil)
 }
+
+private let publicErrorOIDCProvider = CustomOIDCProviderConfiguration(
+    issuer: "https://issuer.example.test",
+    clientID: "client-123",
+    authorizationURL: "https://issuer.example.test/authorize",
+    providerRedirectURI: "omsclientswiftdemo://auth/callback"
+)
 
 private func makeRestoredWalletClient() -> MockWalletClientFixture {
     let fixture = makeMockWalletClient()

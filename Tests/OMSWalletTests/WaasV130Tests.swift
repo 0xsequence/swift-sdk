@@ -792,7 +792,7 @@ func TestGuestLinkSignsInAgainAfterARefusal(isStale: Bool) async throws {
     let fixture = makeMockWalletClient()
     activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     try fixture.transport.enqueue(
-        PrepareResponse(txnId: "txn-resend", status: .quoted, feeOptions: [], sponsored: true, expiresAt: "2099-01-01T00:00:00Z"),
+        sponsoredPrepareResponse("txn-resend"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueRawHTTPError(
@@ -855,7 +855,7 @@ func TestGuestLinkSignsInAgainAfterARefusal(isStale: Bool) async throws {
     }
 
     try fixture.transport.enqueue(
-        PrepareResponse(txnId: "txn-guarded", status: .quoted, feeOptions: [], sponsored: true, expiresAt: "2099-01-01T00:00:00Z"),
+        sponsoredPrepareResponse("txn-guarded"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueRawHTTPError(

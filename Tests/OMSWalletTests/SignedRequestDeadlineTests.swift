@@ -87,7 +87,7 @@ private func sessionTransport(
     let fixture = makeMockWalletClient()
     activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     try fixture.transport.enqueue(
-        PrepareResponse(txnId: "txn-unsent", status: .quoted, feeOptions: [], sponsored: true, expiresAt: "2099-01-01T00:00:00Z"),
+        sponsoredPrepareResponse("txn-unsent"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueError(RequestNotSentError(underlying: SigningFailure()), for: WaasAPI.Execute.urlPath)
@@ -327,7 +327,7 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     // Nothing reached WaaS, so the transaction is not unconfirmed and has no `txnId` to check.
     let host = CountingURLProtocol.register(responses: [
         "/PrepareEthereumTransaction": try WebRPCJSON.makeEncoder().encode(
-            PrepareResponse(txnId: "txn-unsent", status: .quoted, feeOptions: [], sponsored: true, expiresAt: "2099-01-01T00:00:00Z")
+            sponsoredPrepareResponse("txn-unsent")
         )
     ])
     let signer = BlockingSigner(blockOn: "/Execute", blockSeconds: 1)
@@ -400,6 +400,3 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     try await Task.sleep(nanoseconds: 100_000_000)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/SignMessage") == 0)
 }
-
-// MARK: - Session activity
-

@@ -66,9 +66,10 @@ private final class ChangeRecorder {
     let fixture = makeMockWalletClient()
     try activate(firstWallet, in: fixture)
     let recorder = ChangeRecorder(fixture.client)
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(verifier: "verifier", loginHint: "other@example.com", challenge: "challenge"),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "verifier",
+        loginHint: "other@example.com",
+        challenge: "challenge"
     )
 
     try await fixture.client.startEmailAuth(email: "other@example.com")
