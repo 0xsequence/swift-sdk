@@ -41,6 +41,39 @@ should be present, and which tests own the contract.
   but post-submit status polling failed. Retry by checking transaction status
   with the returned `txnId`.
 
+## Error codes
+
+| Code | Meaning | Was anything sent? | What to do |
+|---|---|---|---|
+| `OMS_HTTP_ERROR` (`.httpError`) | The service answered with an HTTP error. | Reads and auth: no effect. Writes: see the send codes. | Retry if `retryable`. HTTP 401: check the publishable key. |
+| `OMS_INVALID_RESPONSE` (`.invalidResponse`) | A response could not be read or did not have the expected shape. | The request was sent. | Check the current state before repeating a write. |
+| `OMS_REQUEST_FAILED` (`.requestFailed`) | The request failed or was refused; the message has the reason. | It may have reached the service. | Fix what the message names, or retry if `retryable`. |
+| `OMS_AUTH_COMMITMENT_CONSUMED` (`.authCommitmentConsumed`) | The sign-in code or redirect was already used. | Yes. | Start the sign-in again. |
+| `OMS_SESSION_MISSING` (`.sessionMissing`) | No session, wallet or pending sign-in, or it changed during the call. | No. | Sign in, or start the email sign-in or link first. |
+| `OMS_SESSION_EXPIRED` (`.sessionExpired`) | The session ended. | No. | Sign in again. |
+| `OMS_WALLET_SELECTION_STALE` (`.walletSelectionStale`) | The pending wallet selection was replaced. | No. | Use the current selection, or sign in again. |
+| `OMS_WALLET_SELECTION_UNAVAILABLE` (`.walletSelectionUnavailable`) | The wallet is not one of the offered options. | No. | Pick an offered wallet. |
+| `OMS_WALLET_SELECTION_IN_FLIGHT` (`.walletSelectionInFlight`) | A selection is already being processed. | No. | Wait for it to finish. |
+| `OMS_TRANSACTION_EXECUTION_UNCONFIRMED` (`.transactionExecutionUnconfirmed`) | The send could not be confirmed. | It may have been. | Do not send again; call `getTransactionStatus(txnId:)`. |
+| `OMS_TRANSACTION_STATUS_LOOKUP_FAILED` (`.transactionStatusLookupFailed`) | Sent, but the status could not be read. | Yes. | Call `getTransactionStatus(txnId:)`. |
+| `OMS_VALIDATION_ERROR` (`.validationError`) | An argument or setting is not valid. | No. | Correct what the message names. |
+| `OMS_STORAGE_ERROR` (`.storageError`) | The keychain could not be read or written. | Usually not. | Retry once the keychain can be used, for example after unlocking the device. |
+| `OMS_ATTESTATION_VERIFICATION_FAILED` (`.attestationVerificationFailed`) | The response could not be proven to come from the wallet service. | It may have reached the service. | Do not trust the result. With an HTTP status in the message, fix that first. |
+| `OMS_WALLET_ADDRESS_ALREADY_IMPORTED` (`.walletAddressAlreadyImported`) | The imported address already has a wallet. | Yes; nothing was created. | Use the existing wallet. |
+| `OMS_WALLET_OUTCOME_UNCONFIRMED` (`.walletOutcomeUnconfirmed`) | A wallet may have been created, claimed or imported. | Yes. | Call `listWallets()` before trying again. |
+| `OMS_STEP_UP_REQUIRED` (`.stepUpRequired`) | Linking or unlinking needs a recent sign-in. | Yes; nothing changed. | Sign in again, then retry. |
+| `OMS_GUARD_REJECTED` (`.guardRejected`) | The guard co-signer refused. | Nothing was signed or sent. | Change the request. |
+| `OMS_GUARD_UNAVAILABLE` (`.guardUnavailable`) | The guard co-signer could not be reached. | Nothing was signed or sent. | Retry later. |
+| `OMS_GUEST_WALLET_UNREACHABLE` (`.guestWalletUnreachable`) | The saved guest wallet can no longer be reached. | No. | Offer account sign-in; `deleteGuestAccount()` starts a new guest. |
+| `OMS_FEE_OPTION_NOT_SELECTED` (`.feeOptionNotSelected`) | No fee option was chosen, or `.firstAvailable` found none the wallet can pay. | No. | Fund the wallet or choose an offered option, then send again. |
+| `OMS_CODE_INCORRECT` (`.codeIncorrect`) | The emailed code is wrong. | Yes; nothing changed. | Enter the code again. |
+| `OMS_CODE_EXPIRED` (`.codeExpired`) | The emailed code can no longer be used. | Yes; nothing changed. | Call `startEmailAuth(email:)` or `startEmailLink(email:)` again. |
+| `OMS_SIGN_IN_CANCELLED` (`.signInCancelled`) | The user cancelled at the sign-in provider. | No sign-in or link was made. | Offer sign-in again. |
+
+Insufficient funds has no code of its own. It shows up as `feeOptionNotSelected` when no fee option
+can be paid, or as a failed send whose `upstreamError.cause` says why (a simulation failure, WaaS
+code `7314`, among them).
+
 ## Maintenance Approach
 
 - Update this matrix, `Tests/OMSWalletTests/PublicErrorContractsTests.swift`,
@@ -62,6 +95,11 @@ should be present, and which tests own the contract.
   recovery behavior are unchanged.
 
 ## SDK Matrix
+
+WaaS errors carry their reason in the message (`<generic>: <cause>`), with what to check added for
+HTTP 401. `getBalances` and `getTransactionHistory` refuse a `walletAddress` that is not `0x` and 40
+hex digits with `.validationError` before any request, as the EVM signature checks do. A provider
+`access_denied` or `user_cancelled_authorize` callback is `.signInCancelled`.
 
 | Public surface | Failure family | User-facing error | Recovery meaning | `upstreamError` | Covering test |
 |---|---|---|---|---|---|
@@ -85,7 +123,7 @@ should be present, and which tests own the contract.
 | `signTypedData`, `signTronTypedData`, `isValidTypedDataSignature`, `isValidTronTypedDataSignature` | `typedData` holds a `.number` of 2^53 or more (or infinity or NaN), which may have been rounded | `.validationError`; nothing is sent | Pass the integer as a decimal `.string`, `.integer` or `.unsignedInteger`, or the whole typed data as a `.string` of its JSON text | Absent | `SignatureVerificationTests.swift` |
 | `isValidMessageSignature`, `isValidTypedDataSignature`, `isValidSolanaMessageSignature`, `isValidTronMessageSignature`, `isValidTronTypedDataSignature` called without `walletAddress` | No active wallet, or the active wallet belongs to another chain family | `.sessionMissing` (or `.sessionExpired`), or `.validationError` | Sign in with a wallet of the method's family, or pass `walletAddress`; with an address no session is required. A locally expired session is first refreshed with `GetCredential`; no other request is made | Absent | `SignatureVerificationTests.swift` |
 | `isValidMessageSignature`, `isValidTypedDataSignature`, `isValidSolanaMessageSignature`, `isValidTronMessageSignature`, `isValidTronTypedDataSignature` called with an empty or whitespace-only `walletAddress` | Blank address; it does not fall back to the active wallet | `.validationError` ("walletAddress must not be empty") | Pass a wallet address, or omit `walletAddress` to use the active wallet. No remote request was made | Absent | `SignatureVerificationTests.swift` |
-| Wallet signing, transactions, import, and owner access methods | SDK-local validation, wallet-family mismatch (checked against the active wallet's stored type), non-bare contract `method` name, or fee-selection failure | `.validationError` | Correct parameters, select the required wallet family, or fix local fee selection; do not retry as an upstream outage | Absent | `PublicErrorContractsTests.swift`, `WalletImportTests.swift`, `MockWalletTests.swift`, `TronWalletTests.swift` |
+| Wallet signing, transactions, import, and owner access methods | SDK-local validation, wallet-family mismatch (checked against the active wallet's stored type), non-bare contract `method` name, or no fee options offered | `.validationError`; `.feeOptionNotSelected` when the selector returns none | Correct parameters, select the required wallet family, or fix local fee selection; do not retry as an upstream outage | Absent | `PublicErrorContractsTests.swift`, `WalletImportTests.swift`, `MockWalletTests.swift`, `TronWalletTests.swift` |
 | Wallet auth, selection, creation, import, and `listWallets` methods | Successful WaaS response with an Ethereum wallet address that is not `0x` plus 40 hex digits (any of these methods), an unreadable credential `expiresAt`, or a wallet to activate with an unknown network family or key origin (auth, selection, creation, and import only) | `.invalidResponse` | Treat the payload as unusable; the wallet is not activated | Absent | `ActiveWalletSessionTests.swift` |
 | `omsWallet.wallet.importWallet`, `importEncryptedWallet` | Address already imported (WaaS `AddressAlreadyImported`, code `7313`) | `.walletAddressAlreadyImported` (`OMS_WALLET_ADDRESS_ALREADY_IMPORTED`), `status == 409`, `retryable == false`; the active wallet is unchanged | Select the existing wallet or use a different key | Present | `PublicErrorContractsTests.swift` |
 | `omsWallet.wallet.signInAsGuest` | The saved guest wallet IDs cannot be read from the keychain | `.storageError`, before any request; the guest key and saved IDs are kept | Retry once the keychain can be read | Absent | `WaasV130Tests.swift` |
@@ -101,7 +139,7 @@ should be present, and which tests own the contract.
 | `omsWallet.wallet.getTransactionStatus` | Direct status lookup backend failure | `.httpError`, `.requestFailed`, or `.invalidResponse` with `operation == .walletGetTransactionStatus` | Retry status lookup or surface backend status to the user | Present | `PublicErrorContractsTests.swift` |
 | `omsWallet.wallet` methods that prepare or sign on a wallet with a guard co-signer | The guard refuses the request (`GuardRejected`, `7315`, HTTP 403) or cannot be reached (`GuardUnavailable`, `7316`, HTTP 503) | `.guardRejected` (`retryable == false`) or `.guardUnavailable` (`retryable == true`); a first `Execute` refused this way carries no `txnId`. A resend refused this way stays `.transactionExecutionUnconfirmed` with the `txnId`, since the earlier send may have landed | Nothing was signed or submitted by the refused request. Retry `7316` later; `7315` needs the cause resolved first | Present | `WaasV130Tests.swift` |
 | `startEmailLink`, `completeEmailLink`, `linkOidcIdToken`, `startOIDCRedirectLink`, `handleOIDCRedirectLinkCallback`, `unlinkAccount` | The sign-in is more than 10 minutes old (`StepUpRequired`, `7209`) | `.stepUpRequired`, `retryable == false`; the session stays active. For the link methods, a guest whose link gets `StepUpRequired` or `Unauthorized` (`7207`) is signed in again with its key and the link sent once more instead | Nothing was linked or unlinked; sign in again, then retry within 10 minutes. `StepUpRequired` uses up no code attempt | Present | `WaasV130Tests.swift` |
-| `completeEmailLink` | Wrong code (`AnswerIncorrect`) | `.requestFailed`; the link attempt is kept. `.authCommitmentConsumed` and `.attestationVerificationFailed` end the attempt | Enter the code again, or start the link again | Present | `WaasV130Tests.swift` |
+| `completeEmailLink` | Wrong code (`AnswerIncorrect`) | `.codeIncorrect` (`AnswerIncorrect`) or `.codeExpired` (`ChallengeExpired`, `TooManyAttempts`), for `completeEmailAuth` too; the pending attempt is kept. `.authCommitmentConsumed` and `.attestationVerificationFailed` end the attempt | Enter the code again, or start the link again | Present | `WaasV130Tests.swift` |
 | `omsWallet.wallet.signInAsGuest` | WaaS answers `UseWallet` of the wallet saved for the wallet type with `WalletNotFound` (`7300`) or `AccountNotFound` (`7301`): the wallet is gone, or the guest key no longer owns it | `.guestWalletUnreachable` (`OMS_GUEST_WALLET_UNREACHABLE`), `underlyingError` the `UseWallet` error; no session, and no wallet was created | Sign in with the linked account, or call `deleteGuestAccount()` and sign in as a new guest | Absent (on `underlyingError`) | `WaasV130Tests.swift` |
 | `omsWallet.wallet.signInAsGuest` | `UseWallet` of the saved wallet fails any other way (transport failure, timeout, 5xx, another WaaS error) | The request error (`.requestFailed` or `.httpError`, `retryable` as for any request); no session, no wallet created, the guest key and saved wallet IDs stay | Retry `signInAsGuest`; it reaches the same wallet | Present when WaaS answered | `WaasV130Tests.swift` |
 | `startEmailLink`, `linkOidcIdToken`, `startOIDCRedirectLink`, and the retry after a step-up refusal in `completeEmailLink`, `linkOidcIdToken` and `handleOIDCRedirectLinkCallback`, in a guest session | Binding a wallet the guest owns to the new guest sign-in fails other than with `WalletNotFound` (`7300`) or `AccountNotFound` (`7301`), which leave that wallet out | The request error; `LinkAndSwitchAccount` is not sent, the session stays the guest session, the guest key and saved wallet IDs stay | Retry the link; it covers every wallet the guest owns | Present when WaaS answered | `WaasV130Tests.swift` |
