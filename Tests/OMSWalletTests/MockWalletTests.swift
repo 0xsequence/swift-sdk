@@ -3009,16 +3009,26 @@ func TestCallsToTheActiveWalletItselfAreRefused(call: SelfCall) async throws {
     #expect(fixture.transport.requestCount(for: call.method.preparePath) == 0)
 }
 
-@Test(arguments: [nil, "", "0x"])
-func TestPlainTransferToTheActiveWalletItselfIsSent(data: String?) async throws {
-    let fixture = try sendFixture(.request, address: selfAddress)
+@Test(arguments: [
+    (SendMethod.request, nil), (.request, ""), (.request, "0x"), (.tronTransaction, nil), (.tronTransaction, "")
+] as [(SendMethod, String?)])
+func TestPlainTransferToTheActiveWalletItselfIsSent(method: SendMethod, data: String?) async throws {
+    let fixture = try sendFixture(method, address: selfAddress)
 
-    let response = try await fixture.client.sendTransaction(
-        network: .amoy,
-        request: SendTransactionRequest(to: selfAddress, value: "1", data: data)
-    )
+    let response = if method == .tronTransaction {
+        try await fixture.client.sendTronTransaction(network: .nile, to: selfAddress, value: "1", data: data)
+    } else {
+        try await fixture.client.sendTransaction(
+            network: .amoy,
+            request: SendTransactionRequest(to: selfAddress, value: "1", data: data)
+        )
+    }
 
     #expect(response.txnId == "txn-1")
+    // Empty data is no data, and is not sent.
+    let prepare = try fixture.transport.requestObject(for: method.preparePath)
+    #expect(prepare["data"] as? String == (data == "0x" ? "0x" : nil))
+    #expect((prepare["data"] == nil) == (data != "0x"))
 }
 
 enum SessionInterruption: CaseIterable {

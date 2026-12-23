@@ -210,8 +210,9 @@ let trc20Transfer = try await omsWallet.wallet.callTronContract(
 )
 ```
 
-Omitting `data` from `sendTronTransaction` sends a plain TRX transfer. Passing `data`, even `"0x"`,
-makes the transaction a contract call: `"0x"` calls the recipient contract's payable fallback.
+Omitting `data` from `sendTronTransaction`, or passing an empty string, sends a plain TRX transfer.
+Any other `data`, even `"0x"`, makes the transaction a contract call: `"0x"` calls the recipient
+contract's payable fallback.
 
 Tron transactions report `.pending` with a `txnHash` until the block is solidified (about a
 minute), so status polling returns as soon as the hash is available.

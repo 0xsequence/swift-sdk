@@ -170,7 +170,9 @@ extension WalletClient {
         try await runSessionOperation(.walletSendTransaction) {
             try requireAddressChecksum(request.to, field: "to")
             let wallet = try await signingWallet(.ethereum)
-            if let data = request.data, !data.isEmpty, data != "0x" {
+            // Empty data is no data.
+            let data = request.data?.isEmpty == true ? nil : request.data
+            if data != nil, data != "0x" {
                 try requireNotCallingItself(request.to, wallet: wallet)
             }
             let prepared = try await signedClient.prepareEthereumTransaction(
@@ -179,7 +181,7 @@ extension WalletClient {
                     walletId: wallet.walletId,
                     to: request.to,
                     value: request.value,
-                    data: request.data,
+                    data: data,
                     mode: request.mode.waasValue
                 )
             )
@@ -268,8 +270,9 @@ extension WalletClient {
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendTronTransaction) {
             let wallet = try await signingWallet(.tron)
-            // `data` is forwarded as given: nil omits the field (a TRX transfer), while any value,
-            // even "0x", makes this a contract call.
+            // Without `data`, or with empty data, the field is omitted (a TRX transfer). Any other
+            // value, even "0x", makes this a contract call.
+            let data = data?.isEmpty == true ? nil : data
             if data != nil {
                 try requireNotCallingItself(to, wallet: wallet)
             }
