@@ -5,6 +5,7 @@
 ```swift
 let grants = try await omsWallet.wallet.listAccess()
 
+// All pages are of one wallet: switching the active wallet in between throws `.sessionMissing`.
 for try await page in omsWallet.wallet.listAccessPages(pageSize: 25) {
     print(page.grants)
 }

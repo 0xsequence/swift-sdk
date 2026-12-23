@@ -70,7 +70,8 @@ extension WalletClient {
     }
 
     /// Returns credential-access pages for this wallet until the wallet service stops returning a
-    /// cursor.
+    /// cursor. All pages are of the wallet active at the first one; if another wallet is active by
+    /// then, the next page throws `sessionMissing`.
     public func listAccessPages(pageSize: UInt32? = nil, type: AccessGrantType? = nil) -> ListAccessPages {
         ListAccessPages(client: self, pageSize: pageSize, type: type)
     }
@@ -81,9 +82,23 @@ extension WalletClient {
         cursor: String? = nil,
         type: AccessGrantType? = nil
     ) async throws -> AccessGrantPage {
+        try await accessGrantPage(of: nil, pageSize: pageSize, cursor: cursor, type: type).page
+    }
+
+    /// One page of the active wallet's grants and that wallet's ID. With `expectedWalletId` the
+    /// page is of that wallet or none.
+    fileprivate func accessGrantPage(
+        of expectedWalletId: String?,
+        pageSize: UInt32?,
+        cursor: String?,
+        type: AccessGrantType?
+    ) async throws -> (walletId: String, page: AccessGrantPage) {
         try await runSessionOperation(.walletListAccessPage) {
             let walletId = try await requireActiveWalletId()
             try requireActiveCredential()
+            if let expectedWalletId, expectedWalletId != walletId {
+                throw OMSWalletError(code: .sessionMissing, message: "Active wallet session changed")
+            }
             let response = try await signedClient.listAccess(
                 ListAccessRequest(
                     walletId: walletId,
@@ -97,7 +112,7 @@ extension WalletClient {
                     DecodingError.Context(codingPath: [], debugDescription: "Access response contains an invalid credential")
                 )
             }
-            return AccessGrantPage(grants: grants, page: response.page?.sdkValue)
+            return (walletId, AccessGrantPage(grants: grants, page: response.page?.sdkValue))
         }
     }
 
@@ -294,7 +309,8 @@ public struct ListAccessPages: AsyncSequence {
         private let pageSize: UInt32?
         private let type: AccessGrantType?
         private var cursor: String?
-        private var hasStarted = false
+        /// The wallet of the first page; `nil` until it arrived.
+        private var walletId: String?
 
         fileprivate init(client: WalletClient, pageSize: UInt32?, type: AccessGrantType?) {
             self.client = client
@@ -304,16 +320,17 @@ public struct ListAccessPages: AsyncSequence {
 
         public mutating func next() async throws -> AccessGrantPage? {
             try await runOMSWalletOperation(.walletListAccessPages) {
-                if hasStarted && cursor == nil {
+                if walletId != nil && cursor == nil {
                     return nil
                 }
 
-                let response = try await client.listAccessPage(
+                let (listedWalletId, response) = try await client.accessGrantPage(
+                    of: walletId,
                     pageSize: pageSize,
                     cursor: cursor,
                     type: type
                 )
-                hasStarted = true
+                walletId = listedWalletId
                 cursor = client.nonEmptyCursor(response.page?.cursor)
                 return response
             }

@@ -1953,6 +1953,24 @@ private func expectRealOidcCallbackStillCompletes(
     #expect(feeSelectorFixture.transport.requestCount(for: WaasAPI.PrepareEthereumContractCall.urlPath) == 0)
 }
 
+@Test func TestAccessPagesStayOnTheWalletOfTheFirstPage() async throws {
+    let fixture = makeMockWalletClient()
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try fixture.transport.enqueue(
+        WaasListAccessResponse(credentials: [], page: WaasPage(cursor: "next")),
+        for: WaasAPI.ListAccess.urlPath
+    )
+    var pages = fixture.client.listAccessPages(pageSize: 1).makeAsyncIterator()
+    _ = try await pages.next()
+
+    switchTestWallet(fixture.client, to: activeTestWallet("0x2222222222222222222222222222222222222222", id: "wallet-other"))
+
+    let error = await #expect(throws: OMSWalletError.self) { _ = try await pages.next() }
+    #expect(error?.code == .sessionMissing)
+    #expect(error?.operation == .walletListAccessPages)
+    #expect(fixture.transport.requestCount(for: WaasAPI.ListAccess.urlPath) == 1)
+}
+
 @Test func TestWalletListAccessPaginationHelpersUseWaasPages() async throws {
     let fixture = makeMockWalletClient()
     try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))

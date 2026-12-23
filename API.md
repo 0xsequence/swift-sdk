@@ -345,7 +345,8 @@ public func listAccessPages(pageSize: UInt32? = nil, type: AccessGrantType? = ni
 ```
 
 Returns credential-access pages for this wallet until the wallet service stops returning a
-cursor.
+cursor. All pages are of the wallet active at the first one; if another wallet is active by
+then, the next page throws `sessionMissing`.
 
 ### `WalletClient.getRemoteAccessSession(sessionId:)`
 
