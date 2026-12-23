@@ -245,7 +245,7 @@ try omsWallet.wallet.deleteGuestAccount()
 
 Linking an account while signed in as a guest upgrades the guest: the account takes over every
 wallet the guest owns (including wallets the guest created or imported) and becomes the session's
-identity. If any of those wallets cannot be reached for a reason other than the wallet service answering
+identity. Creating, claiming or importing a wallet waits while a link is under way. If any of those wallets cannot be reached for a reason other than the wallet service answering
 that it is gone or no longer the guest's (7300, 7301), the link is not sent: the call throws the request
 error, and the guest session, key and wallet IDs stay, so retry the link. If the connection drops
 while the upgrade completes, the SDK checks whether it went through and finishes it, or does so when

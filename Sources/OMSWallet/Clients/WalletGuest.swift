@@ -225,6 +225,19 @@ extension WalletClient {
         return walletId
     }
 
+    /// Runs `body`, a request that gives the guest of `session` another wallet, while no guest link
+    /// is running, so that a link's list of the guest's wallets cannot miss it. Other sessions run it
+    /// at once. `body` must not wait for `reauthenticateGuest()`.
+    func withGuestWalletTurn<T>(in session: SessionState, _ body: () async throws -> T) async throws -> T {
+        guard withSessionLock({ session.signedIn?.auth.isGuest == true }) else {
+            return try await body()
+        }
+        return try await withGuestKey {
+            try requireCurrentSession(session)
+            return try await body()
+        }
+    }
+
     /// Runs `body` once no other guest sign-in or guest link is running. `body` must not wait for
     /// `reauthenticateGuest()`, which takes the same turn.
     func withGuestKey<T>(_ body: () async throws -> T) async throws -> T {

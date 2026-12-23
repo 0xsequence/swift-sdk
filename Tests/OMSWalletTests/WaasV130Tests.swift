@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import OMSWallet
 
-struct FakeWaasFixture {
+struct FakeWaasFixture: @unchecked Sendable {
     let client: WalletClient
     let waas: FakeWaas
     let signer: MockCredentialSigner
@@ -529,6 +529,29 @@ func TestGuestUpgradeWithALostAnswerIsFinished(_ answer: FakeWaas.LostAnswer) as
 
     try await expectUpgraded(fixture)
     #expect(fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath) == signIns)
+}
+
+@Test(arguments: [WriteCall.createWallet, .claimWallet, .importWallet])
+func TestAWalletTheGuestGainsDuringAnUpgradeGoesToTheAccount(_ call: WriteCall) async throws {
+    let fixture = makeFakeWaasClient()
+    _ = try await guestLinkingAnEmail(fixture)
+    let upgrade = fixture.waas.hold(WaasAPI.LinkAndSwitchAccount.urlPath)
+    let linking = Task { try await fixture.client.completeEmailLink(code: FakeWaas.emailCode) }
+    await upgrade.waitForRequest()
+
+    // The guest sign-in already created a wallet of its own.
+    let sent = fixture.waas.requestCount(call.path)
+    let gaining = Task { try await call.run(fixture) }
+    try await waitUntil {
+        fixture.client.guestKeyGate.hasWaiters || fixture.waas.requestCount(call.path) > sent
+    }
+    #expect(fixture.waas.requestCount(call.path) == sent)
+    upgrade.release()
+    try await linking.value
+    try await gaining.value
+
+    let gained = try #require(fixture.client.activeWallet?.id)
+    #expect(fixture.waas.linkedIdentities(gained).map(\.type.wireValue) == ["email"])
 }
 
 @Test func TestGuestUpgradeThatWasNotCommittedStaysAGuest() async throws {

@@ -41,16 +41,18 @@ extension WalletClient {
             } else {
                 sealed = try P256HPKE.seal(recipientPublicKey: recipientPublicKey, plaintext: plaintext)
             }
-            let wallet = try await requestImportWallet(
-                walletType: privateKey.walletType,
-                keyMaterial: EncryptedWalletImportKeyMaterial(
-                    keyId: recipient.keyId,
-                    cipherSuite: recipient.cipherSuite,
-                    encapsulatedKey: sealed.encapsulatedKey.base64EncodedString(),
-                    ciphertext: sealed.ciphertext.base64EncodedString()
-                ),
-                reference: reference
-            )
+            let wallet = try await withGuestWalletTurn(in: session) {
+                try await requestImportWallet(
+                    walletType: privateKey.walletType,
+                    keyMaterial: EncryptedWalletImportKeyMaterial(
+                        keyId: recipient.keyId,
+                        cipherSuite: recipient.cipherSuite,
+                        encapsulatedKey: sealed.encapsulatedKey.base64EncodedString(),
+                        ciphertext: sealed.ciphertext.base64EncodedString()
+                    ),
+                    reference: reference
+                )
+            }
             try await requireWalletImportStart(start, in: session)
             try commitWallet(wallet, to: session)
             return WalletActivationResult(wallet: wallet)
@@ -81,11 +83,13 @@ extension WalletClient {
         try await runSessionOperation(.walletImportEncryptedWallet) {
             let (session, start) = try await walletImportStart(for: walletType)
             try WalletImportValidation.validateReference(reference)
-            let wallet = try await requestImportWallet(
-                walletType: walletType,
-                keyMaterial: keyMaterial,
-                reference: reference
-            )
+            let wallet = try await withGuestWalletTurn(in: session) {
+                try await requestImportWallet(
+                    walletType: walletType,
+                    keyMaterial: keyMaterial,
+                    reference: reference
+                )
+            }
             try await requireWalletImportStart(start, in: session)
             try commitWallet(wallet, to: session)
             return WalletActivationResult(wallet: wallet)

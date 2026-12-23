@@ -122,7 +122,10 @@ extension WalletClient {
     @discardableResult
     public func claimWallet(walletId: String) async throws -> WalletActivationResult {
         try await runSessionOperation(.walletClaimWallet) {
-            try await activate(.claim(walletId: walletId), in: try await sessionForActivation())
+            let session = try await sessionForActivation()
+            return try await withGuestWalletTurn(in: session) {
+                try await activate(.claim(walletId: walletId), in: session)
+            }
         }
     }
 
@@ -139,7 +142,10 @@ extension WalletClient {
         reference: String? = nil
     ) async throws -> WalletActivationResult {
         try await runSessionOperation(.walletCreateWallet) {
-            try await activate(.create(walletType, reference: reference), in: try await sessionForActivation())
+            let session = try await sessionForActivation()
+            return try await withGuestWalletTurn(in: session) {
+                try await activate(.create(walletType, reference: reference), in: session)
+            }
         }
     }
 
