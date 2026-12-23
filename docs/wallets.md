@@ -125,7 +125,9 @@ optionally prefixed with `0x`, through `.ethereum`/`.ethereumBytes` or `.tron`/`
 of either. The SDK does not persist plaintext imported keys. For
 caller-managed HPKE flows, use `getWalletImportRecipientKey(cipherSuite:)` and then
 `importEncryptedWallet(walletType:keyMaterial:reference:)`; both responses remain attestation
-verified.
+verified. The recipient `publicKey` is base64 SPKI DER for P-256 and the base64 raw key for X-Wing.
+Seal in HPKE base mode with empty info and aad, and pass `encapsulatedKey` (for P-256 the
+uncompressed point) and `ciphertext` as base64.
 
 ## Get a wallet ID token
 

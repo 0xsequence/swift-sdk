@@ -60,6 +60,8 @@ extension WalletImportPrivateKey {
     }
 }
 
+/// The key to seal an imported private key to, with HPKE base mode and empty info and aad.
+/// `publicKey` is base64: SPKI DER for P-256, the raw key for X-Wing.
 public struct WalletImportRecipientKey: Equatable, Sendable {
     public let keyId: String
     public let cipherSuite: WalletImportCipherSuite
