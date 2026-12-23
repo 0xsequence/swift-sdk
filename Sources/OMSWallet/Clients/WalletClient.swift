@@ -332,12 +332,15 @@ public final class WalletClient: @unchecked Sendable {
         publishableKeyHolder.update(publishableKey)
     }
 
-    private static func makePublicClient(
+    static func makePublicClient(
         publishableKey: PublishableKeyHolder,
         environment: OMSWalletEnvironment
     ) -> WaasPublicClient {
         return WaasPublicClient(
             baseURL: environment.walletApiUrl,
+            transport: WaasGenerated.URLSessionWebRPCTransport(
+                session: URLSession(configuration: .default, delegate: RedirectRefusal(), delegateQueue: nil)
+            ),
             headers: {
                 [
                     "Api-Key": publishableKey.current

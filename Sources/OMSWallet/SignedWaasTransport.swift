@@ -38,7 +38,7 @@ struct SignedWaasTransport: WebRPCTransport, ReportsSendStart {
         self.signer = signer
         self.attestation = attestation
         self.session = session
-        self.client = HttpClient(session: session)
+        self.client = HttpClient(session: session, delegate: RedirectRefusal())
     }
 
     func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {

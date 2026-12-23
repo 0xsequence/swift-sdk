@@ -13,15 +13,32 @@ enum HttpError: Error {
     case transport(Error)
 }
 
+/// Answers every redirect with the redirect response itself, so a request, its signature and its
+/// body go only to the address they were made for.
+final class RedirectRefusal: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 @available(macOS 12.0, iOS 15.0, *)
 final class HttpClient : Sendable {
     private let session: URLSession
     private let timeoutInterval: TimeInterval
+    private let delegate: (any URLSessionTaskDelegate)?
 
     init(
         session: URLSession = .shared,
-        timeoutInterval: TimeInterval = 30
+        timeoutInterval: TimeInterval = 30,
+        delegate: (any URLSessionTaskDelegate)? = nil
     ) {
+        self.delegate = delegate
         self.session = session
         self.timeoutInterval = timeoutInterval
     }
@@ -81,10 +98,11 @@ final class HttpClient : Sendable {
     /// between received bytes.
     private func dataWithinTimeout(for request: URLRequest) async throws -> (Data, URLResponse) {
         let session = self.session
+        let delegate = self.delegate
         let timeoutInterval = self.timeoutInterval
         return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
             group.addTask {
-                try await session.data(for: request)
+                try await session.data(for: request, delegate: delegate)
             }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(timeoutInterval * 1_000_000_000))

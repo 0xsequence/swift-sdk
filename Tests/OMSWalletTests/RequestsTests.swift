@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Network
 import Testing
 @testable import OMSWallet
 
@@ -222,4 +223,109 @@ private func base64UrlEncode(_ data: Data) -> String {
         .replacingOccurrences(of: "+", with: "-")
         .replacingOccurrences(of: "/", with: "_")
         .replacingOccurrences(of: "=", with: "")
+}
+
+@Test func TestWaasRequestsDoNotFollowRedirects() async throws {
+    let server = try await RedirectingServer()
+    defer { server.stop() }
+    let environment = OMSWalletEnvironment(walletApiUrl: server.url, indexerGatewayUrl: server.url)
+    let signer = MockCredentialSigner()
+    let fixture = makeMockWalletClient(
+        environment: environment,
+        signer: signer,
+        authClient: WaasClient(baseURL: server.url, transport: SignedWaasTransport(
+            publishableKey: PublishableKeyHolder("test-publishable-key"),
+            scope: "test-project-id",
+            signer: { signer },
+            attestation: nil
+        )),
+        publicClient: WalletClient.makePublicClient(
+            publishableKey: PublishableKeyHolder("test-publishable-key"),
+            environment: environment
+        )
+    )
+
+    let signed = await #expect(throws: OMSWalletError.self) {
+        try await fixture.client.startEmailAuth(email: "user@example.com")
+    }
+    let unsigned = await #expect(throws: OMSWalletError.self) {
+        _ = try await fixture.client.isValidMessageSignature(
+            network: .amoy, walletAddress: "0x" + String(repeating: "11", count: 20),
+            message: "hello", signature: "0xsigned"
+        )
+    }
+
+    #expect(signed?.status == 307)
+    #expect(unsigned?.status == 307)
+    #expect(server.paths == [WaasAPI.CommitVerifier.urlPath, WaasPublicAPI.IsValidMessageSignature.urlPath])
+}
+
+/// A local HTTP server that redirects every request, and answers the redirected one with success.
+private final class RedirectingServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "RedirectingServer")
+    private let received = LockedBox<[String]>([])
+    private(set) var url = ""
+
+    var paths: [String] { received.withValue { $0 } }
+
+    init() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        listener = try NWListener(using: parameters, on: .any)
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.serve(connection)
+        }
+        await withCheckedContinuation { continuation in
+            listener.stateUpdateHandler = { [listener] state in
+                if case .ready = state {
+                    listener.stateUpdateHandler = nil
+                    continuation.resume()
+                }
+            }
+            listener.start(queue: queue)
+        }
+        url = "http://127.0.0.1:\(try #require(listener.port).rawValue)"
+    }
+
+    func stop() {
+        listener.cancel()
+    }
+
+    private func serve(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        read(connection, Data())
+    }
+
+    private func read(_ connection: NWConnection, _ request: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+            guard let self, error == nil else { return }
+            let request = request + (data ?? Data())
+            let text = String(decoding: request, as: UTF8.self)
+            let parts = text.components(separatedBy: "\r\n\r\n")
+            let length = text.components(separatedBy: "\r\n")
+                .first { $0.lowercased().hasPrefix("content-length:") }
+                .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+            guard parts.count > 1, parts[1].utf8.count >= length else {
+                if !isComplete {
+                    read(connection, request)
+                }
+                return
+            }
+            answer(connection, path: String(text.split(separator: " ").dropFirst().first ?? ""))
+        }
+    }
+
+    private func answer(_ connection: NWConnection, path: String) {
+        let response: String
+        if path == "/redirected" {
+            let body = #"{"isValid":true,"verifier":"verifier","loginHint":"","challenge":"challenge"}"#
+            response = "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        } else {
+            received.withValue { $0.append(path) }
+            response = "HTTP/1.1 307 Temporary Redirect\r\nLocation: \(url)/redirected\r\n"
+                + "Content-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+    }
 }

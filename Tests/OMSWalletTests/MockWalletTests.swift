@@ -3381,6 +3381,7 @@ func makeMockWalletClient(
     currentDate: @escaping () -> Date = Date.init,
     storedCredentials: StorableCredentials? = nil,
     authClient: WaasClient? = nil,
+    publicClient: WaasPublicClient? = nil,
     // Runs the session read at once; pass a `ForegroundTrigger` to hold it.
     runWhenActive: @escaping (@escaping @Sendable () -> Void) -> ForegroundActivation.Cancel = { body in
         body()
@@ -3418,7 +3419,7 @@ func makeMockWalletClient(
         baseURL: environment.walletApiUrl,
         transport: transport
     )
-    let publicClient = WaasPublicClient(
+    let publicClient = publicClient ?? WaasPublicClient(
         baseURL: environment.walletApiUrl,
         transport: transport
     )
