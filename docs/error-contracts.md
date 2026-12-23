@@ -99,7 +99,7 @@ do {
 | `OMS_TRANSACTION_STATUS_LOOKUP_FAILED` (`.transactionStatusLookupFailed`) | Sent, but the status could not be read. | Yes. | Call `getTransactionStatus(txnId:)`. |
 | `OMS_VALIDATION_ERROR` (`.validationError`) | An argument or setting is not valid. | No. | Correct what the message names. |
 | `OMS_STORAGE_ERROR` (`.storageError`) | The keychain could not be read or written. | Usually not. | Retry once the keychain can be used, for example after unlocking the device. |
-| `OMS_ATTESTATION_VERIFICATION_FAILED` (`.attestationVerificationFailed`) | The response could not be proven to come from the wallet service. | It may have reached the service. | Do not trust the result. With an HTTP status in the message, fix that first. |
+| `OMS_ATTESTATION_VERIFICATION_FAILED` (`.attestationVerificationFailed`) | The response could not be proven to come from the wallet service. | It may have reached the service. | Do not trust the result. With an HTTP status in the message, fix that first. With a clock difference in the message, check the device's date and time. |
 | `OMS_WALLET_ADDRESS_ALREADY_IMPORTED` (`.walletAddressAlreadyImported`) | The imported address already has a wallet. | Yes; nothing was created. | Use the existing wallet. |
 | `OMS_WALLET_OUTCOME_UNCONFIRMED` (`.walletOutcomeUnconfirmed`) | A wallet may have been created, claimed or imported. | Yes. | Call `listWallets()` before trying again. |
 | `OMS_STEP_UP_REQUIRED` (`.stepUpRequired`) | Linking or unlinking needs a recent sign-in. | Yes; nothing changed. | Sign in again, then retry. |

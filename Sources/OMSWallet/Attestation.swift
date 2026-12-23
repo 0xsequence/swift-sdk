@@ -7,7 +7,7 @@ enum WalletImportAttestationError {
 }
 
 enum AttestationVerifier {
-    private static let rootSha256 = "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b"
+    static let awsNitroRootSha256 = "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b"
     private static let maxAge: TimeInterval = 5 * 60
 
     static func verify(
@@ -23,6 +23,7 @@ enum AttestationVerifier {
         policy: OMSWalletAttestationPolicy = .pinned,
         endorsementHeader: String? = nil,
         endorsement: EndorsementConfig? = nil,
+        rootSha256: String = awsNitroRootSha256,
         now: Date = Date()
     ) throws {
         guard let documentBytes = Data(base64Encoded: encodedDocument),
@@ -78,8 +79,12 @@ enum AttestationVerifier {
             throw attestationError("WaaS attestation payload is missing required fields")
         }
         let timestampDate = Date(timeIntervalSince1970: TimeInterval(timestamp) / 1_000)
-        guard abs(timestampDate.timeIntervalSince(now)) <= maxAge else {
-            throw attestationError("WaaS attestation timestamp is outside the accepted freshness window")
+        let age = abs(timestampDate.timeIntervalSince(now))
+        guard age <= maxAge else {
+            throw attestationError(
+                "WaaS attestation timestamp is outside the accepted freshness window: it differs from the "
+                    + "device clock by \(Int(age)) seconds. Check the device's date and time."
+            )
         }
         guard !pcrs.isEmpty, pcrs.count <= 32 else {
             throw attestationError("WaaS attestation contains an invalid PCR measurement")
@@ -118,7 +123,7 @@ enum AttestationVerifier {
             }
             return bytes
         }
-        let leafKey = try verifyCertificateChain(leaf: certificate, bundle: bundle, now: now)
+        let leafKey = try verifyCertificateChain(leaf: certificate, bundle: bundle, rootSha256: rootSha256, now: now)
         let signatureInput = try AttestationCBOR.encode(.array([
             .textString("Signature1"),
             .byteString(protectedHeader),
@@ -182,7 +187,12 @@ enum AttestationVerifier {
         return version
     }
 
-    private static func verifyCertificateChain(leaf: Data, bundle: [Data], now: Date) throws -> SecKey {
+    private static func verifyCertificateChain(
+        leaf: Data,
+        bundle: [Data],
+        rootSha256: String,
+        now: Date
+    ) throws -> SecKey {
         // AWS specifies cabundle as [ROOT_CERT, INTERM_1, ..., INTERM_N].
         // https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html
         guard let rootData = bundle.first,
@@ -212,6 +222,12 @@ enum AttestationVerifier {
               SecCertificateCopyData(trustedRoot) as Data == rootData,
               let key = SecCertificateCopyKey(leafCertificate) else {
             throw attestationError("WaaS attestation certificate chain is incomplete")
+        }
+        // The signature check accepts any curve; ES384 means P-384.
+        let attributes = SecKeyCopyAttributes(key) as? [String: Any]
+        guard attributes?[kSecAttrKeyType as String] as? String == kSecAttrKeyTypeECSECPrimeRandom as String,
+              attributes?[kSecAttrKeySizeInBits as String] as? Int == 384 else {
+            throw attestationError("WaaS attestation leaf key is not P-384")
         }
         return key
     }
