@@ -1090,10 +1090,10 @@ private func normalizedBase58Address(_ address: String?) -> String? {
     return trimmed
 }
 
+/// `value` base units as a decimal amount, or `nil` when it cannot be formatted.
 private func formatTokenAmount(_ value: String?, decimals: Int?) -> String? {
-    guard let value else { return nil }
-    guard let decimals else { return value }
-    return (try? formatUnits(value: value, decimals: decimals)) ?? value
+    guard let value, let decimals else { return nil }
+    return try? formatUnits(value: value, decimals: decimals)
 }
 
 /// Validates a `maxBurn` cap: a positive decimal number of sun, without leading zeros.

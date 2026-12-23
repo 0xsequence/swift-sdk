@@ -173,8 +173,9 @@ let txResult = try await omsWallet.wallet.sendTransaction(
 
 Custom selectors receive `FeeOptionWithBalance` values. For Ethereum fees, `balance`
 contains the matching `TokenBalance` when available. For Ethereum, Solana, and Tron fees,
-`available` is formatted with the token decimals, `availableRaw` is the raw integer
-balance, and `decimals` is the token decimal count used for formatting. This lets
+`available` is formatted with the token decimals (`nil` when they are unknown),
+`availableRaw` is the raw integer balance, and `decimals` is the token decimal count used for
+formatting. This lets
 `.firstAvailable` select the first affordable option on any network family. Unsponsored
 transactions require the selector to return a fee selection. Sponsored transactions
 invoke the selector with an empty array; return `nil` after acknowledging the free fee,

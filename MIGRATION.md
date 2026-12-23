@@ -53,6 +53,11 @@ case .nativeTransfer(let to, let limit):   // to: String
 case .nativeTransfer(let to, let limit):   // to: [String]?
 ```
 
+### Fee balances
+
+`FeeOptionWithBalance.available` is `nil` when the token's decimals are unknown (previously the
+amount in base units). `availableRaw` is unchanged.
+
 ### `onPrepared`
 
 Every send and contract call takes an optional `onPrepared`, awaited with the `txnId` before

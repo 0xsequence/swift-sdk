@@ -2487,6 +2487,55 @@ func TestFeeOptionSelectorFirstAvailableParsesUnsignedDecimals(
     }
 }
 
+@Test func TestFeeBalanceIsNotFormattedWhenTheTokenDecimalsAreUnknown() async throws {
+    let fixture = try sendFixture(.request)
+    fixture.indexerBackend.setTokenBalances(
+        [
+            ContractTokenBalance(
+                contractType: "ERC20",
+                contractAddress: "0xUSDC",
+                accountAddress: "0x1111111111111111111111111111111111111111",
+                tokenId: "0",
+                balance: "2000",
+                blockHash: "0xblock",
+                blockNumber: 1,
+                chainId: 80002
+            )
+        ],
+        for: "0xusdc"
+    )
+    fixture.transport.reset(WaasAPI.PrepareEthereumTransaction.urlPath)
+    try fixture.transport.enqueue(
+        PrepareResponse(
+            txnId: "txn-1",
+            status: .quoted,
+            feeOptions: [
+                WaasFeeOption(
+                    token: WaasFeeToken(
+                        network: "amoy", name: "USD Coin", symbol: "USDC", type: "ERC20", contractAddress: "0xUSDC"
+                    ),
+                    value: "1000",
+                    displayValue: "1000"
+                )
+            ],
+            sponsored: false,
+            expiresAt: "2099-01-01T00:00:00Z"
+        ),
+        for: WaasAPI.PrepareEthereumTransaction.urlPath
+    )
+    let received = LockedBox<FeeOptionWithBalance?>(nil)
+
+    try await SendMethod.request.send(fixture.client, selectFeeOption: .custom { options in
+        received.withValue { $0 = options.first }
+        return options.first?.selection
+    })
+
+    let option = try #require(received.withValue { $0 })
+    #expect(option.availableRaw == "2000")
+    #expect(option.decimals == nil)
+    #expect(option.available == nil)
+}
+
 @Test func TestWalletSendTransactionCustomSelectorReceivesFeeOptionBalances() async throws {
     let fixture = makeMockWalletClient()
     try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
@@ -4265,6 +4314,13 @@ final class MockWaasTransport: WebRPCTransport, @unchecked Sendable {
     private var recordedRequests: [RecordedWebRPCRequest] = []
     private var gates: [String: MockResponseGate] = [:]
     private var nextGates: [String: MockResponseGate] = [:]
+
+    /// Drops the responses queued for `path`.
+    func reset(_ path: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        responses[path] = nil
+    }
 
     func enqueue<T: Encodable>(_ response: T, for path: String) throws {
         let body = try WebRPCJSON.makeEncoder().encode(response)
