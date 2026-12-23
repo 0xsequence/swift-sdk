@@ -829,7 +829,8 @@ extension WalletClient {
         resolution: TransactionStatusResolution
     ) {
         let timeoutMs = options.timeoutMs ?? Self.defaultTransactionStatusPollTimeoutMs
-        let deadlineMs = currentTimeMs() + Double(timeoutMs)
+        // A clock that setting the device's time does not move and that runs while the device sleeps.
+        let deadlineMs = monotonicTimeMs() + Double(timeoutMs)
         var lastStatus = TransactionStatusResponse(status: fallbackStatus)
         var completedPolls = 0
 
@@ -865,7 +866,7 @@ extension WalletClient {
                 completedPolls: completedPolls,
                 options: options
             )
-            let remainingMs = deadlineMs - currentTimeMs()
+            let remainingMs = deadlineMs - monotonicTimeMs()
             if remainingMs <= 0 {
                 return (lastStatus, .timedOut)
             }
@@ -886,8 +887,8 @@ extension WalletClient {
         return options.intervalMs ?? Self.defaultTransactionStatusPollIntervalMs
     }
 
-    private func currentTimeMs() -> Double {
-        currentDate().timeIntervalSince1970 * 1_000
+    private func monotonicTimeMs() -> Double {
+        Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000
     }
 
     private func validateTransactionStatusPollingOptions(

@@ -3086,6 +3086,34 @@ func TestWalletSendTransactionMarksTimedOutWhenPollingDeadlineExpires(
     #expect(fixture.transport.requestCount(for: WaasAPI.TransactionStatusMethod.urlPath) == 1)
 }
 
+@Test func TestStatusPollingIsNotCutShortWhenTheDeviceClockMoves() async throws {
+    let polls = LockedBox<MockWaasTransport?>(nil)
+    let fixture = makeMockWalletClient(currentDate: {
+        // The clock jumps a day ahead once the first status is in.
+        let transport = polls.withValue { $0 }
+        let hasPolled = transport.map { $0.requestCount(for: WaasAPI.TransactionStatusMethod.urlPath) > 0 } == true
+        return Date().addingTimeInterval(hasPolled ? 86_400 : 0)
+    })
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    polls.withValue { $0 = fixture.transport }
+    try fixture.transport.enqueue(sponsoredPrepareResponse("txn-1"), for: WaasAPI.PrepareEthereumTransaction.urlPath)
+    try fixture.transport.enqueue(ExecuteResponse(status: .pending), for: WaasAPI.Execute.urlPath)
+    for status in [WaasGenerated.TransactionStatus.pending, .executed] {
+        try fixture.transport.enqueue(
+            WaasTransactionStatusResponse(status: status),
+            for: WaasAPI.TransactionStatusMethod.urlPath
+        )
+    }
+
+    let result = try await fixture.client.sendTransaction(
+        network: .amoy,
+        request: SendTransactionRequest(to: "0xabc", value: "0"),
+        statusPolling: TransactionStatusPollingOptions(timeoutMs: 60_000, fastIntervalMs: 1)
+    )
+
+    #expect(result.statusResolution == .resolved)
+}
+
 @Test func TestWalletSendTransactionRejectsInvalidPollingOptionsBeforeExecute() async throws {
     let invalidOptions = [
         TransactionStatusPollingOptions(intervalMs: 0),
