@@ -120,6 +120,9 @@ extension WalletClient {
     /// Sends native token from the active Ethereum wallet. While the status is pending, follow up
     /// with `getTransactionStatus(txnId:)`.
     ///
+    /// - Parameter onPrepared: Awaited with the `txnId` once the wallet service has prepared the
+    ///   transaction and before anything is submitted, so the app can store it. If it throws,
+    ///   nothing is sent.
     /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
     ///   returned with status `.failed`, not thrown.
     /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
@@ -132,20 +135,25 @@ extension WalletClient {
         selectFeeOption: FeeOptionSelector? = nil,
         mode: TransactionMode = .relayer,
         waitForStatus: Bool = true,
-        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
+        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
+        onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil
     ) async throws -> SendTransactionResponse {
         try await sendTransaction(
             network: network,
             request: SendTransactionRequest(to: to, value: value, mode: mode),
             selectFeeOption: selectFeeOption,
             waitForStatus: waitForStatus,
-            statusPolling: statusPolling
+            statusPolling: statusPolling,
+            onPrepared: onPrepared
         )
     }
 
     /// Sends a transaction with calldata from the active Ethereum wallet. While the status is
     /// pending, follow up with `getTransactionStatus(txnId:)`.
     ///
+    /// - Parameter onPrepared: Awaited with the `txnId` once the wallet service has prepared the
+    ///   transaction and before anything is submitted, so the app can store it. If it throws,
+    ///   nothing is sent.
     /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
     ///   returned with status `.failed`, not thrown.
     /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
@@ -156,7 +164,8 @@ extension WalletClient {
         request: SendTransactionRequest,
         selectFeeOption: FeeOptionSelector? = nil,
         waitForStatus: Bool = true,
-        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
+        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
+        onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendTransaction) {
             try requireAddressChecksum(request.to, field: "to")
@@ -180,7 +189,8 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                wallet: wallet
+                wallet: wallet,
+                onPrepared: onPrepared
             )
         }
     }
@@ -188,6 +198,9 @@ extension WalletClient {
     /// Sends SOL or an SPL token from the active Solana wallet. While the status is pending, follow
     /// up with `getTransactionStatus(txnId:)`.
     ///
+    /// - Parameter onPrepared: Awaited with the `txnId` once the wallet service has prepared the
+    ///   transaction and before anything is submitted, so the app can store it. If it throws,
+    ///   nothing is sent.
     /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
     ///   returned with status `.failed`, not thrown.
     /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
@@ -201,7 +214,8 @@ extension WalletClient {
         selectFeeOption: FeeOptionSelector? = nil,
         mode: TransactionMode = .relayer,
         waitForStatus: Bool = true,
-        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
+        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
+        onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendSolanaTransfer) {
             let wallet = try await signingWallet(.solana)
@@ -222,7 +236,8 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                wallet: wallet
+                wallet: wallet,
+                onPrepared: onPrepared
             )
         }
     }
@@ -232,6 +247,9 @@ extension WalletClient {
     /// - Parameter maxBurn: The most TRX, in sun (decimal), the transaction may burn for energy
     ///   and bandwidth. The wallet service quotes within it or refuses; nothing is sent when the
     ///   quote does not confirm the cap.
+    /// - Parameter onPrepared: Awaited with the `txnId` once the wallet service has prepared the
+    ///   transaction and before anything is submitted, so the app can store it. If it throws,
+    ///   nothing is sent.
     /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
     ///   returned with status `.failed`, not thrown.
     /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
@@ -245,7 +263,8 @@ extension WalletClient {
         maxBurn: String? = nil,
         selectFeeOption: FeeOptionSelector? = nil,
         waitForStatus: Bool = true,
-        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
+        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
+        onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendTronTransaction) {
             let wallet = try await signingWallet(.tron)
@@ -272,13 +291,17 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                wallet: wallet
+                wallet: wallet,
+                onPrepared: onPrepared
             )
         }
     }
 
     /// Calls a Tron contract method. `maxBurn` caps the TRX burned, as for `sendTronTransaction`.
     ///
+    /// - Parameter onPrepared: Awaited with the `txnId` once the wallet service has prepared the
+    ///   transaction and before anything is submitted, so the app can store it. If it throws,
+    ///   nothing is sent.
     /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
     ///   returned with status `.failed`, not thrown.
     /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
@@ -292,7 +315,8 @@ extension WalletClient {
         maxBurn: String? = nil,
         selectFeeOption: FeeOptionSelector? = nil,
         waitForStatus: Bool = true,
-        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
+        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
+        onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletCallTronContract) {
             let wallet = try await signingWallet(.tron)
@@ -316,7 +340,8 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                wallet: wallet
+                wallet: wallet,
+                onPrepared: onPrepared
             )
         }
     }
@@ -324,6 +349,9 @@ extension WalletClient {
     /// Calls a contract method from the active Ethereum wallet. While the status is pending, follow
     /// up with `getTransactionStatus(txnId:)`.
     ///
+    /// - Parameter onPrepared: Awaited with the `txnId` once the wallet service has prepared the
+    ///   transaction and before anything is submitted, so the app can store it. If it throws,
+    ///   nothing is sent.
     /// - Returns: The `txnId`, status and, once known, hash. A transaction that failed on chain is
     ///   returned with status `.failed`, not thrown.
     /// - Throws: `OMSWalletError` with `sessionMissing`, `validationError`, `feeOptionNotSelected`,
@@ -337,7 +365,8 @@ extension WalletClient {
         selectFeeOption: FeeOptionSelector? = nil,
         mode: TransactionMode = .relayer,
         waitForStatus: Bool = true,
-        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()
+        statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(),
+        onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletCallContract) {
             try requireAddressChecksum(contractAddress, field: "contractAddress")
@@ -364,7 +393,8 @@ extension WalletClient {
                 feeOptionSelector: selectFeeOption,
                 waitForStatus: waitForStatus,
                 statusPolling: statusPolling,
-                wallet: wallet
+                wallet: wallet,
+                onPrepared: onPrepared
             )
         }
     }
@@ -592,10 +622,15 @@ extension WalletClient {
         feeOptionSelector: FeeOptionSelector?,
         waitForStatus: Bool,
         statusPolling: TransactionStatusPollingOptions,
-        wallet: WalletScope
+        wallet: WalletScope,
+        onPrepared: (@Sendable (String) async throws -> Void)?
     ) async throws -> SendTransactionResponse {
         if waitForStatus {
             try validateTransactionStatusPollingOptions(statusPolling)
+        }
+        // Nothing is submitted yet: an error here stops the transaction.
+        if let onPrepared {
+            try await runAppCallback { try await onPrepared(prepareResponse.txnId) }
         }
         let feeOptionSelection = try await selectFeeOption(
             feeBalanceNetwork: feeBalanceNetwork,

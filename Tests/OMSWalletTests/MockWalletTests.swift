@@ -2720,22 +2720,28 @@ enum SendMethod: CaseIterable {
         }
     }
 
-    func send(_ client: WalletClient, selectFeeOption: FeeOptionSelector) async throws {
+    func send(
+        _ client: WalletClient,
+        selectFeeOption: FeeOptionSelector? = nil,
+        onPrepared: (@Sendable (String) async throws -> Void)? = nil
+    ) async throws {
         _ = switch self {
         case .transaction:
-            try await client.sendTransaction(network: .amoy, to: "0xabc", value: "0", selectFeeOption: selectFeeOption)
+            try await client.sendTransaction(network: .amoy, to: "0xabc", value: "0", selectFeeOption: selectFeeOption, onPrepared: onPrepared)
         case .request:
             try await client.sendTransaction(
                 network: .amoy,
                 request: SendTransactionRequest(to: "0xabc", value: "0"),
-                selectFeeOption: selectFeeOption
+                selectFeeOption: selectFeeOption,
+                onPrepared: onPrepared
             )
         case .contractCall:
             try await client.callContract(
                 network: .amoy,
                 contractAddress: "0xabc",
                 method: "mint",
-                selectFeeOption: selectFeeOption
+                selectFeeOption: selectFeeOption,
+                onPrepared: onPrepared
             )
         case .solanaTransfer:
             try await client.sendSolanaTransfer(
@@ -2743,16 +2749,18 @@ enum SendMethod: CaseIterable {
                 asset: "SOL",
                 to: "recipient",
                 amount: "1",
-                selectFeeOption: selectFeeOption
+                selectFeeOption: selectFeeOption,
+                onPrepared: onPrepared
             )
         case .tronTransaction:
-            try await client.sendTronTransaction(network: .nile, to: "recipient", selectFeeOption: selectFeeOption)
+            try await client.sendTronTransaction(network: .nile, to: "recipient", selectFeeOption: selectFeeOption, onPrepared: onPrepared)
         case .tronContractCall:
             try await client.callTronContract(
                 network: .nile,
                 contractAddress: "contract",
                 method: "mint",
-                selectFeeOption: selectFeeOption
+                selectFeeOption: selectFeeOption,
+                onPrepared: onPrepared
             )
         }
     }
@@ -2787,6 +2795,44 @@ func TestAKeyThatCannotBeCreatedOrUsedIsAStorageError(_ failure: KeyFailure) asy
     #expect(error?.code == .storageError, "\(String(describing: error))")
     #expect(error?.operation == .walletStartEmailAuth)
     #expect(error?.errorDescription?.contains(failure == .creation ? "no key slot" : "key refused") == true)
+}
+
+@Test(arguments: SendMethod.allCases)
+func TestOnPreparedGetsTheTransactionBeforeItIsSubmitted(_ method: SendMethod) async throws {
+    let fixture = try sendFixture(method)
+    let prepared = LockedBox<[String]>([])
+    let transport = fixture.transport
+
+    try await method.send(fixture.client) { txnId in
+        #expect(transport.requestCount(for: WaasAPI.Execute.urlPath) == 0)
+        prepared.withValue { $0.append(txnId) }
+    }
+
+    #expect(prepared.withValue { $0 } == ["txn-1"])
+    #expect(transport.requestCount(for: WaasAPI.Execute.urlPath) == 1)
+}
+
+@Test(arguments: SendMethod.allCases)
+func TestNothingIsSubmittedWhenOnPreparedThrows(_ method: SendMethod) async throws {
+    struct StoreFailed: Error {}
+    let fixture = try sendFixture(method)
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        try await method.send(fixture.client) { _ in throw StoreFailed() }
+    }
+
+    #expect(error?.code == .validationError)
+    #expect(error?.underlyingError is StoreFailed)
+    #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 0)
+}
+
+@Test func TestOnPreparedCancellationPassesThrough() async throws {
+    let fixture = try sendFixture(.request)
+
+    await #expect(throws: CancellationError.self) {
+        try await SendMethod.request.send(fixture.client) { _ in throw CancellationError() }
+    }
+    #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 0)
 }
 
 @Test func TestAnErrorFromTheFeeSelectorIsAValidationError() async throws {

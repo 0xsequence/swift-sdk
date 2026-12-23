@@ -1149,54 +1149,54 @@ public func isValidTronMessageSignature(walletAddress: String? = nil, message: S
 public func isValidTronTypedDataSignature(walletAddress: String? = nil, typedData: JSONValue, signature: String) async throws -> Bool
 ```
 
-### `WalletClient.sendTransaction(network:to:value:selectFeeOption:mode:waitForStatus:statusPolling:)`
+### `WalletClient.sendTransaction(network:to:value:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func sendTransaction(network: Network, to: String, value: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func sendTransaction(network: Network, to: String, value: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
 Sends native token from the active Ethereum wallet. While the status is pending, follow up
 with `getTransactionStatus(txnId:)`.
 
-### `WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:)`
+### `WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func sendTransaction(network: Network, request: SendTransactionRequest, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func sendTransaction(network: Network, request: SendTransactionRequest, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
 Sends a transaction with calldata from the active Ethereum wallet. While the status is
 pending, follow up with `getTransactionStatus(txnId:)`.
 
-### `WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:)`
+### `WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func sendSolanaTransfer(network: SolanaNetwork, asset: String, to: String, amount: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func sendSolanaTransfer(network: SolanaNetwork, asset: String, to: String, amount: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
 Sends SOL or an SPL token from the active Solana wallet. While the status is pending, follow
 up with `getTransactionStatus(txnId:)`.
 
-### `WalletClient.sendTronTransaction(network:to:value:data:maxBurn:selectFeeOption:waitForStatus:statusPolling:)`
+### `WalletClient.sendTronTransaction(network:to:value:data:maxBurn:selectFeeOption:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func sendTronTransaction(network: TronNetwork, to: String, value: String = "0", data: String? = nil, maxBurn: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func sendTronTransaction(network: TronNetwork, to: String, value: String = "0", data: String? = nil, maxBurn: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
 Sends TRX or calls a Tron contract with raw `data`.
 
-### `WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:)`
+### `WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func callContract(network: Network, contractAddress: String, method: String, args: [AbiArg]? = nil, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func callContract(network: Network, contractAddress: String, method: String, args: [AbiArg]? = nil, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
 Calls a contract method from the active Ethereum wallet. While the status is pending, follow
 up with `getTransactionStatus(txnId:)`.
 
-### `WalletClient.callTronContract(network:contractAddress:method:args:maxBurn:selectFeeOption:waitForStatus:statusPolling:)`
+### `WalletClient.callTronContract(network:contractAddress:method:args:maxBurn:selectFeeOption:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func callTronContract(network: TronNetwork, contractAddress: String, method: String, args: [AbiArg]? = nil, maxBurn: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func callTronContract(network: TronNetwork, contractAddress: String, method: String, args: [AbiArg]? = nil, maxBurn: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
 Calls a Tron contract method. `maxBurn` caps the TRX burned, as for `sendTronTransaction`.
@@ -1303,7 +1303,7 @@ public enum TransactionStatusResolution: String, Codable, Sendable, Equatable {
 ```swift
 public struct FeeOptionSelector: Sendable {
     /// Sponsored transactions pass an empty array. Returning `nil` acknowledges the free fee;
-    /// throw to stop execution.
+    /// throw to stop execution: the call fails with `validationError`, or the `CancellationError`.
     public typealias Select = @Sendable (_ options: [FeeOptionWithBalance]) async throws -> FeeOptionSelection?
     public init(_ select: @escaping Select)
     public func callAsFunction(_ options: [FeeOptionWithBalance]) async throws -> FeeOptionSelection?
@@ -2158,8 +2158,9 @@ public enum OMSWalletErrorCode: String, Sendable {
     case storageError = "OMS_STORAGE_ERROR"
     case attestationVerificationFailed = "OMS_ATTESTATION_VERIFICATION_FAILED"
     case walletAddressAlreadyImported = "OMS_WALLET_ADDRESS_ALREADY_IMPORTED"
-    /// The wallet service refused to confirm `createWallet`, `claimWallet` or an import after it
-    /// may have stored the wallet: list the account's wallets before trying again.
+    /// `createWallet`, `claimWallet`, an import or `authorizeRemoteAccess` failed after the request
+    /// may have reached the wallet service, so the wallet or access may exist. Check with
+    /// `listWallets()` or `listAccess()` before trying again.
     case walletOutcomeUnconfirmed = "OMS_WALLET_OUTCOME_UNCONFIRMED"
     /// Linking or unlinking an account needs a sign-in less than 10 minutes old. Sign in again,
     /// then retry.

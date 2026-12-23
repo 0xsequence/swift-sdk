@@ -53,6 +53,11 @@ case .nativeTransfer(let to, let limit):   // to: String
 case .nativeTransfer(let to, let limit):   // to: [String]?
 ```
 
+### `onPrepared`
+
+Every send and contract call takes an optional `onPrepared`, awaited with the `txnId` before
+anything is submitted. If it throws, nothing is sent.
+
 ### Errors
 
 - `createWallet`, `claimWallet`, `importWallet`, `importEncryptedWallet`, the wallet a sign-in
@@ -69,7 +74,7 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
   An `Execute` with no answer, a 5xx or `TransactionBroadcastFailed` (`7311`) is sent again with
   the same `txnId` up to three times before it is reported as `.transactionExecutionUnconfirmed`.
 - A session key that cannot be created or used to sign throws `.storageError` (previously
-  `.requestFailed`). An error thrown by a fee option selector throws `.validationError`, with that
+  `.requestFailed`). An error thrown by a fee option selector or `onPrepared` throws `.validationError`, with that
   error as `underlyingError`.
 - `signMessage` refuses messages starting with `OMS Wallet reserved message:`, and the active
   wallet cannot call itself (`sendTransaction` with `data`, contract calls and token transfers to

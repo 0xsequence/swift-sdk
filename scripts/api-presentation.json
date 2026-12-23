@@ -307,22 +307,22 @@
         "path": "WalletClient.isValidTronTypedDataSignature(walletAddress:typedData:signature:)"
       },
       {
-        "path": "WalletClient.sendTransaction(network:to:value:selectFeeOption:mode:waitForStatus:statusPolling:)"
+        "path": "WalletClient.sendTransaction(network:to:value:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:)"
+        "path": "WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:)"
+        "path": "WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.sendTronTransaction(network:to:value:data:maxBurn:selectFeeOption:waitForStatus:statusPolling:)"
+        "path": "WalletClient.sendTronTransaction(network:to:value:data:maxBurn:selectFeeOption:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:)"
+        "path": "WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.callTronContract(network:contractAddress:method:args:maxBurn:selectFeeOption:waitForStatus:statusPolling:)"
+        "path": "WalletClient.callTronContract(network:contractAddress:method:args:maxBurn:selectFeeOption:waitForStatus:statusPolling:onPrepared:)"
       },
       {
         "path": "WalletClient.getTransactionStatus(txnId:)"

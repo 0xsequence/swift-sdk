@@ -101,6 +101,25 @@ let txResult = try await omsWallet.wallet.sendTransaction(
 let status = try await omsWallet.wallet.getTransactionStatus(txnId: txResult.txnId)
 ```
 
+## Store the transaction ID before sending
+
+Every send and contract call takes `onPrepared`. It is awaited with the `txnId` once the wallet
+service has prepared the transaction and before anything is submitted. If it throws, nothing is sent
+and the call throws `.validationError` with that error as `underlyingError`; `CancellationError`
+passes through.
+
+```swift
+let value = try parseUnits(value: "0.001", decimals: 18)
+let txResult = try await omsWallet.wallet.sendTransaction(
+    network: .amoy,
+    to: "0x1111111111111111111111111111111111111111",
+    value: value,
+    onPrepared: { txnId in
+        UserDefaults.standard.set(txnId, forKey: "pendingTransaction")
+    }
+)
+```
+
 ## Solana transfers
 
 For a selected Solana wallet, amounts are smallest units (lamports for SOL and base units for SPL
