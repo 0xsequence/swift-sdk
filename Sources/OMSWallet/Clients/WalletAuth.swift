@@ -218,8 +218,7 @@ extension WalletClient {
     ) async throws -> (CommitVerifierResponse, signerCredentialId: String) {
         keyInUse = try withSessionLock {
             try requireCurrentSession(session)
-            // A key that cannot be created is left for signing to report.
-            return try? signer.credentialId()
+            return try signer.credentialId()
         }
         let response = try await SignedRequestAttempt.$createsKey.withValue(true) {
             try await authClient.commitVerifier(request)

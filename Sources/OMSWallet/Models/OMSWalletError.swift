@@ -256,6 +256,18 @@ extension OMSWalletError {
     }
 }
 
+/// Runs a callback the app passed in. An error it throws is a `validationError` with that error as
+/// `underlyingError`; cancellation passes through.
+func runAppCallback<T>(_ callback: () async throws -> T) async throws -> T {
+    do {
+        return try await callback()
+    } catch let error as CancellationError {
+        throw error
+    } catch {
+        throw OMSWalletError(code: .validationError, message: error.localizedDescription, underlyingError: error)
+    }
+}
+
 @available(macOS 12.0, iOS 15.0, *)
 func runOMSWalletOperation<T>(
     _ operation: OMSWalletOperation,
@@ -320,6 +332,13 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
     if let transportError = error as? WebRPCTransportError {
         if let end = SessionEndedBeforeSending(rawValue: transportError.message) {
             return toOMSWalletError(end.error, operation: operation)
+        }
+        if transportError.message.hasPrefix(SigningFailedBeforeSending.transportPrefix) {
+            return .storageError(
+                message: transportError.message,
+                operation: operation,
+                underlyingError: transportError
+            )
         }
         if let attestationMessage = transportError.attestationVerificationMessage {
             return OMSWalletError(

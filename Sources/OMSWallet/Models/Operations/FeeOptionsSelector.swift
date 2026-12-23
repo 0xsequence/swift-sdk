@@ -41,7 +41,7 @@ public extension FeeOptionSelection {
 @available(macOS 12.0, iOS 15.0, *)
 public struct FeeOptionSelector: Sendable {
     /// Sponsored transactions pass an empty array. Returning `nil` acknowledges the free fee;
-    /// throw to stop execution.
+    /// throw to stop execution: the call fails with `validationError`, or the `CancellationError`.
     public typealias Select = @Sendable (_ options: [FeeOptionWithBalance]) async throws -> FeeOptionSelection?
 
     private let select: Select

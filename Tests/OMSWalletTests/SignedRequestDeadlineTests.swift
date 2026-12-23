@@ -99,7 +99,7 @@ private func sessionTransport(
     }
 }
 
-@Test func TestExecuteThatFailedBeforeSendingIsRequestFailure() async throws {
+@Test func TestExecuteThatCouldNotBeSignedIsAStorageError() async throws {
     // Nothing reached WaaS, so the transaction is not unconfirmed and has no `txnId` to check.
     let fixture = makeMockWalletClient()
     try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
@@ -116,7 +116,7 @@ private func sessionTransport(
         )
         Issue.record("Expected the unsent Execute to fail")
     } catch let error as OMSWalletError {
-        #expect(error.code == .requestFailed)
+        #expect(error.code == .storageError)
         #expect(error.txnId == nil)
     }
 }

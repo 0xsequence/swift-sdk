@@ -2758,6 +2758,51 @@ enum SendMethod: CaseIterable {
     }
 }
 
+enum KeyFailure: CaseIterable, Sendable {
+    case creation, use
+}
+
+@Test(arguments: KeyFailure.allCases)
+func TestAKeyThatCannotBeCreatedOrUsedIsAStorageError(_ failure: KeyFailure) async throws {
+    let signer = MockCredentialSigner()
+    let fixture = makeMockWalletClient(signer: signer, authClient: WaasClient(
+        baseURL: "https://waas.invalid",
+        transport: SignedWaasTransport(
+            publishableKey: PublishableKeyHolder("test-publishable-key"),
+            scope: "test-project-id",
+            signer: { signer },
+            attestation: nil
+        )
+    ))
+    if failure == .creation {
+        signer.cannotCreateKey = true
+    } else {
+        signer.cannotSign = true
+    }
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        try await fixture.client.startEmailAuth(email: "user@example.com")
+    }
+
+    #expect(error?.code == .storageError, "\(String(describing: error))")
+    #expect(error?.operation == .walletStartEmailAuth)
+    #expect(error?.errorDescription?.contains(failure == .creation ? "no key slot" : "key refused") == true)
+}
+
+@Test func TestAnErrorFromTheFeeSelectorIsAValidationError() async throws {
+    let fixture = try sendFixture(.request)
+    let thrown = OMSWalletError(code: .requestFailed, message: "the app's own request failed")
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        try await SendMethod.request.send(fixture.client, selectFeeOption: .custom { _ in throw thrown })
+    }
+
+    #expect(error?.code == .validationError)
+    #expect(error?.operation == .walletSendTransaction)
+    #expect((error?.underlyingError as? OMSWalletError)?.code == .requestFailed)
+    #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 0)
+}
+
 private let reservedPrefix = "OMS Wallet reserved message:"
 private let reservedPrefixHex = reservedPrefix.utf8.map { String(format: "%02x", $0) }.joined()
 
@@ -3990,6 +4035,25 @@ final class MockCredentialSigner: CredentialSigner, @unchecked Sendable {
     private var locked = false
     private var nextNonceHook: (@Sendable () -> Void)?
     private var signHook: (@Sendable () -> Void)?
+    private var creationFails = false
+    private var signingFails = false
+
+    /// While set, there is no key and none can be created.
+    var cannotCreateKey: Bool {
+        get { lock.withLock { creationFails } }
+        set {
+            lock.withLock {
+                creationFails = newValue
+                credentialAvailable = !newValue
+            }
+        }
+    }
+
+    /// While set, the key is found but signing with it fails.
+    var cannotSign: Bool {
+        get { lock.withLock { signingFails } }
+        set { lock.withLock { signingFails = newValue } }
+    }
 
     /// Run when a request takes its nonce, the first step of signing it.
     var onNextNonce: (@Sendable () -> Void)? {
@@ -4054,6 +4118,9 @@ final class MockCredentialSigner: CredentialSigner, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try throwIfLockedLocked()
+        if creationFails {
+            throw AppleKeychainP256CredentialSigner.SignerError.keyCreationFailed("no key slot")
+        }
         credentialAvailable = true
         return credential
     }
@@ -4065,6 +4132,9 @@ final class MockCredentialSigner: CredentialSigner, @unchecked Sendable {
 
     func sign(preimage: String) throws -> String {
         onSign?()
+        if cannotSign {
+            throw AppleKeychainP256CredentialSigner.SignerError.signingFailed("key refused")
+        }
         return "0xmock-signature"
     }
 

@@ -658,7 +658,7 @@ extension WalletClient {
         let feeOptions = prepareResponse.feeOptions.map { $0.sdkValue }
         guard !prepareResponse.sponsored else {
             if let feeOptionSelector {
-                _ = try await feeOptionSelector([FeeOptionWithBalance]())
+                _ = try await runAppCallback { try await feeOptionSelector([FeeOptionWithBalance]()) }
             }
             return nil
         }
@@ -676,7 +676,7 @@ extension WalletClient {
             network: feeBalanceNetwork,
             walletAddress: walletAddress
         )
-        let feeOptionSelection = try await feeOptionSelector(options)
+        let feeOptionSelection = try await runAppCallback { try await feeOptionSelector(options) }
 
         guard let feeOptionSelection else {
             throw OMSWalletError(

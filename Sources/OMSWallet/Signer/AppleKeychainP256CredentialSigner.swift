@@ -319,10 +319,22 @@ final class AppleKeychainP256CredentialSigner: CredentialSigner, @unchecked Send
 extension AppleKeychainP256CredentialSigner.SignerError: LocalizedError {
     var errorDescription: String? {
         switch self {
+        case .keyCreationFailed(let reason):
+            "The session signing key could not be created: \(reason)"
         case .secureEnclaveKeyCreationFailed(let reason):
-            return "The Secure Enclave could not create the session signing key: \(reason)"
-        default:
-            return nil
+            "The Secure Enclave could not create the session signing key: \(reason)"
+        case .keyLookupFailed(let status):
+            "The keychain refused access to the session signing key (OSStatus \(status))."
+        case .publicKeyUnavailable:
+            "The session signing key has no public key."
+        case .publicKeyExportFailed(let reason):
+            "The session signing key's public key could not be read: \(reason)"
+        case .unsupportedAlgorithm:
+            "The session signing key cannot sign with ECDSA P-256."
+        case .signingFailed(let reason):
+            "The session signing key could not sign: \(reason)"
+        case .invalidPublicKey:
+            "The session signing key's public key is not an uncompressed P-256 point."
         }
     }
 }

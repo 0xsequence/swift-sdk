@@ -69,6 +69,12 @@ enum SessionEndedBeforeSending: String, CaseIterable {
     }
 }
 
+/// A request that was not sent because the session's key could not be read or used to sign it.
+/// It travels as a message prefix, as `SessionEndedBeforeSending` does.
+enum SigningFailedBeforeSending {
+    static let transportPrefix = "The session key could not sign the request: "
+}
+
 /// Tells the caller of a signed request whether it failed before being sent. The generated client
 /// keeps only a description of a transport's error, so `RequestNotSentError` cannot reach the
 /// caller as a type; `SessionCredentialTransport` records it here, in the caller's task.
@@ -337,8 +343,13 @@ struct SessionCredentialTransport: WebRPCTransport {
                 }
             } catch let error as RequestNotSentError {
                 RequestSendRecord.current?.recordFailedBeforeSending()
-                guard error.underlying is SigningKeyUnavailable else {
+                if error.underlying is CancellationError {
                     throw error
+                }
+                guard error.underlying is SigningKeyUnavailable else {
+                    throw WebRPCTransportError(
+                        message: SigningFailedBeforeSending.transportPrefix + error.underlying.localizedDescription
+                    )
                 }
                 let end = try await SignerWork.run { sessionEnd(madeIn, credentialId) }
                 throw WebRPCTransportError(message: (end ?? .signedOut).rawValue)

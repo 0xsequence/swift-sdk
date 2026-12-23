@@ -68,6 +68,9 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
   request failure on every chain, without `txnId`: WaaS v1.3.0 returns these before submitting.
   An `Execute` with no answer, a 5xx or `TransactionBroadcastFailed` (`7311`) is sent again with
   the same `txnId` up to three times before it is reported as `.transactionExecutionUnconfirmed`.
+- A session key that cannot be created or used to sign throws `.storageError` (previously
+  `.requestFailed`). An error thrown by a fee option selector throws `.validationError`, with that
+  error as `underlyingError`.
 - `signMessage` refuses messages starting with `OMS Wallet reserved message:`, and the active
   wallet cannot call itself (`sendTransaction` with `data`, contract calls and token transfers to
   its own address). Both throw `.validationError`.

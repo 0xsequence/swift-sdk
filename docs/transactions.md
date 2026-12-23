@@ -160,7 +160,8 @@ balance, and `decimals` is the token decimal count used for formatting. This let
 transactions require the selector to return a fee selection. Sponsored transactions
 invoke the selector with an empty array; return `nil` after acknowledging the free fee,
 or throw to stop execution. `.firstAvailable` returns `nil` for that empty array and
-continues execution as before.
+continues execution as before. An error the selector throws stops the call with
+`.validationError`, with that error as `underlyingError`; `CancellationError` passes through.
 
 ## Tron transactions
 
