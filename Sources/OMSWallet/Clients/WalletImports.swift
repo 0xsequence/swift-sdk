@@ -125,9 +125,11 @@ extension WalletClient {
             keyMaterial.ciphertext,
             field: "keyMaterial.ciphertext"
         )
-        let response: WaasGenerated.ImportWalletResponse
-        do {
-            response = try await authClient.importWallet(
+        return try await reportingUnconfirmedOutcome(
+            "WaaS may have imported the wallet. Call listWallets() before importing it again, "
+                + "or sign in again if this happened during sign-in."
+        ) {
+            let response = try await authClient.importWallet(
                 ImportWalletRequest(
                     networkFamily: walletType.waasNetworkFamily,
                     format: .privateKey,
@@ -140,14 +142,12 @@ extension WalletClient {
                     reference: reference
                 )
             )
-        } catch {
-            throw WalletOutcomeUnconfirmedError.wrapping(error, action: "imported")
+            let wallet = try response.wallet.sdkValue
+            guard wallet.type == walletType else {
+                throw OMSWalletError(code: .invalidResponse, message: "Imported wallet network family does not match the request")
+            }
+            return wallet
         }
-        let wallet = try response.wallet.sdkValue
-        guard wallet.type == walletType else {
-            throw OMSWalletError(code: .invalidResponse, message: "Imported wallet network family does not match the request")
-        }
-        return wallet
     }
 
     private func walletImportStart(

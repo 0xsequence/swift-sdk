@@ -377,11 +377,8 @@ extension WalletClient {
             try requireCurrentSession(upgrade.session)
             // WaaS may have committed it: no answer, a 5xx, an answer not proven to be WaaS's, or
             // a commitment an earlier attempt used.
-            let answered = (error as? WebRPCError).flatMap { $0.code >= 0 ? $0 : nil }
-            let isRefused = sendRecord.failedBeforeSending || answered.map {
-                $0.code != WebRPCErrorKind.commitmentConsumed.code && $0.status < 500
-            } == true
-            if isRefused {
+            let isRefused = waasRefusal(error).map { $0.kind != .commitmentConsumed } == true
+            if isRefused || sendRecord.neverSent {
                 withSessionLock { upgrade.session.unsettledGuestUpgrade = nil }
                 throw error
             }

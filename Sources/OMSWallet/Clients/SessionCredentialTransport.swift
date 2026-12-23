@@ -79,6 +79,8 @@ final class RequestSendRecord: @unchecked Sendable {
     let maySend: @Sendable () -> Bool
     private let lock = NSLock()
     private var _failedBeforeSending = false
+    private var _isRequested = false
+    private var _foundNoServer = false
 
     init(maySend: @escaping @Sendable () -> Bool = { true }) {
         self.maySend = maySend
@@ -94,6 +96,26 @@ final class RequestSendRecord: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         _failedBeforeSending = true
+    }
+
+    /// Whether the server is known never to have received the request: it did not get as far as the
+    /// transport, failed before being sent, or no connection to the server was made.
+    var neverSent: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !_isRequested || _failedBeforeSending || _foundNoServer
+    }
+
+    func recordRequested() {
+        lock.lock()
+        defer { lock.unlock() }
+        _isRequested = true
+    }
+
+    func recordNoServer() {
+        lock.lock()
+        defer { lock.unlock() }
+        _foundNoServer = true
     }
 }
 
@@ -220,6 +242,7 @@ struct SessionCredentialTransport: WebRPCTransport {
         let madeIn = currentSession()
         let attempt = SignedRequestAttempt(reportsSendStart: base is ReportsSendStart, signer: signer())
         let sendRecord = RequestSendRecord.current
+        sendRecord?.recordRequested()
         // An unstructured task, so the caller gets its result at the deadline, or at once when it is
         // cancelled, even while a signer is still running; that task then ends on its own, holding
         // its turn in the gate until it does, and sends nothing (`markSending()` and the
@@ -319,6 +342,9 @@ struct SessionCredentialTransport: WebRPCTransport {
                 }
                 let end = try await SignerWork.run { sessionEnd(madeIn, credentialId) }
                 throw WebRPCTransportError(message: (end ?? .signedOut).rawValue)
+            } catch let error where Self.foundNoServer(error) {
+                RequestSendRecord.current?.recordNoServer()
+                throw error
             }
             // Before the next request gets its turn: this response may end the session. Requests
             // this starts are not this caller's.
@@ -329,6 +355,22 @@ struct SessionCredentialTransport: WebRPCTransport {
             }
             return response
         }
+    }
+
+    /// Whether `error` says no request could have reached the server.
+    private static func foundNoServer(_ error: any Error) -> Bool {
+        var cause = error
+        if let error = error as? HttpError {
+            switch error {
+            case .invalidUrl, .encodingFailed: return true
+            case .transport(let underlying): cause = underlying
+            case .invalidResponse: return false
+            }
+        }
+        let unconnected: [URLError.Code] = [
+            .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost
+        ]
+        return (cause as? URLError).map { unconnected.contains($0.code) } == true
     }
 
     private static func isPreconditionFailed(_ response: WebRPCHTTPResponse) -> Bool {

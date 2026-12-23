@@ -56,6 +56,7 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     private var armedUseWalletFailures: [String: [(walletId: String, failure: UseWalletFailure)]] = [:]
 
     private var unattestedPaths: Set<String> = []
+    private var unsendable: [String: [URLError.Code]] = [:]
     private var lostAnswers: [String: [LostAnswer]] = [:]
     private var holds: [String: Hold] = [:]
 
@@ -133,6 +134,13 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     /// A wallet no identity owns yet, which `ClaimWallet` gives to the caller.
     func addClaimableWallet() -> String {
         withLock { nextWallet(.evm).id }
+    }
+
+    /// The next request to `path` fails with `code` without reaching WaaS.
+    func failToSend(_ path: String, _ code: URLError.Code) {
+        withLock {
+            unsendable[path, default: []].append(code)
+        }
     }
 
     /// Commits the next request to `path`, then answers it with `answer`.
@@ -240,6 +248,11 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
 
     private func answer(path: String, body: Data) throws -> WebRPCHTTPResponse {
         try withLock {
+            if var queue = unsendable[path], !queue.isEmpty {
+                let code = queue.removeFirst()
+                unsendable[path] = queue
+                throw URLError(code)
+            }
             requests.append((path, body, Self.signedWith))
             for armed in armedUseWalletFailures.removeValue(forKey: path) ?? [] {
                 useWalletFailures[armed.walletId, default: []].append(armed.failure)
@@ -502,6 +515,22 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
             accounts[wallet.id] = [identity]
             credentials[key]?.boundWallets.insert(wallet.id)
             return try encode(WaasGenerated.ClaimWalletResponse(wallet: wallet))
+
+        case WaasAPI.ImportWallet.urlPath:
+            let request = try decode(WaasGenerated.ImportWalletRequest.self, body)
+            let (key, credential) = try liveCredential()
+            guard let identity = credential.identity else {
+                throw Failure.unauthorized
+            }
+            let wallet = nextWallet(request.networkFamily)
+            accounts[wallet.id] = [identity]
+            credentials[key]?.boundWallets.insert(wallet.id)
+            return try encode(WaasGenerated.ImportWalletResponse(wallet: wallet))
+
+        case WaasAPI.AuthorizeRemoteAccess.urlPath:
+            let request = try decode(WaasGenerated.AuthorizeRemoteAccessRequest.self, body)
+            _ = try requireBound(request.walletId)
+            return try encode(WaasGenerated.AuthorizeRemoteAccessResponse(sessionId: "session-1", expiry: request.expiry))
 
         case WaasAPI.ListWallets.urlPath:
             let (_, credential) = try liveCredential()

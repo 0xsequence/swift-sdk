@@ -175,23 +175,21 @@ extension WalletClient {
         case .use(let walletId):
             wallet = try await authClient.useWallet(UseWalletRequest(walletId: walletId)).wallet.sdkValue
         case .create(let walletType, let reference):
-            let response: CreateWalletResponse
-            do {
-                response = try await authClient.createWallet(
+            wallet = try await reportingUnconfirmedOutcome(
+                "WaaS may have created the wallet. Call listWallets() before creating another, "
+                    + "or sign in again if this happened during sign-in."
+            ) {
+                try await authClient.createWallet(
                     CreateWalletRequest(networkFamily: walletType.waasNetworkFamily, reference: reference)
-                )
-            } catch {
-                throw WalletOutcomeUnconfirmedError.wrapping(error, action: "created")
+                ).wallet.sdkValue
             }
-            wallet = try response.wallet.sdkValue
         case .claim(let walletId):
-            let response: ClaimWalletResponse
-            do {
-                response = try await authClient.claimWallet(ClaimWalletRequest(walletId: walletId))
-            } catch {
-                throw WalletOutcomeUnconfirmedError.wrapping(error, action: "claimed")
+            wallet = try await reportingUnconfirmedOutcome(
+                "WaaS may have claimed the wallet. Call listWallets() before claiming it again, "
+                    + "or sign in again if this happened during sign-in."
+            ) {
+                try await authClient.claimWallet(ClaimWalletRequest(walletId: walletId)).wallet.sdkValue
             }
-            wallet = try response.wallet.sdkValue
         }
         try commitWallet(wallet, to: session)
         return WalletActivationResult(wallet: wallet)

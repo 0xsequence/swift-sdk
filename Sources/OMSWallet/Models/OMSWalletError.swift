@@ -16,8 +16,9 @@ public enum OMSWalletErrorCode: String, Sendable {
     case storageError = "OMS_STORAGE_ERROR"
     case attestationVerificationFailed = "OMS_ATTESTATION_VERIFICATION_FAILED"
     case walletAddressAlreadyImported = "OMS_WALLET_ADDRESS_ALREADY_IMPORTED"
-    /// The wallet service refused to confirm `createWallet`, `claimWallet` or an import after it
-    /// may have stored the wallet: list the account's wallets before trying again.
+    /// `createWallet`, `claimWallet`, an import or `authorizeRemoteAccess` failed after the request
+    /// may have reached the wallet service, so the wallet or access may exist. Check with
+    /// `listWallets()` or `listAccess()` before trying again.
     case walletOutcomeUnconfirmed = "OMS_WALLET_OUTCOME_UNCONFIRMED"
     /// Linking or unlinking an account needs a sign-in less than 10 minutes old. Sign in again,
     /// then retry.
@@ -307,7 +308,7 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
         let upstream = toOMSWalletError(unconfirmed.underlying, operation: operation)
         return OMSWalletError(
             code: .walletOutcomeUnconfirmed,
-            message: "WaaS may have \(unconfirmed.action) the wallet; list the account's wallets before trying again",
+            message: unconfirmed.message,
             operation: operation,
             status: upstream.status,
             retryable: false,
@@ -570,19 +571,35 @@ private extension WebRPCTransportError {
     }
 }
 
-/// A `PreconditionFailed` (7206) answer to `CreateWallet`, `ClaimWallet` or `ImportWallet`: WaaS
-/// stores the wallet before it grants the caller access, and that grant can fail with 7206, so the
-/// wallet may exist.
-struct WalletOutcomeUnconfirmedError: Error {
-    let action: String
-    let underlying: WebRPCError
+/// `error`, when it is WaaS's own word that it refused the request: codes of 0 and up come from WaaS
+/// (negative ones are the client's own failures), and a 5xx settles nothing.
+func waasRefusal(_ error: any Error) -> WebRPCError? {
+    (error as? WebRPCError).flatMap { $0.code >= 0 && $0.status < 500 ? $0 : nil }
+}
 
-    /// Rethrows `error` as an unconfirmed outcome when it is a 7206, and as it is otherwise.
-    static func wrapping(_ error: any Error, action: String) -> any Error {
-        guard let webRPCError = error as? WebRPCError, webRPCError.kind == .preconditionFailed else {
-            return error
+/// A request that creates something on WaaS and failed without saying whether it did.
+struct WalletOutcomeUnconfirmedError: Error {
+    let message: String
+    let underlying: any Error
+}
+
+/// Sends a request that creates something. Unless WaaS refused it or never received it, a failure is
+/// thrown as `WalletOutcomeUnconfirmedError` with `message`. A 7206 is not such a refusal: WaaS
+/// stores a wallet before it grants the caller access, and that grant can fail with 7206.
+func reportingUnconfirmedOutcome<T>(_ message: String, _ send: () async throws -> T) async throws -> T {
+    let sendRecord = RequestSendRecord()
+    do {
+        return try await RequestSendRecord.$current.withValue(sendRecord) {
+            try await send()
         }
-        return WalletOutcomeUnconfirmedError(action: action, underlying: webRPCError)
+    } catch let error as CancellationError {
+        throw error
+    } catch {
+        let isRefused = waasRefusal(error).map { $0.kind != .preconditionFailed } == true
+        guard isRefused || sendRecord.neverSent else {
+            throw WalletOutcomeUnconfirmedError(message: message, underlying: error)
+        }
+        throw error
     }
 }
 

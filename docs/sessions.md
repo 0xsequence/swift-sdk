@@ -57,7 +57,9 @@ rechecked later; operations meanwhile throw the network error. A [guest session]
 signs in again with its device key instead, and ends this way only if that sign-in fails. Refresh requests never overlap your own wallet calls, so request
 nonces stay in order; a request the wallet API rejects for a stale nonce (`PreconditionFailed`
 7206) is signed again with a fresh nonce and resent, at most twice. `createWallet`, `claimWallet` and
-wallet import are not resent: they throw `.walletOutcomeUnconfirmed`.
+wallet import are not resent: they throw `.walletOutcomeUnconfirmed`, as they and
+`authorizeRemoteAccess` do whenever a request may have reached the wallet service without a
+definite answer.
 
 ## Keep your UI in sync
 

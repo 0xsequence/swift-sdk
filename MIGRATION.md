@@ -55,11 +55,13 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
 
 ### Errors
 
-- `createWallet`, `claimWallet`, `importWallet`, `importEncryptedWallet`, and the wallet a sign-in
-  creates or claims, throw `.walletOutcomeUnconfirmed` when WaaS answers `7206`, since it may
-  already have stored the wallet (previously `.requestFailed` or `.httpError`). Call
-  `listWallets()` before trying again. A stale nonce (`7206`) is no longer resent for these methods.
-- A request still rejected for its nonce (`7206`) after the resends now has `retryable == true`:
+- `createWallet`, `claimWallet`, `importWallet`, `importEncryptedWallet`, the wallet a sign-in
+  creates or claims, and `authorizeRemoteAccess` throw `.walletOutcomeUnconfirmed`, not retryable,
+  when the request may have reached WaaS without a definite answer: a timeout, a lost connection, a
+  5xx, an unreadable or unattested answer, or `7206` (previously `.requestFailed` or `.httpError`).
+  Call `listWallets()` (from a sign-in call, sign in again) or `listAccess()` before trying again. A
+  stale nonce (`7206`) is no longer resent for creating, claiming or importing.
+- Any other request still rejected for its nonce (`7206`) after the resends now has `retryable == true`:
   WaaS answers `7206` before the method runs.
 - A first `Execute` WaaS refuses with `InvalidRequest` (`7200`), `TransactionNotFound` (`7308`),
   `InvalidFeeOption` (`7310`), `GuardRejected` (`7315`) or `GuardUnavailable` (`7316`) is now a

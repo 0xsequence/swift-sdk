@@ -132,7 +132,8 @@ SDK methods throw `OMSWalletError`. Branch on `code`. The
 what to do. The three to handle first:
 
 - **Unknown outcome** (`.transactionExecutionUnconfirmed`, `.walletOutcomeUnconfirmed`): do not
-  repeat the call. Check `getTransactionStatus(txnId:)` or `listWallets()`.
+  repeat the call. Check `getTransactionStatus(txnId:)`, `listWallets()` (from a sign-in call, sign
+  in again) or `listAccess()`.
 - **Session ended** (`.sessionExpired`, `.sessionMissing`): sign in again.
 - **Wrong key** (`.validationError` when creating `OMSWallet`, or HTTP 401): check the publishable
   key.

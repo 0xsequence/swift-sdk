@@ -31,16 +31,21 @@ extension WalletClient {
             try requireActiveCredential()
             try await requireActiveWalletType(.ethereum)
             let entries = try validateSmartSessionGrants(grants)
-            let response = try await signedClient.authorizeRemoteAccess(
-                AuthorizeRemoteAccessRequest(
-                    credentialId: credentialId,
-                    walletId: walletId,
-                    grants: Grants(entries: entries),
-                    expiry: expiresAt,
-                    chainId: network.waasChainId,
-                    sessionId: sessionId
+            let response = try await reportingUnconfirmedOutcome(
+                "WaaS may have authorized the access. Call listAccess() and revoke the entry you do not "
+                    + "recognise before authorizing again."
+            ) {
+                try await signedClient.authorizeRemoteAccess(
+                    AuthorizeRemoteAccessRequest(
+                        credentialId: credentialId,
+                        walletId: walletId,
+                        grants: Grants(entries: entries),
+                        expiry: expiresAt,
+                        chainId: network.waasChainId,
+                        sessionId: sessionId
+                    )
                 )
-            )
+            }
             try await requireSameActiveWalletSession(walletId)
             return AuthorizedRemoteAccess(
                 walletId: walletId,
