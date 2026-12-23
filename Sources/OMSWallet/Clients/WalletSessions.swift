@@ -652,15 +652,7 @@ extension WalletClient {
     func clearSession() throws -> SessionState {
         try withSessionLock {
             signInRequests += 1
-            do {
-                try signOutLocked()
-            } catch {
-                throw OMSWalletError.storageError(
-                    message: "Wallet session cleanup failed.",
-                    underlyingError: error
-                )
-            }
-            let session = current
+            // The redirect state goes first, so that failing to clear it leaves the session as it was.
             do {
                 try oidcRedirectAuthStore.clear()
             } catch {
@@ -669,7 +661,15 @@ extension WalletClient {
                     underlyingError: error
                 )
             }
-            return session
+            do {
+                try signOutLocked()
+            } catch {
+                throw OMSWalletError.storageError(
+                    message: "Wallet session cleanup failed.",
+                    underlyingError: error
+                )
+            }
+            return current
         }
     }
 }

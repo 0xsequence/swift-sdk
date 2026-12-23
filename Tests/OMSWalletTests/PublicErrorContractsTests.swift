@@ -1567,7 +1567,7 @@ private final class LoadThrowingOIDCRedirectAuthStore: OIDCRedirectAuthStore, @u
     func clear() throws {}
 }
 
-private enum TestStorageError: LocalizedError {
+enum TestStorageError: LocalizedError {
     case loadFailed
     case saveFailed
 

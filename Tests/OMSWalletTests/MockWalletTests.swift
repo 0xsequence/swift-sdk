@@ -588,6 +588,11 @@ private func waitForExpiredSession(
     fixture.signer.isLocked = false
     #expect(fixture.client.activeWallet?.id == wallet.id)
 
+    fixture.oidcRedirectAuthStore.cannotClear = true
+    #expect(throws: OMSWalletError.self) { try fixture.client.signOut() }
+    fixture.oidcRedirectAuthStore.cannotClear = false
+    #expect(fixture.client.activeWallet?.id == wallet.id)
+
     now.withValue { $0 = Date(timeIntervalSince1970: 1_767_225_601) }
     let expiredEvent = try await waitForExpiredSession { changes.last?.expiredSession }
 
@@ -4121,12 +4126,11 @@ final class InMemoryKeychain: KeychainManaging {
 final class InMemoryOIDCRedirectAuthStore: OIDCRedirectAuthStore, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var pending: PendingOIDCRedirectAuth?
-    private var clearHook: (@Sendable () -> Void)?
+    private var clearFails = false
 
-    /// Run once, by the next `clear()`, which a sign-out calls last.
-    var onNextClear: (@Sendable () -> Void)? {
-        get { lock.withLock { clearHook } }
-        set { lock.withLock { clearHook = newValue } }
+    var cannotClear: Bool {
+        get { lock.withLock { clearFails } }
+        set { lock.withLock { clearFails = newValue } }
     }
 
     func load() throws -> PendingOIDCRedirectAuth? {
@@ -4142,12 +4146,12 @@ final class InMemoryOIDCRedirectAuthStore: OIDCRedirectAuthStore, @unchecked Sen
     }
 
     func clear() throws {
-        let hook = lock.withLock {
+        try lock.withLock {
+            if clearFails {
+                throw TestStorageError.saveFailed
+            }
             pending = nil
-            defer { clearHook = nil }
-            return clearHook
         }
-        hook?()
     }
 }
 

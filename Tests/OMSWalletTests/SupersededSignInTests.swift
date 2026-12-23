@@ -200,10 +200,9 @@ func TestSignInOvertakenAsItStartsFails(_ method: SignInMethod) async throws {
     let client = fixture.client
     try fixture.transport.enqueueCommit(verifier: "verifier", challenge: "challenge")
     try fixture.transport.enqueueSignIn(newerWallet)
-    // Another start signs out before this one has noted which sign-in it is.
-    fixture.oidcRedirectAuthStore.onNextClear = { try? client.signOut() }
+    let held = fixture.transport.holdNextResponse(for: WaasAPI.CommitVerifier.urlPath)
 
-    let error = await #expect(throws: OMSWalletError.self) {
+    let signIn = Task {
         switch method {
         case .email:
             try await client.startEmailAuth(email: "user@example.com")
@@ -217,7 +216,12 @@ func TestSignInOvertakenAsItStartsFails(_ method: SignInMethod) async throws {
             try await client.signInAsGuest()
         }
     }
+    await held.waitForRequest()
+    // A sign-out arrives while this start is in flight.
+    try client.signOut()
+    held.open()
 
+    let error = await #expect(throws: OMSWalletError.self) { try await signIn.value }
     #expect(error?.code == .sessionMissing)
     #expect(client.session == nil)
     #expect(try fixture.storedCredentials() == nil)
