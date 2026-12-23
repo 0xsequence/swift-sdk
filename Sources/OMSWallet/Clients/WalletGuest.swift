@@ -162,7 +162,7 @@ extension WalletClient {
         var bound: [String] = []
         func bindIfReachable(_ walletId: String) async throws {
             do {
-                _ = try await signedClient.useWallet(UseWalletRequest(walletId: walletId))
+                _ = try await authClient.useWallet(UseWalletRequest(walletId: walletId))
                 bound.append(walletId)
             } catch where isWalletUnreachableAnswer(error) {
                 // Gone, or linked to another account since: the guest cannot carry it over.
@@ -182,7 +182,7 @@ extension WalletClient {
             }
             let wallet: Wallet
             do {
-                wallet = try await signedClient.useWallet(UseWalletRequest(walletId: walletId)).wallet.sdkValue
+                wallet = try await authClient.useWallet(UseWalletRequest(walletId: walletId)).wallet.sdkValue
             } catch {
                 // A failure for a wallet switched away from says nothing about the one now active.
                 if withSessionLock({ (try? guestWalletIdLocked()) != walletId && current === session }) {

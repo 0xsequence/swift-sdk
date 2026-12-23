@@ -491,7 +491,7 @@ extension WalletClient {
         while true {
             try requireCurrentSession(session)
             do {
-                _ = try await signedClient.useWallet(UseWalletRequest(walletId: walletId))
+                _ = try await authClient.useWallet(UseWalletRequest(walletId: walletId))
                 return
             } catch {
                 guard !backoff.isEmpty, toOMSWalletError(error, operation: .walletUseWallet).retryable == true else {

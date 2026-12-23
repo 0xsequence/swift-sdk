@@ -142,7 +142,8 @@ what to do. The three to handle first:
 - Wallet API requests are signed with a P-256 session key that is not stored in session storage.
 - On an iOS device the key is in the Secure Enclave. The Simulator and macOS use a non-extractable
   Keychain key.
-- Sign-in, account linking and wallet import verify an AWS Nitro enclave attestation.
+- Sign-in, account linking, wallet import, and listing, selecting, creating and claiming wallets
+  verify an AWS Nitro enclave attestation.
 - Publishable keys are public identifiers. Never put a secret key (`sk_`) in an app.
 - Details: [Security model](docs/security.md). To report a vulnerability, see
   [SECURITY.md](SECURITY.md).

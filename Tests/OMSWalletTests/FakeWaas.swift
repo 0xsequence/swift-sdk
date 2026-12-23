@@ -55,6 +55,7 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     /// Failures queued once a request to the path arrives.
     private var armedUseWalletFailures: [String: [(walletId: String, failure: UseWalletFailure)]] = [:]
 
+    private var unattestedPaths: Set<String> = []
     private var lostAnswers: [String: [LostAnswer]] = [:]
     private var holds: [String: Hold] = [:]
 
@@ -102,6 +103,36 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
                 (status, Data(#"{"error":"\#(name)","code":\#(code),"msg":"\#(name)","status":\#(status)}"#.utf8))
             )
         }
+    }
+
+    /// The answers to `path` carry no attestation.
+    func answerUnattested(_ path: String) {
+        withLock {
+            _ = unattestedPaths.insert(path)
+        }
+    }
+
+    /// The transport of the client that checks attestations, as sign-in's does. The other client
+    /// takes an unattested answer as it is.
+    var attesting: any WebRPCTransport {
+        Attesting(waas: self)
+    }
+
+    private struct Attesting: WebRPCTransport {
+        let waas: FakeWaas
+
+        func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
+            let response = try await waas.post(baseURL: baseURL, path: path, body: body, headers: headers)
+            guard !waas.withLock({ waas.unattestedPaths.contains(path) }) else {
+                throw WebRPCTransportError(message: WalletImportAttestationError.transportPrefix + "no document")
+            }
+            return response
+        }
+    }
+
+    /// A wallet no identity owns yet, which `ClaimWallet` gives to the caller.
+    func addClaimableWallet() -> String {
+        withLock { nextWallet(.evm).id }
     }
 
     /// Commits the next request to `path`, then answers it with `answer`.
@@ -460,6 +491,17 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
             }
             credentials[key]?.boundWallets.insert(wallet.id)
             return try encode(WaasGenerated.UseWalletResponse(wallet: wallet))
+
+        case WaasAPI.ClaimWallet.urlPath:
+            let request = try decode(WaasGenerated.ClaimWalletRequest.self, body)
+            let (key, credential) = try liveCredential()
+            guard let identity = credential.identity, let wallet = wallets[request.walletId],
+                  accounts[wallet.id] == nil else {
+                throw Failure.accountNotFound
+            }
+            accounts[wallet.id] = [identity]
+            credentials[key]?.boundWallets.insert(wallet.id)
+            return try encode(WaasGenerated.ClaimWalletResponse(wallet: wallet))
 
         case WaasAPI.ListWallets.urlPath:
             let (_, credential) = try liveCredential()

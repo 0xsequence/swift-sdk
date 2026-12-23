@@ -45,7 +45,7 @@ func makeFakeWaasClient(
         environment: environment,
         credentialSession: credentialSession,
         signedClient: WaasClient(baseURL: environment.walletApiUrl, transport: waas),
-        authClient: WaasClient(baseURL: environment.walletApiUrl, transport: waas),
+        authClient: WaasClient(baseURL: environment.walletApiUrl, transport: waas.attesting),
         publicClient: WaasPublicClient(baseURL: environment.walletApiUrl, transport: waas),
         oidcRedirectAuthStore: InMemoryOIDCRedirectAuthStore(),
         currentDate: currentDate,
@@ -96,6 +96,59 @@ private func callbackURL(for authorizationURL: String, redirect: String, code: S
     var callback = try #require(URLComponents(string: redirect))
     callback.queryItems = [URLQueryItem(name: "code", value: code), URLQueryItem(name: "state", value: state)]
     return try #require(callback.string)
+}
+
+// MARK: - Attestation
+
+/// Calls that trust what WaaS answers, and so refuse an answer that is not attested.
+enum AttestedCall: CaseIterable, Sendable {
+    case emailLink, redirectLink, guestLinkStart, guestUpgrade, listWallets, useWallet, createWallet, claimWallet
+
+    var path: String {
+        switch self {
+        case .emailLink, .redirectLink: WaasAPI.LinkAccount.urlPath
+        case .guestLinkStart: WaasAPI.CommitVerifier.urlPath
+        case .guestUpgrade: WaasAPI.LinkAndSwitchAccount.urlPath
+        case .listWallets: WaasAPI.ListWallets.urlPath
+        case .useWallet: WaasAPI.UseWallet.urlPath
+        case .createWallet: WaasAPI.CreateWallet.urlPath
+        case .claimWallet: WaasAPI.ClaimWallet.urlPath
+        }
+    }
+}
+
+@Test(arguments: AttestedCall.allCases)
+func TestAnswersThatAreNotAttestedAreRefused(_ call: AttestedCall) async throws {
+    let fixture = makeFakeWaasClient()
+    let client = fixture.client
+    if call == .guestLinkStart || call == .guestUpgrade {
+        try await client.signInAsGuest()
+    } else {
+        _ = try await signInWithEmail(fixture)
+    }
+    let walletId = try #require(client.activeWallet?.id)
+    let claimable = fixture.waas.addClaimableWallet()
+    let provider = CustomOIDCProviderConfiguration.x(clientID: "x-client", providerRedirectURI: "myapp://x-callback")
+    var callback = ""
+    if call == .emailLink || call == .guestUpgrade {
+        try await client.startEmailLink(email: "other@example.com")
+    } else if call == .redirectLink {
+        let start = try await client.startOIDCRedirectLink(provider: provider)
+        callback = try callbackURL(for: start.authorizationURL, redirect: "myapp://x-callback")
+    }
+    fixture.waas.answerUnattested(call.path)
+
+    await expectOMSError(.attestationVerificationFailed) {
+        switch call {
+        case .emailLink, .guestUpgrade: try await client.completeEmailLink(code: FakeWaas.emailCode)
+        case .redirectLink: _ = try await client.handleOIDCRedirectLinkCallback(callback)
+        case .guestLinkStart: try await client.startEmailLink(email: "other@example.com")
+        case .listWallets: _ = try await client.listWallets()
+        case .useWallet: _ = try await client.useWallet(walletId: walletId)
+        case .createWallet: _ = try await client.createWallet(walletType: .ethereum)
+        case .claimWallet: _ = try await client.claimWallet(walletId: claimable)
+        }
+    }
 }
 
 // MARK: - Guest mode

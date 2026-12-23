@@ -9,8 +9,8 @@ versions of `oms-wallet-swift-sdk`.
 
 This release targets WaaS v1.3.0 and does not work with earlier WaaS deployments:
 
-- Sign-in, account linking and wallet import require `Sequence/2` attestations, which bind the
-  request's `OMS-Wallet-Signature` header. Staging and Production trust only the v1.3.0 enclave
+- Sign-in, account linking, wallet import, and listing, selecting, creating and claiming wallets
+  require `Sequence/2` attestations, which bind the request's `OMS-Wallet-Signature` header. Staging and Production trust only the v1.3.0 enclave
   measurements.
 - The `GetCredential` fallback for WaaS deployments without it was removed: a failed expiry read is
   now always a failure, never "unsupported".

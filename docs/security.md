@@ -2,11 +2,11 @@
 
 Wallet API requests are signed with a P-256 session key using the `ecdsa-p256-sha256` signing algorithm. On an iOS device the key is generated in the Secure Enclave: the private key never leaves it and can only be used to sign while the device is unlocked, and there is no fallback to a software key (sign-in fails with `OMSWalletError` code `.storageError` if the Secure Enclave cannot create it). The iOS Simulator has no Secure Enclave, so there, and on macOS, the key is a non-extractable Keychain key. The key is not serialized into SDK session storage.
 
-Sign-in (`CommitVerifier` and `CompleteAuth`), account linking and wallet import verify the AWS Nitro enclave attestation the wallet service attaches to each response. Its user data, `Sequence/<version>:<base64 SHA-256>`, binds the document to the request and response; version 2 also covers the request's `OMS-Wallet-Signature` header, so a relay that re-signs a request with its own key cannot produce a matching attestation. Every attested call requires version 2: an attestation that is missing, older, or does not match fails with `.attestationVerificationFailed`, and a failed `CommitVerifier` ends sign-in before the SDK submits any code or token.
+Sign-in (`CommitVerifier` and `CompleteAuth`), account linking, wallet import, and listing, selecting, creating and claiming wallets verify the AWS Nitro enclave attestation the wallet service attaches to each response. Its user data, `Sequence/<version>:<base64 SHA-256>`, binds the document to the request and response; version 2 also covers the request's `OMS-Wallet-Signature` header, so a relay that re-signs a request with its own key cannot produce a matching attestation. Every attested call requires version 2: an attestation that is missing, older, or does not match fails with `.attestationVerificationFailed`, and a failed `CommitVerifier` ends sign-in before the SDK submits any code or token.
 
 Wallet service requests do not follow HTTP redirects: a redirect fails the request.
 
-`attestationPolicy` on `OMSWallet` selects what must accept the enclave's measurement (PCR0), for sign-in, account linking, guest sign-in and wallet import alike:
+`attestationPolicy` on `OMSWallet` selects what must accept the enclave's measurement (PCR0), for every attested call:
 
 | `attestationPolicy` | Accepts the enclave when |
 |---|---|

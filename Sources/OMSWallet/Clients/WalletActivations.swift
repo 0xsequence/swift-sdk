@@ -173,11 +173,11 @@ extension WalletClient {
         let wallet: Wallet
         switch activation {
         case .use(let walletId):
-            wallet = try await signedClient.useWallet(UseWalletRequest(walletId: walletId)).wallet.sdkValue
+            wallet = try await authClient.useWallet(UseWalletRequest(walletId: walletId)).wallet.sdkValue
         case .create(let walletType, let reference):
             let response: CreateWalletResponse
             do {
-                response = try await signedClient.createWallet(
+                response = try await authClient.createWallet(
                     CreateWalletRequest(networkFamily: walletType.waasNetworkFamily, reference: reference)
                 )
             } catch {
@@ -187,7 +187,7 @@ extension WalletClient {
         case .claim(let walletId):
             let response: ClaimWalletResponse
             do {
-                response = try await signedClient.claimWallet(ClaimWalletRequest(walletId: walletId))
+                response = try await authClient.claimWallet(ClaimWalletRequest(walletId: walletId))
             } catch {
                 throw WalletOutcomeUnconfirmedError.wrapping(error, action: "claimed")
             }
@@ -210,7 +210,7 @@ extension WalletClient {
         var cursor = initialCursor
 
         repeat {
-            let response = try await signedClient.listWallets(
+            let response = try await authClient.listWallets(
                 ListWalletsRequest(
                     page: cursor.map { Page(cursor: $0).waasValue }
                 )
