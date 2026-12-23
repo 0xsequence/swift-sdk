@@ -83,7 +83,7 @@ func TestPublicErrorContractsUnattestedAnswers(_ call: UnattestedCall, _ status:
             message: "WaaS response is missing its attestation document",
             retryable: false
         )
-    } else if call == .createWallet {
+    } else if call == .createWallet && status >= 500 {
         expected = error(
             code: .walletOutcomeUnconfirmed,
             operation: call.operation,

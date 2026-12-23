@@ -70,8 +70,8 @@ anything is submitted. If it throws, nothing is sent.
 - `createWallet`, `claimWallet`, `importWallet`, `importEncryptedWallet`, the wallet a sign-in
   creates or claims, and `authorizeRemoteAccess` throw `.walletOutcomeUnconfirmed`, not retryable,
   when the request may have reached WaaS without a definite answer: a timeout, a lost connection, a
-  5xx, an unreadable answer, an HTTP error without an attestation, or `7206` (previously
-  `.requestFailed` or `.httpError`). An answer that fails attestation is
+  5xx, an unreadable `2xx` answer, or `7206` (previously `.requestFailed` or `.httpError`). An HTTP
+  4xx stays the ordinary request error, and an answer that fails attestation is
   `.attestationVerificationFailed`.
   Call `listWallets()` (from a sign-in call, sign in again) or `listAccess()` before trying again. A
   stale nonce (`7206`) is no longer resent for creating, claiming or importing.

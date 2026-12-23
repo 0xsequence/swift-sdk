@@ -604,10 +604,11 @@ struct WalletOutcomeUnconfirmedError: Error {
     let underlying: any Error
 }
 
-/// Sends a request that creates something. Unless WaaS refused it or never received it, a failure is
-/// thrown as `WalletOutcomeUnconfirmedError` with `message`. A 7206 is not such a refusal: WaaS
-/// stores a wallet before it grants the caller access, and that grant can fail with 7206. An answer
-/// that fails attestation keeps that error.
+/// Sends a request that creates something. Unless it was refused or never received, a failure is
+/// thrown as `WalletOutcomeUnconfirmedError` with `message`. A refusal is WaaS's own word or any
+/// HTTP 4xx, which the edge answers before WaaS. A 7206 is not one: WaaS stores a wallet before it
+/// grants the caller access, and that grant can fail with 7206. An answer that fails attestation
+/// keeps that error.
 func reportingUnconfirmedOutcome<T>(_ message: String, _ send: () async throws -> T) async throws -> T {
     let sendRecord = RequestSendRecord()
     do {
@@ -619,7 +620,11 @@ func reportingUnconfirmedOutcome<T>(_ message: String, _ send: () async throws -
     } catch let error as WebRPCTransportError where error.attestationVerificationMessage != nil {
         throw error
     } catch {
-        let isRefused = waasRefusal(error).map { $0.kind != .preconditionFailed } == true
+        let webRPCError = error as? WebRPCError
+        let status = webRPCError?.status
+            ?? (error as? WebRPCTransportError).flatMap(UnattestedFailure.status(of:))
+        let isRefused = webRPCError?.kind != .preconditionFailed
+            && (waasRefusal(error) != nil || status.map { (400..<500).contains($0) } == true)
         guard isRefused || sendRecord.neverSent else {
             throw WalletOutcomeUnconfirmedError(message: message, underlying: error)
         }
