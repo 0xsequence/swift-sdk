@@ -8,8 +8,17 @@ extension WalletClient {
     ///   - network: The `Network` for the signing context (e.g. `.mainnet`, `.polygon`).
     ///   - message: The plaintext message to sign.
     /// - Returns: A hex-encoded signature string.
+    /// - Throws: `OMSWalletError` with `validationError` for a message that starts with
+    ///   `OMS Wallet reserved message:`, as text or hex encoded; nothing is signed.
     public func signMessage(network: Network, message: String) async throws -> String {
-        try await sign(.walletSignMessage, walletType: .ethereum, network: network.waasChainId, message: message)
+        guard !isReservedMessage(message) else {
+            throw OMSWalletError(
+                code: .validationError,
+                message: "Messages that start with \"\(reservedMessagePrefix)\" are reserved",
+                operation: .walletSignMessage
+            )
+        }
+        return try await sign(.walletSignMessage, walletType: .ethereum, network: network.waasChainId, message: message)
     }
 
     public func signSolanaMessage(message: String) async throws -> String {
@@ -152,6 +161,9 @@ extension WalletClient {
         try await runSessionOperation(.walletSendTransaction) {
             try requireAddressChecksum(request.to, field: "to")
             let wallet = try await signingWallet(.ethereum)
+            if let data = request.data, !data.isEmpty, data != "0x" {
+                try requireNotCallingItself(request.to, wallet: wallet)
+            }
             let prepared = try await signedClient.prepareEthereumTransaction(
                 PrepareEthereumTransactionRequest(
                     network: network.waasChainId,
@@ -193,6 +205,7 @@ extension WalletClient {
     ) async throws -> SendTransactionResponse {
         try await runSessionOperation(.walletSendSolanaTransfer) {
             let wallet = try await signingWallet(.solana)
+            try requireNotCallingItself(asset, wallet: wallet)
             let prepared = try await signedClient.prepareSolanaTransfer(
                 PrepareSolanaTransferRequest(
                     network: network.rawValue,
@@ -238,6 +251,9 @@ extension WalletClient {
             let wallet = try await signingWallet(.tron)
             // `data` is forwarded as given: nil omits the field (a TRX transfer), while any value,
             // even "0x", makes this a contract call.
+            if data != nil {
+                try requireNotCallingItself(to, wallet: wallet)
+            }
             let prepared = try await signedClient.prepareTronTransaction(
                 PrepareTronTransactionRequest(
                     network: network.rawValue,
@@ -281,6 +297,7 @@ extension WalletClient {
         try await runSessionOperation(.walletCallTronContract) {
             let wallet = try await signingWallet(.tron)
             try requireContractMethodName(method)
+            try requireNotCallingItself(contractAddress, wallet: wallet)
             let prepared = try await signedClient.prepareTronContractCall(
                 PrepareTronContractCallRequest(
                     network: network.rawValue,
@@ -329,6 +346,7 @@ extension WalletClient {
             }
             let wallet = try await signingWallet(.ethereum)
             try requireContractMethodName(method)
+            try requireNotCallingItself(contractAddress, wallet: wallet)
             let prepareResponse = try await signedClient.prepareEthereumContractCall(
                 PrepareEthereumContractCallRequest(
                     network: network.waasChainId,
@@ -396,6 +414,21 @@ extension WalletClient {
         )
         try requireActiveCredential()
         return scope
+    }
+
+    /// A wallet's calls to itself can change who controls it, so they are refused.
+    private func requireNotCallingItself(_ contract: String, wallet: WalletScope) throws {
+        // WaaS accepts an Ethereum address with or without "0x", in any case.
+        func comparable(_ address: String) -> Substring {
+            let address = address.lowercased()
+            return address.hasPrefix("0x") ? address.dropFirst(2) : address[...]
+        }
+        guard comparable(contract) != comparable(wallet.address) else {
+            throw OMSWalletError(
+                code: .validationError,
+                message: "The active wallet cannot call itself; nothing was sent"
+            )
+        }
     }
 
     private func sign(
@@ -936,6 +969,23 @@ private extension WalletType {
 
 // Mirrors the wallet service: it builds the signature from the argument types and accepts only a
 // bare function name.
+private let reservedMessagePrefix = "OMS Wallet reserved message:"
+
+/// Whether `message`, or the bytes it hex encodes, start with `reservedMessagePrefix`.
+private func isReservedMessage(_ message: String) -> Bool {
+    let prefix = Array(reservedMessagePrefix.utf8)
+    if message.utf8.starts(with: prefix) {
+        return true
+    }
+    let digits = Array(message.utf8.dropFirst(2))
+    guard message.hasPrefix("0x"), digits.count.isMultiple(of: 2),
+          digits.allSatisfy({ Character(UnicodeScalar($0)).isHexDigit }) else {
+        return false
+    }
+    let hexPrefix = prefix.flatMap { String(format: "%02x", $0).utf8 }
+    return String(decoding: digits, as: UTF8.self).lowercased().utf8.starts(with: hexPrefix)
+}
+
 private func requireContractMethodName(_ method: String) throws {
     let isBareName = method.utf8.first.map { $0 == 95 || isASCIILetter($0) } == true
         && method.utf8.allSatisfy { $0 == 95 || isASCIILetter($0) || ($0 >= 48 && $0 <= 57) }

@@ -17,6 +17,9 @@ let isValid = try await omsWallet.wallet.isValidMessageSignature(
 )
 ```
 
+`signMessage` refuses a message that starts with `OMS Wallet reserved message:`, as text or hex
+encoded, with `.validationError`.
+
 Every `isValid…Signature` method takes an optional `walletAddress`. With an address it needs no
 session and ignores the active wallet. Without one it uses the active wallet's address: it throws
 `.sessionMissing` when signed out and `.validationError` when the active wallet belongs to another

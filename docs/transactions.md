@@ -52,6 +52,10 @@ let txResult = try await omsWallet.wallet.sendTransaction(
 )
 ```
 
+The active wallet cannot call itself: `sendTransaction` with `data` to its own address, and a
+contract call or token transfer whose contract is its own address, throw `.validationError` before
+any request. A plain transfer to itself is sent.
+
 ## Call a smart contract
 
 ```swift

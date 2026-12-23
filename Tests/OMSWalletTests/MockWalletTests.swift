@@ -2758,6 +2758,93 @@ enum SendMethod: CaseIterable {
     }
 }
 
+private let reservedPrefix = "OMS Wallet reserved message:"
+private let reservedPrefixHex = reservedPrefix.utf8.map { String(format: "%02x", $0) }.joined()
+
+@Test(arguments: [
+    reservedPrefix, reservedPrefix + " derive a key",
+    "0x" + reservedPrefixHex, "0x" + reservedPrefixHex.uppercased() + "00ff"
+])
+func TestSignMessageRefusesReservedMessages(message: String) async throws {
+    let fixture = try sendFixture(.transaction)
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        _ = try await fixture.client.signMessage(network: .amoy, message: message)
+    }
+    #expect(error?.code == .validationError)
+    #expect(error?.operation == .walletSignMessage)
+    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 0)
+}
+
+@Test(arguments: ["OMS Wallet reserved messages", " " + reservedPrefix, "0x" + reservedPrefixHex.dropLast(2)])
+func TestSignMessageSignsMessagesThatOnlyResembleReservedOnes(message: String) async throws {
+    let fixture = try sendFixture(.transaction)
+    try fixture.transport.enqueue(SignMessageResponse(signature: "0xsigned"), for: WaasAPI.SignMessage.urlPath)
+
+    #expect(try await fixture.client.signMessage(network: .amoy, message: message) == "0xsigned")
+}
+
+/// Calls whose contract is the active wallet itself, spelled differently from the wallet's address.
+enum SelfCall: CaseIterable {
+    case transactionData, bareAddressData, contractCall, solanaTransfer, tronData, tronContractCall
+
+    var method: SendMethod {
+        switch self {
+        case .transactionData, .bareAddressData: .request
+        case .contractCall: .contractCall
+        case .solanaTransfer: .solanaTransfer
+        case .tronData: .tronTransaction
+        case .tronContractCall: .tronContractCall
+        }
+    }
+
+    func send(_ client: WalletClient) async throws {
+        let digits = String(repeating: "AB", count: 20)
+        _ = switch self {
+        case .transactionData, .bareAddressData:
+            try await client.sendTransaction(
+                network: .amoy,
+                request: SendTransactionRequest(
+                    to: (self == .transactionData ? "0x" : "") + digits, value: "0", data: "0x1234"
+                )
+            )
+        case .contractCall:
+            try await client.callContract(network: .amoy, contractAddress: "0x" + digits, method: "mint")
+        case .solanaTransfer:
+            try await client.sendSolanaTransfer(network: .devnet, asset: "0X" + digits, to: "recipient", amount: "1")
+        case .tronData:
+            try await client.sendTronTransaction(network: .nile, to: "0x" + digits, data: "0x")
+        case .tronContractCall:
+            try await client.callTronContract(network: .nile, contractAddress: "0x" + digits, method: "mint")
+        }
+    }
+}
+
+private let selfAddress = "0x" + String(repeating: "ab", count: 20)
+
+@Test(arguments: SelfCall.allCases)
+func TestCallsToTheActiveWalletItselfAreRefused(call: SelfCall) async throws {
+    let fixture = try sendFixture(call.method, address: selfAddress)
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        try await call.send(fixture.client)
+    }
+    #expect(error?.code == .validationError)
+    #expect(fixture.transport.requestCount(for: call.method.preparePath) == 0)
+}
+
+@Test(arguments: [nil, "", "0x"])
+func TestPlainTransferToTheActiveWalletItselfIsSent(data: String?) async throws {
+    let fixture = try sendFixture(.request, address: selfAddress)
+
+    let response = try await fixture.client.sendTransaction(
+        network: .amoy,
+        request: SendTransactionRequest(to: selfAddress, value: "1", data: data)
+    )
+
+    #expect(response.txnId == "txn-1")
+}
+
 enum SessionInterruption: CaseIterable {
     case walletSwitch, signOut
 
@@ -2771,14 +2858,17 @@ enum SessionInterruption: CaseIterable {
     }
 }
 
-private func sendFixture(_ method: SendMethod) throws -> MockWalletClientFixture {
+private func sendFixture(
+    _ method: SendMethod,
+    address: String = "0x1111111111111111111111111111111111111111"
+) throws -> MockWalletClientFixture {
     let fixture = makeMockWalletClient()
     try seedSession(
         fixture,
         wallet: Wallet(
             id: "wallet-main",
             type: method.walletType,
-            address: "0x1111111111111111111111111111111111111111",
+            address: address,
             keyOrigin: .enclave
         )
     )

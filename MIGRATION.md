@@ -66,6 +66,9 @@ case .nativeTransfer(let to, let limit):   // to: [String]?
   request failure on every chain, without `txnId`: WaaS v1.3.0 returns these before submitting.
   An `Execute` with no answer, a 5xx or `TransactionBroadcastFailed` (`7311`) is sent again with
   the same `txnId` up to three times before it is reported as `.transactionExecutionUnconfirmed`.
+- `signMessage` refuses messages starting with `OMS Wallet reserved message:`, and the active
+  wallet cannot call itself (`sendTransaction` with `data`, contract calls and token transfers to
+  its own address). Both throw `.validationError`.
 - A send whose session or active wallet changes before its `Execute` goes out (during preparation
   or fee selection) now throws `.sessionMissing` and submits nothing. Before, the transaction was
   still submitted.
