@@ -1953,6 +1953,19 @@ private func expectRealOidcCallbackStillCompletes(
     #expect(feeSelectorFixture.transport.requestCount(for: WaasAPI.PrepareEthereumContractCall.urlPath) == 0)
 }
 
+@Test(arguments: [Double.nan, .infinity])
+func TestACustomClaimThatIsNotANumberIsRefused(_ number: Double) async throws {
+    let fixture = makeMockWalletClient()
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        _ = try await fixture.client.getIdToken(customClaims: ["level": .number(number)])
+    }
+
+    #expect(error?.code == .validationError)
+    #expect(fixture.transport.requestCount(for: WaasAPI.GetIDToken.urlPath) == 0)
+}
+
 @Test func TestAccessPagesStayOnTheWalletOfTheFirstPage() async throws {
     let fixture = makeMockWalletClient()
     try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
