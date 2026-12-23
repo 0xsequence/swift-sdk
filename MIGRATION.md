@@ -12,6 +12,8 @@ This release targets WaaS v1.3.0 and does not work with earlier WaaS deployments
 - Sign-in, account linking, wallet import, and listing, selecting, creating and claiming wallets
   require `Sequence/2` attestations, which bind the request's `OMS-Wallet-Signature` header. Staging and Production trust only the v1.3.0 enclave
   measurements.
+  A non-2xx answer to these calls that carries no attestation is `.requestFailed` with its HTTP
+  status, not `.attestationVerificationFailed`.
 - The `GetCredential` fallback for WaaS deployments without it was removed: a failed expiry read is
   now always a failure, never "unsupported".
 
@@ -68,7 +70,9 @@ anything is submitted. If it throws, nothing is sent.
 - `createWallet`, `claimWallet`, `importWallet`, `importEncryptedWallet`, the wallet a sign-in
   creates or claims, and `authorizeRemoteAccess` throw `.walletOutcomeUnconfirmed`, not retryable,
   when the request may have reached WaaS without a definite answer: a timeout, a lost connection, a
-  5xx, an unreadable or unattested answer, or `7206` (previously `.requestFailed` or `.httpError`).
+  5xx, an unreadable answer, an HTTP error without an attestation, or `7206` (previously
+  `.requestFailed` or `.httpError`). An answer that fails attestation is
+  `.attestationVerificationFailed`.
   Call `listWallets()` (from a sign-in call, sign in again) or `listAccess()` before trying again. A
   stale nonce (`7206`) is no longer resent for creating, claiming or importing.
 - Any other request still rejected for its nonce (`7206`) after the resends now has `retryable == true`:

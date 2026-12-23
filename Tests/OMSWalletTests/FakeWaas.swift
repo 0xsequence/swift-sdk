@@ -125,6 +125,9 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
         func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
             let response = try await waas.post(baseURL: baseURL, path: path, body: body, headers: headers)
             guard !waas.withLock({ waas.unattestedPaths.contains(path) }) else {
+                guard (200...299).contains(response.statusCode) else {
+                    throw UnattestedFailure.error(status: response.statusCode)
+                }
                 throw WebRPCTransportError(message: WalletImportAttestationError.transportPrefix + "no document")
             }
             return response

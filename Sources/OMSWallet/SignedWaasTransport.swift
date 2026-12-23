@@ -8,6 +8,25 @@ struct AttestationRequirement: Sendable {
     var endorsement: EndorsementConfig?
 }
 
+/// A non-2xx answer to an attested request that carries no attestation. The request failed, and
+/// nothing in the answer's body is read or trusted. The HTTP status travels as the description of a
+/// transport error, the only error the generated client passes on as it is.
+enum UnattestedFailure {
+    private static let transportPrefix = "WaaS request failed (HTTP "
+
+    static func error(status: Int) -> WebRPCTransportError {
+        let message = "\(transportPrefix)\(status))."
+        return WebRPCTransportError(
+            message: status == 401 || status == 403 ? messageWithKeyHint(message, status: 401) : message,
+            underlyingDescription: String(status)
+        )
+    }
+
+    static func status(of error: WebRPCTransportError) -> Int? {
+        error.message.hasPrefix(transportPrefix) ? error.underlyingDescription.flatMap(Int.init) : nil
+    }
+}
+
 /// Signs each request with the session credential and, with an `attestation` requirement, accepts
 /// only a response the enclave attested for it.
 @available(macOS 12.0, iOS 15.0, *)
@@ -114,7 +133,10 @@ struct SignedWaasTransport: WebRPCTransport, ReportsSendStart {
 
         if let (requirement, nonce) = challenge {
             guard let encodedDocument = response.headers["x-attestation-document"] else {
-                throw attestationError(Self.missingDocumentMessage(status: response.statusCode))
+                guard (200...299).contains(response.statusCode) else {
+                    throw UnattestedFailure.error(status: response.statusCode)
+                }
+                throw attestationError("WaaS response is missing its attestation document")
             }
             // A `Sequence/2` attestation binds the signature header WaaS received, so the check
             // uses the value as finally sent, after the caller's headers were merged.
@@ -137,19 +159,6 @@ struct SignedWaasTransport: WebRPCTransport, ReportsSendStart {
             )
         }
         return WebRPCHTTPResponse(statusCode: response.statusCode, body: response.body)
-    }
-
-    /// Adds only the HTTP status of the unproven response, never anything from its body.
-    private static func missingDocumentMessage(status: Int) -> String {
-        let message = "WaaS response is missing its attestation document"
-        switch status {
-        case 200...299:
-            return message
-        case 401, 403:
-            return messageWithKeyHint("\(message) (HTTP \(status))", status: 401)
-        default:
-            return "\(message) (HTTP \(status)). The request failed before it reached the wallet service."
-        }
     }
 
     /// The request is signed with the key it was made with, `credentialId`, or not at all. A request

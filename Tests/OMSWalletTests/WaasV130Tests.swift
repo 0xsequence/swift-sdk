@@ -115,11 +115,6 @@ enum AttestedCall: CaseIterable, Sendable {
         case .claimWallet: WaasAPI.ClaimWallet.urlPath
         }
     }
-
-    /// An unproven answer to a create or claim also leaves its outcome unknown.
-    var error: OMSWalletErrorCode {
-        self == .createWallet || self == .claimWallet ? .walletOutcomeUnconfirmed : .attestationVerificationFailed
-    }
 }
 
 @Test(arguments: AttestedCall.allCases)
@@ -143,7 +138,7 @@ func TestAnswersThatAreNotAttestedAreRefused(_ call: AttestedCall) async throws 
     }
     fixture.waas.answerUnattested(call.path)
 
-    await expectOMSError(call.error) {
+    await expectOMSError(.attestationVerificationFailed) {
         switch call {
         case .emailLink, .guestUpgrade: try await client.completeEmailLink(code: FakeWaas.emailCode)
         case .redirectLink: _ = try await client.handleOIDCRedirectLinkCallback(callback)
@@ -552,6 +547,17 @@ func TestAWalletTheGuestGainsDuringAnUpgradeGoesToTheAccount(_ call: WriteCall) 
 
     let gained = try #require(fixture.client.activeWallet?.id)
     #expect(fixture.waas.linkedIdentities(gained).map(\.type.wireValue) == ["email"])
+}
+
+@Test func TestGuestUpgradeWhoseAnswerIsAnUnattestedServerErrorIsSettled() async throws {
+    let fixture = makeFakeWaasClient()
+    _ = try await guestLinkingAnEmail(fixture)
+    fixture.waas.loseAnswer(.status(502, name: "Unavailable", code: 0), for: WaasAPI.LinkAndSwitchAccount.urlPath)
+    fixture.waas.answerUnattested(WaasAPI.LinkAndSwitchAccount.urlPath)
+
+    try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)
+
+    try await expectUpgraded(fixture)
 }
 
 @Test func TestGuestUpgradeThatWasNotCommittedStaysAGuest() async throws {
@@ -1153,14 +1159,13 @@ enum WriteCall: CaseIterable, Sendable {
 
 /// Ends of a sent request that do not say whether WaaS committed it.
 enum UnknownOutcome: CaseIterable, Sendable {
-    case timeout, lostConnection, serverError, unattested, staleNonce
+    case timeout, lostConnection, serverError, staleNonce
 
     func apply(to waas: FakeWaas, path: String) {
         switch self {
         case .timeout: waas.loseAnswer(.transport(.timedOut), for: path)
         case .lostConnection: waas.loseAnswer(.transport(.networkConnectionLost), for: path)
         case .serverError: waas.loseAnswer(.status(502, name: "WebrpcBadResponse", code: -5), for: path)
-        case .unattested: waas.loseAnswer(.unattested, for: path)
         case .staleNonce:
             // Once for each resend the SDK makes of a method it may resend.
             for _ in 0...SessionCredentialTransport.maxStaleNonceRetries {
@@ -1178,6 +1183,14 @@ func TestAWriteWithAnUnknownOutcomeIsReportedUnconfirmed(_ call: WriteCall, _ ou
     #expect(error.retryable == false)
     let check = call == .authorizeAccess ? "listAccess()" : "listWallets()"
     #expect(error.errorDescription?.contains(check) == true)
+}
+
+@Test(arguments: [WriteCall.createWallet, .claimWallet, .importWallet])
+func TestAWriteWhoseAnswerFailsVerificationSaysSo(_ call: WriteCall) async throws {
+    let error = try await call.failure { $0.loseAnswer(.unattested, for: call.path) }
+
+    #expect(error.code == .attestationVerificationFailed, "\(error)")
+    #expect(error.retryable == false)
 }
 
 @Test(

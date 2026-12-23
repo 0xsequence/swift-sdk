@@ -26,43 +26,87 @@ import Testing
     )
 }
 
-@Test(arguments: [
-    (200, ""),
-    (401, " (HTTP 401). Check the publishable key in the OMS Dashboard. It must have no allowed origins, "
-        + "because this SDK sends no origin."),
-    (502, " (HTTP 502). The request failed before it reached the wallet service."),
-])
-func TestPublicErrorContractsAttestationFailuresRemainNonRetryable(status: Int, detail: String) async throws {
+/// Calls that trust only an attested answer, made where no answer is attested.
+enum UnattestedCall: CaseIterable, Sendable {
+    case listWallets, createWallet, getImportRecipientKey, startEmailAuth
+
+    var operation: OMSWalletOperation {
+        switch self {
+        case .listWallets: .walletListWallets
+        case .createWallet: .walletCreateWallet
+        case .getImportRecipientKey: .walletGetImportRecipientKey
+        case .startEmailAuth: .walletStartEmailAuth
+        }
+    }
+
+    func run(_ client: WalletClient) async throws {
+        switch self {
+        case .listWallets: _ = try await client.listWallets()
+        case .createWallet: _ = try await client.createWallet()
+        case .getImportRecipientKey:
+            _ = try await client.getWalletImportRecipientKey(cipherSuite: .p256Sha256Aes256Gcm)
+        case .startEmailAuth: try await client.startEmailAuth(email: "user@example.com")
+        }
+    }
+}
+
+@Test(arguments: UnattestedCall.allCases, [200, 401, 403, 429, 502])
+func TestPublicErrorContractsUnattestedAnswers(_ call: UnattestedCall, _ status: Int) async throws {
     let signer = MockCredentialSigner()
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [MissingAttestationURLProtocol.self]
     configuration.httpAdditionalHeaders = ["X-Test-Status": String(status)]
-    let session = URLSession(configuration: configuration)
     let transport = SignedWaasTransport(
         publishableKey: "test-publishable-key",
         scope: "test-project-id",
         signer: signer,
         trustedPcr0s: Set([String(repeating: "a", count: 96)]),
-        session: session
+        session: URLSession(configuration: configuration)
     )
     let fixture = makeMockWalletClient(
         signer: signer,
-        authClient: WaasClient(
-            baseURL: "https://wallet-import.test",
-            transport: transport
-        )
+        authClient: WaasClient(baseURL: "https://wallet-import.test", transport: transport)
     )
     try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
-    await expectPublicError(
-        try await fixture.client.getWalletImportRecipientKey(cipherSuite: .p256Sha256Aes256Gcm),
-        equals: error(
+    let keyHint = status == 401 || status == 403
+        ? " Check the publishable key in the OMS Dashboard. It must have no allowed origins, "
+            + "because this SDK sends no origin."
+        : ""
+    let failed = "WaaS request failed (HTTP \(status)).\(keyHint)"
+    let answer = upstream(service: .waas, name: "WebrpcRequestFailed", code: "-1", message: failed, status: status)
+    let expected: PublicErrorContract
+    if status == 200 {
+        expected = error(
             code: .attestationVerificationFailed,
-            operation: .walletGetImportRecipientKey,
-            message: "WaaS response is missing its attestation document" + detail,
+            operation: call.operation,
+            message: "WaaS response is missing its attestation document",
             retryable: false
         )
-    )
+    } else if call == .createWallet {
+        expected = error(
+            code: .walletOutcomeUnconfirmed,
+            operation: call.operation,
+            message: "WaaS may have created the wallet. Call listWallets() before creating another, "
+                + "or sign in again if this happened during sign-in.",
+            status: status,
+            retryable: false,
+            upstreamError: answer
+        )
+    } else {
+        expected = error(
+            code: .requestFailed,
+            operation: call.operation,
+            message: failed,
+            status: status,
+            retryable: status == 429 || status >= 500,
+            upstreamError: answer
+        )
+    }
+
+    await expectPublicError(try await call.run(fixture.client), equals: expected)
+    // The body names an expired key, which an unattested answer cannot make true.
+    #expect((fixture.client.session == nil) == (call == .startEmailAuth))
 }
 
 @Test func TestPublicErrorContractsWaasDomainErrorsHaveUpstreamDetails() async throws {
@@ -713,7 +757,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
             headerFields: ["Content-Type": "application/json"]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(#"{"keyId":"key-id"}"#.utf8))
+        client?.urlProtocol(self, didLoad: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired"}"#.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 

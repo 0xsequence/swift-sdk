@@ -349,12 +349,14 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
                 underlyingError: transportError
             )
         }
+        let status = UnattestedFailure.status(of: transportError)
         return OMSWalletError(
             code: .requestFailed,
             message: transportError.message,
             operation: operation,
-            retryable: true,
-            upstreamError: transportError.toWaasUpstreamError(),
+            status: status,
+            retryable: status.map { $0 == 429 || $0 >= 500 } ?? true,
+            upstreamError: transportError.toWaasUpstreamError(status: status),
             underlyingError: transportError
         )
     }
@@ -579,13 +581,13 @@ private extension WebRPCTransportError {
         return detail.isEmpty ? "WaaS attestation verification failed" : detail
     }
 
-    func toWaasUpstreamError() -> OMSWalletUpstreamError {
+    func toWaasUpstreamError(status: Int?) -> OMSWalletUpstreamError {
         OMSWalletUpstreamError(
             service: .waas,
             name: "WebrpcRequestFailed",
             code: String(WebRPCErrorKind.webrpcRequestFailed.code),
             message: message,
-            status: nil
+            status: status
         )
     }
 }
@@ -604,7 +606,8 @@ struct WalletOutcomeUnconfirmedError: Error {
 
 /// Sends a request that creates something. Unless WaaS refused it or never received it, a failure is
 /// thrown as `WalletOutcomeUnconfirmedError` with `message`. A 7206 is not such a refusal: WaaS
-/// stores a wallet before it grants the caller access, and that grant can fail with 7206.
+/// stores a wallet before it grants the caller access, and that grant can fail with 7206. An answer
+/// that fails attestation keeps that error.
 func reportingUnconfirmedOutcome<T>(_ message: String, _ send: () async throws -> T) async throws -> T {
     let sendRecord = RequestSendRecord()
     do {
@@ -612,6 +615,8 @@ func reportingUnconfirmedOutcome<T>(_ message: String, _ send: () async throws -
             try await send()
         }
     } catch let error as CancellationError {
+        throw error
+    } catch let error as WebRPCTransportError where error.attestationVerificationMessage != nil {
         throw error
     } catch {
         let isRefused = waasRefusal(error).map { $0.kind != .preconditionFailed } == true
