@@ -277,11 +277,7 @@ extension WalletClient {
             == credentialId.lowercased()
         let change: SessionChange
         if (keyIsGone && recordIsOwn) || now >= session.expiryDate {
-            // It ended when that was found, unless its expiry passed first.
-            let expiredAt = now < session.expiryDate ? ISO8601DateFormatter().string(from: now) : session.expiresAt
-            change = .expired(
-                OMSWalletExpiredSession(wallet: session.wallet, session: session.session, expiredAt: expiredAt)
-            )
+            change = .expired(expiredSessionLocked(session))
         } else {
             change = .signedOut
         }

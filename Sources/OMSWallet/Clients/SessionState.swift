@@ -236,9 +236,14 @@ extension WalletClient {
             slot: current.signerSlot,
             clearGuestKey: isUpgradedGuestLocked
         )
-        return replaceSessionLocked(reporting: .expired(
-            OMSWalletExpiredSession(wallet: session.wallet, session: session.session, expiredAt: session.expiresAt)
-        ))
+        return replaceSessionLocked(reporting: .expired(expiredSessionLocked(session)))
+    }
+
+    /// `session` as reported expired: at its expiry, or now when it ended before that.
+    func expiredSessionLocked(_ session: WalletSessionSnapshot) -> OMSWalletExpiredSession {
+        let now = currentDate()
+        let expiredAt = now < session.expiryDate ? ISO8601DateFormatter().string(from: now) : session.expiresAt
+        return OMSWalletExpiredSession(wallet: session.wallet, session: session.session, expiredAt: expiredAt)
     }
 
     /// The one way a session ends. Returns the state that ended.

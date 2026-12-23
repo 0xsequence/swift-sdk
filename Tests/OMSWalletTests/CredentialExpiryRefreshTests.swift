@@ -1091,7 +1091,8 @@ private let walletCallUnauthorizedBody = Data(
 )
 
 @Test @MainActor func TestWalletCallUnauthorizedReadEndsRevokedSession() async throws {
-    let fixture = makeMockWalletClient()
+    let now = Date(timeIntervalSince1970: 1_767_225_600)
+    let fixture = makeMockWalletClient(currentDate: { now })
     try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
@@ -1112,6 +1113,8 @@ private let walletCallUnauthorizedBody = Data(
     try await waitUntil { changes.last?.name == "expired" }
 
     #expect(changes.map(\.name) == ["expired"])
+    // The session ended when the revocation was found, ahead of its expiry.
+    #expect(changes.last?.expiredSession?.expiredAt == ISO8601DateFormatter().string(from: now))
     #expect(fixture.client.session == nil)
     #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
 }

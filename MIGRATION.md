@@ -372,8 +372,8 @@ for wallet in result.claimableWallets {
 `OMSWalletSession.expiresAt` and `OMSWalletExpiredSession.expiredAt` are now ISO-8601
 `String`s instead of `Date`s. `expiresAt` starts as the sign-in's `WalletCredential.expiresAt` and
 follows the wallet API's sliding expiry as the SDK refreshes it (see Sliding session expiry);
-`expiredAt` is the session's expiry, or the time the SDK found its keychain key replaced by another
-process when that came first. `OMSWalletSession.init(expiresAt:auth:)` and `OMSWalletExpiredSession.init` take a
+`expiredAt` is the session's expiry, or the time the SDK found that the session had ended when that
+came first. `OMSWalletSession.init(expiresAt:auth:)` and `OMSWalletExpiredSession.init` take a
 `String`. Parse the value when you need a `Date`; the wallet API may include fractional seconds:
 
 ```swift
