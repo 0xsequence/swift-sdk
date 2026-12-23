@@ -64,8 +64,9 @@ extension WalletClient {
     /// Links the email `startEmailLink(email:)` sent the code to.
     ///
     /// The signed-in identity stays signed in, except for a guest: linking upgrades the guest, so
-    /// the email becomes the session's identity and takes over every guest wallet. A wrong code
-    /// keeps the attempt for another try.
+    /// the email becomes the session's identity and takes over every guest wallet. An account's
+    /// link throws `sessionMissing` when the active wallet is not the one it was started for. A
+    /// wrong code keeps the attempt for another try.
     ///
     /// If an upgrade's answer is lost, for example to a dropped connection, the SDK checks whether
     /// it went through and finishes it, or does so when the link is tried again. If only selecting
@@ -76,8 +77,9 @@ extension WalletClient {
             guard let attempt = withSessionLock({ current.pendingEmailLink }) else {
                 throw OMSWalletError(code: .sessionMissing, message: "No email link in progress. Call startEmailLink(email:) first.")
             }
-            _ = try await requireActiveWalletId()
+            let activeWalletId = try await requireActiveWalletId()
             try requireActiveCredential()
+            try requireLinkStartedFor(activeWalletId, among: attempt.walletIds)
             // The same answer as email sign-in: WaaS checks sha256(challenge + code).
             let answer = RequestUtils.hashEmailAuthAnswer(challenge: attempt.challenge, code: code)
             do {
@@ -220,9 +222,7 @@ extension WalletClient {
             let code = try authorizationCode(in: callback)
             let activeWalletId = try await requireActiveWalletId()
             try requireActiveCredential()
-            guard walletIds.contains(activeWalletId) else {
-                throw OMSWalletError(code: .sessionMissing, message: "The active wallet changed since the link started")
-            }
+            try requireLinkStartedFor(activeWalletId, among: walletIds)
             try requireRedirectSigner(pending)
             try await linkAccount(
                 walletIds: walletIds,
@@ -250,6 +250,13 @@ extension WalletClient {
             _ = try await signedClient.unlinkAccount(
                 WaasGenerated.UnlinkAccountRequest(walletId: walletId, identity: waasIdentity)
             )
+        }
+    }
+
+    /// An account's link is for the wallet it was started for; a guest's moves every wallet it owns.
+    private func requireLinkStartedFor(_ activeWalletId: String, among walletIds: [String]) throws {
+        guard sessionAuth?.isGuest == true || walletIds.contains(activeWalletId) else {
+            throw OMSWalletError(code: .sessionMissing, message: "The active wallet changed since the link started")
         }
     }
 
@@ -303,15 +310,18 @@ extension WalletClient {
                 guard sessionAuth?.isGuest == true else {
                     return false
                 }
+                // Listed again right before the upgrade, so a wallet created or imported since
+                // the link started moves too.
+                let guestWalletIds = try await refreshGuestSession(bindingOwnedWallets: true)
                 let upgrade = UnsettledGuestUpgrade(
                     session: session,
                     identityType: identityType,
                     verifier: verifier,
                     sessionAuthOf: sessionAuthOf
                 )
-                try await upgradeGuest(
+                try await linkAndSwitch(
                     upgrade,
-                    walletIds: walletIds,
+                    walletIds: guestWalletIds,
                     authMode: authMode,
                     answer: answer,
                     operation: operation
@@ -334,38 +344,6 @@ extension WalletClient {
     }
 
     /// Moves the guest's wallets, session and key to the verified account.
-    private func upgradeGuest(
-        _ upgrade: UnsettledGuestUpgrade,
-        walletIds: [String],
-        authMode: AuthMode,
-        answer: String,
-        operation: OMSWalletOperation
-    ) async throws {
-        do {
-            try await linkAndSwitch(upgrade, walletIds: walletIds, authMode: authMode, answer: answer, operation: operation)
-        } catch {
-            // A guest sign-in after the upgrade would take the key back from the account.
-            guard sessionAuth?.isGuest == true else {
-                throw error
-            }
-            // Neither refusal burns an attempt. `Unauthorized` means a guest sign-in since the
-            // link started left a wallet unbound.
-            let refusal = toOMSWalletError(error, operation: operation)
-            let isUnauthorized = refusal.upstreamError?.service == .waas
-                && refusal.upstreamError?.code == String(WebRPCErrorKind.unauthorized.code)
-            guard refusal.code == .stepUpRequired || isUnauthorized else {
-                throw error
-            }
-            try await linkAndSwitch(
-                upgrade,
-                walletIds: try await refreshGuestSession(bindingOwnedWallets: true),
-                authMode: authMode,
-                answer: answer,
-                operation: operation
-            )
-        }
-    }
-
     private func linkAndSwitch(
         _ upgrade: UnsettledGuestUpgrade,
         walletIds: [String],

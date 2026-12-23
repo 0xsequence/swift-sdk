@@ -94,6 +94,9 @@ public final class WalletClient: @unchecked Sendable {
     let runWhenProtectedDataAvailable: (Bool, @escaping @Sendable () -> Void) -> ForegroundActivation.Cancel
     /// The current session, replaced under the session lock by every sign-in, sign-out and end.
     var current = SessionState()
+    /// Counts sign-outs and sign-in starts, so a guest sign-in that waits for its turn can tell
+    /// that a later one replaced it.
+    var signInRequests = 0
     /// When a session read last retried a deferred restore, to retry at most once a second.
     var lastDeferredRestoreAttempt: Date?
     /// The active wallet and session of the last published change; a change is published only when

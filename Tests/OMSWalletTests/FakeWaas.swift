@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Testing
 @testable import OMSWallet
 
 /// An in-memory WaaS that enforces the server rules the SDK relies on, for tests that assert
@@ -50,6 +51,9 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     /// Answers queued per path ahead of the rules, as `(status, body)`.
     private var injected: [String: [(Int, Data)]] = [:]
     private var useWalletFailures: [String: [UseWalletFailure]] = [:]
+
+    /// Failures queued once a request to the path arrives.
+    private var armedUseWalletFailures: [String: [(walletId: String, failure: UseWalletFailure)]] = [:]
 
     private var lostAnswers: [String: [LostAnswer]] = [:]
     private var holds: [String: Hold] = [:]
@@ -116,10 +120,25 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
         }
     }
 
-    /// Fails the next `UseWallet` of `walletId` (one failure per call, in order).
-    func failUseWallet(_ walletId: String, _ failure: UseWalletFailure) {
+    /// Fails the next `UseWallet` of `walletId` (one failure per call, in order), or with `path` the
+    /// next one after a request to `path` arrives.
+    func failUseWallet(_ walletId: String, _ failure: UseWalletFailure, after path: String? = nil) {
         withLock {
-            useWalletFailures[walletId, default: []].append(failure)
+            if let path {
+                armedUseWalletFailures[path, default: []].append((walletId, failure))
+            } else {
+                useWalletFailures[walletId, default: []].append(failure)
+            }
+        }
+    }
+
+    /// A wallet created for the identity signed in with `key` by a request the client did not make.
+    func addWallet(for key: String) throws -> String {
+        try withLock {
+            let identity = try #require(credentials[key]?.identity)
+            let wallet = nextWallet(.evm)
+            accounts[wallet.id] = [identity]
+            return wallet.id
         }
     }
 
@@ -191,6 +210,9 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
     private func answer(path: String, body: Data) throws -> WebRPCHTTPResponse {
         try withLock {
             requests.append((path, body, Self.signedWith))
+            for armed in armedUseWalletFailures.removeValue(forKey: path) ?? [] {
+                useWalletFailures[armed.walletId, default: []].append(armed.failure)
+            }
             if path == WaasAPI.UseWallet.urlPath,
                let walletId = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["walletId"] as? String,
                var queue = useWalletFailures[walletId], !queue.isEmpty {
@@ -337,7 +359,7 @@ final class FakeWaas: WebRPCTransport, @unchecked Sendable {
             }
             identity = Self.deviceIdentity(key)
         case .oidc:
-            guard answer.hasPrefix("id-token:") || answer == "code-ok" else {
+            guard answer.split(separator: ".").count == 3 || answer == "code-ok" else {
                 throw Failure.answerIncorrect
             }
             identity = WaasGenerated.Identity(type: .oidc, iss: "https://issuer.example", sub: "oidc-user")

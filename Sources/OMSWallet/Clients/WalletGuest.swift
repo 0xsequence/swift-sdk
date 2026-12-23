@@ -22,58 +22,73 @@ extension WalletClient {
     @discardableResult
     public func signInAsGuest(walletType: WalletType = WalletType.ethereum) async throws -> WalletActivationResult {
         try await runOMSWalletOperation(.walletSignInAsGuest) {
+            let request = withSessionLock { () -> Int in
+                signInRequests += 1
+                return signInRequests
+            }
+            return try await withGuestKey {
+                try await signInWithGuestKey(walletType: walletType, request: request)
+            }
+        }
+    }
+
+    /// Signs out and signs in as a guest, unless a sign-out or sign-in was made since `request`.
+    /// Call inside `withGuestKey(_:)`.
+    private func signInWithGuestKey(walletType: WalletType, request: Int) async throws -> WalletActivationResult {
+        let signIn = try withSessionLock { () -> SessionState in
+            guard signInRequests == request else {
+                throw OMSWalletError.sessionMissing()
+            }
             let signIn = try beginSignIn()
-            try withSessionLock {
-                try requireCurrentSession(signIn)
-                signIn.signerSlot = .guest
-            }
-            var signerCredentialId: String?
+            signIn.signerSlot = .guest
+            return signIn
+        }
+        var signerCredentialId: String?
+        do {
+            let record: WalletCredentialSession.GuestRecord?
             do {
-                let record: WalletCredentialSession.GuestRecord?
-                do {
-                    record = try credentialSession.loadGuestRecord()
-                } catch {
-                    throw OMSWalletError.storageError(message: "Guest account read failed.", underlyingError: error)
-                }
-                let (commitment, committedWith) = try await commitSignInVerifier(
-                    Self.deviceCommitRequest, in: signIn, keyInUse: &signerCredentialId
-                )
-                let (response, expiryBounds) = try await completeDeviceAuth(verifier: commitment.verifier)
-                try recordAuthentication(
-                    response,
-                    expiryBounds: expiryBounds,
-                    auth: .guest,
-                    signedWith: committedWith,
-                    in: signIn
-                )
-
-                let result: WalletActivationResult
-                if let storedWalletId = record?.walletIds[walletType.wireValue] {
-                    // Never a new wallet in its place: the guest's funds are in this one.
-                    do {
-                        result = try await activate(.use(walletId: storedWalletId), in: signIn)
-                    } catch where isWalletUnreachableAnswer(error) {
-                        throw guestWalletUnreachableError(error)
-                    }
-                } else if let owned = try await walletsFromAuthResponse(response).first(where: { $0.type == walletType }) {
-                    result = try await activate(.use(walletId: owned.id), in: signIn)
-                } else {
-                    result = try await activate(.create(walletType, reference: nil), in: signIn)
-                }
-
-                var walletIds = record?.walletIds ?? [:]
-                walletIds[walletType.wireValue] = result.wallet.id
-                do {
-                    try credentialSession.saveGuestRecord(WalletCredentialSession.GuestRecord(walletIds: walletIds))
-                } catch {
-                    throw OMSWalletError.storageError(message: "Guest account persistence failed.", underlyingError: error)
-                }
-                return result
+                record = try credentialSession.loadGuestRecord()
             } catch {
-                // The guest key stays: it is the guest's only way back to its wallet.
-                abandonSignIn(signIn, signedWith: signerCredentialId)
-                throw error
+                throw OMSWalletError.storageError(message: "Guest account read failed.", underlyingError: error)
             }
+            let (commitment, committedWith) = try await commitSignInVerifier(
+                Self.deviceCommitRequest, in: signIn, keyInUse: &signerCredentialId
+            )
+            let (response, expiryBounds) = try await completeDeviceAuth(verifier: commitment.verifier)
+            try recordAuthentication(
+                response,
+                expiryBounds: expiryBounds,
+                auth: .guest,
+                signedWith: committedWith,
+                in: signIn
+            )
+
+            let result: WalletActivationResult
+            if let storedWalletId = record?.walletIds[walletType.wireValue] {
+                // Never a new wallet in its place: the guest's funds are in this one.
+                do {
+                    result = try await activate(.use(walletId: storedWalletId), in: signIn)
+                } catch where isWalletUnreachableAnswer(error) {
+                    throw guestWalletUnreachableError(error)
+                }
+            } else if let owned = try await walletsFromAuthResponse(response).first(where: { $0.type == walletType }) {
+                result = try await activate(.use(walletId: owned.id), in: signIn)
+            } else {
+                result = try await activate(.create(walletType, reference: nil), in: signIn)
+            }
+
+            var walletIds = record?.walletIds ?? [:]
+            walletIds[walletType.wireValue] = result.wallet.id
+            do {
+                try credentialSession.saveGuestRecord(WalletCredentialSession.GuestRecord(walletIds: walletIds))
+            } catch {
+                throw OMSWalletError.storageError(message: "Guest account persistence failed.", underlyingError: error)
+            }
+            return result
+        } catch {
+            // The guest key stays: it is the guest's only way back to its wallet.
+            abandonSignIn(signIn, signedWith: signerCredentialId)
+            throw error
         }
     }
 
@@ -83,6 +98,8 @@ extension WalletClient {
     /// upgraded from a guest is kept: its key goes when that session ends.
     public func deleteGuestAccount() throws {
         try runOMSWalletOperation(.walletDeleteGuestAccount) {
+            // Also cancels a guest sign-in still waiting for its turn.
+            withSessionLock { signInRequests += 1 }
             // With the guest key in use and no wallet yet, a guest sign-in is still under way.
             let isGuestSignIn = withSessionLock { current.signerSlot == .guest && current.wallet == nil }
             if sessionAuth?.isGuest == true || isGuestSignIn {

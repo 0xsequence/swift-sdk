@@ -655,6 +655,7 @@ extension WalletClient {
     @discardableResult
     func clearSession() throws -> SessionState {
         try withSessionLock {
+            signInRequests += 1
             do {
                 try signOutLocked()
             } catch {

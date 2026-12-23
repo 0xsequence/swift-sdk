@@ -266,7 +266,8 @@ keeps the key and wallet IDs; retry the call.
 
 Link another email or OIDC/X identity to the active wallet. Every linked identity has full owner
 rights on the wallet. Linking needs a sign-in less than 10 minutes old; otherwise the wallet service answers
-`.stepUpRequired`: sign in again, then link (a guest signs in again by itself).
+`.stepUpRequired`: sign in again, then link (a guest signs in again by itself). Finish a link with
+the wallet it was started for active, or the call throws `.sessionMissing`.
 
 ```swift
 try await omsWallet.wallet.startEmailLink(email: "second@example.com")

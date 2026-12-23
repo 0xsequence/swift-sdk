@@ -358,8 +358,10 @@ func TestGuestLinkLeavesOutAWalletTheGuestNoLongerReaches(_ failure: FakeWaas.Us
     let fixture = makeFakeWaasClient()
     let (active, other) = try await guestWithTwoWallets(fixture)
 
+    // Refused when the link starts and again right before the upgrade.
     fixture.waas.failUseWallet(other, failure)
     try await fixture.client.startEmailLink(email: "user@example.com")
+    fixture.waas.failUseWallet(other, failure)
     try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)
 
     let sent = fixture.waas.requestBodies(WaasAPI.LinkAndSwitchAccount.urlPath).last?["walletIds"] as? [String]
@@ -383,12 +385,11 @@ func TestGuestLinkFailsWhenAnOwnedWalletCannotBeBound(_ failure: FakeWaas.UseWal
     #expect(fixture.client.activeWallet?.id == active)
     #expect(try fixture.client.credentialSession.loadGuestRecord() != nil)
 
-    // While signing in again after a step-up refusal: the refused link is the only one sent.
+    // While signing in again before the upgrade.
     try await fixture.client.startEmailLink(email: "user@example.com")
-    fixture.waas.ageSignIn("0xguest-key")
     fixture.waas.failUseWallet(other, failure)
     #expect(await captureOMSError { try await fixture.client.completeEmailLink(code: FakeWaas.emailCode) } != nil)
-    #expect(fixture.waas.requestCount(WaasAPI.LinkAndSwitchAccount.urlPath) == 1)
+    #expect(fixture.waas.requestCount(WaasAPI.LinkAndSwitchAccount.urlPath) == 0)
     #expect(fixture.client.session?.auth.isGuest == true)
     #expect(try fixture.client.credentialSession.loadGuestRecord() != nil)
     #expect(fixture.guestSigner.hasStoredCredential)
@@ -441,10 +442,11 @@ func TestGuestUpgradeWithALostAnswerIsFinished(_ answer: FakeWaas.LostAnswer) as
     let fixture = makeFakeWaasClient()
     let wallet = try await guestLinkingAnEmail(fixture)
     fixture.waas.loseAnswer(.transport(.timedOut), for: WaasAPI.LinkAndSwitchAccount.urlPath)
-    fixture.waas.failUseWallet(wallet.id, .transport(.notConnectedToInternet))
+    fixture.waas.failUseWallet(wallet.id, .transport(.notConnectedToInternet), after: WaasAPI.LinkAndSwitchAccount.urlPath)
 
     #expect(await captureOMSError { try await fixture.client.completeEmailLink(code: FakeWaas.emailCode) } != nil)
     #expect(fixture.client.session?.auth.isGuest == true)
+    #expect(fixture.waas.requestCount(WaasAPI.LinkAndSwitchAccount.urlPath) == 1)
     let signIns = fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath)
 
     try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)
@@ -491,7 +493,7 @@ func TestGuestUpgradeWithALostAnswerIsFinished(_ answer: FakeWaas.LostAnswer) as
     let observation = fixture.client.addSessionChangeObserver { changes.append($0.name) }
     defer { observation.cancel() }
     for _ in 0..<3 {
-        fixture.waas.failUseWallet(wallet.id, .status(503, name: "Unavailable", code: 0))
+        fixture.waas.failUseWallet(wallet.id, .status(503, name: "Unavailable", code: 0), after: WaasAPI.LinkAndSwitchAccount.urlPath)
     }
 
     let error = await captureOMSError { try await fixture.client.completeEmailLink(code: FakeWaas.emailCode) }
@@ -723,7 +725,7 @@ func TestGuestRenewalChecksAnUnsettledUpgradeBeforeSigningIn(_ check: UpgradeChe
         fixture.waas.inject(503, name: "Unavailable", code: 0, for: WaasAPI.LinkAndSwitchAccount.urlPath)
     }
     // The check right after the lost answer cannot reach WaaS.
-    fixture.waas.failUseWallet(wallet.id, .transport(.notConnectedToInternet))
+    fixture.waas.failUseWallet(wallet.id, .transport(.notConnectedToInternet), after: WaasAPI.LinkAndSwitchAccount.urlPath)
     #expect(await captureOMSError { try await client.completeEmailLink(code: FakeWaas.emailCode) } != nil)
     #expect(client.session?.auth.isGuest == true)
     let signIns = fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath)
@@ -761,7 +763,7 @@ func TestGuestRenewalChecksAnUnsettledUpgradeBeforeSigningIn(_ check: UpgradeChe
     let otherWallet = try #require(try await client.listWallets().first { $0.id == other })
     try await client.startEmailLink(email: "user@example.com")
     fixture.waas.loseAnswer(.transport(.timedOut), for: WaasAPI.LinkAndSwitchAccount.urlPath)
-    fixture.waas.failUseWallet(active, .transport(.notConnectedToInternet))
+    fixture.waas.failUseWallet(active, .transport(.notConnectedToInternet), after: WaasAPI.LinkAndSwitchAccount.urlPath)
     #expect(await captureOMSError { try await client.completeEmailLink(code: FakeWaas.emailCode) } != nil)
     let held = fixture.waas.hold(WaasAPI.ListAccounts.urlPath)
     let renewal = try startGuestRenewal(client)
@@ -807,10 +809,116 @@ func TestGuestRenewalChecksAnUnsettledUpgradeBeforeSigningIn(_ check: UpgradeChe
     #expect(!fixture.guestSigner.hasStoredCredential)
 }
 
-/// The link is refused because the sign-in is too old, or because a guest sign-in since it started
-/// left the other wallet unbound.
+enum GuestLinkMethod: CaseIterable, Sendable {
+    case email, redirect, idToken
+}
+
+@Test(arguments: GuestLinkMethod.allCases)
+func TestGuestUpgradeTakesAWalletCreatedAfterTheLinkStarted(_ method: GuestLinkMethod) async throws {
+    let fixture = makeFakeWaasClient()
+    let client = fixture.client
+    let guest = try await client.signInAsGuest()
+    var created = ""
+    switch method {
+    case .email:
+        try await client.startEmailLink(email: "user@example.com")
+        created = try await client.createWallet(walletType: .ethereum).wallet.id
+        try await client.completeEmailLink(code: FakeWaas.emailCode)
+    case .redirect:
+        let provider = CustomOIDCProviderConfiguration.x(clientID: "x-client", providerRedirectURI: "myapp://x-callback")
+        let start = try await client.startOIDCRedirectLink(provider: provider)
+        created = try await client.createWallet(walletType: .ethereum).wallet.id
+        let callback = try callbackURL(for: start.authorizationURL, redirect: "myapp://x-callback")
+        #expect(try await client.handleOIDCRedirectLinkCallback(callback))
+    case .idToken:
+        // Created after the link listed the guest's wallets: the guest's first commitment is that
+        // sign-in's, the second the link's own.
+        let idToken = try fakeOidcIdToken(exp: 4_102_444_800)
+        let signIn = fixture.waas.hold(WaasAPI.CommitVerifier.urlPath)
+        let link = Task {
+            try await client.linkOidcIdToken(idToken: idToken, issuer: "https://issuer.example", audience: "client")
+        }
+        await signIn.waitForRequest()
+        let linkCommit = fixture.waas.hold(WaasAPI.CommitVerifier.urlPath)
+        signIn.release()
+        await linkCommit.waitForRequest()
+        // A request of its own would queue behind the held one, so WaaS is asked directly.
+        created = try fixture.waas.addWallet(for: "0xguest-key")
+        linkCommit.release()
+        try await link.value
+    }
+
+    let sent = fixture.waas.requestBodies(WaasAPI.LinkAndSwitchAccount.urlPath).last?["walletIds"] as? [String]
+    #expect(Set(sent ?? []) == [guest.wallet.id, created])
+    #expect(client.session?.auth.isGuest == false)
+    #expect(fixture.waas.linkedIdentities(created).map(\.type.wireValue) == fixture.waas.linkedIdentities(guest.wallet.id).map(\.type.wireValue))
+}
+
+@Test func TestAccountEmailLinkIsRefusedForAWalletItWasNotStartedFor() async throws {
+    let fixture = makeFakeWaasClient()
+    let first = try await signInWithEmail(fixture)
+    let other = try await fixture.client.createWallet(walletType: .ethereum).wallet
+    _ = try await fixture.client.useWallet(walletId: first.id)
+    try await fixture.client.startEmailLink(email: "second@example.com")
+    _ = try await fixture.client.useWallet(walletId: other.id)
+
+    await expectOMSError(.sessionMissing) {
+        try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)
+    }
+    #expect(fixture.waas.requestCount(WaasAPI.LinkAccount.urlPath) == 0)
+
+    // Switching back keeps the attempt.
+    _ = try await fixture.client.useWallet(walletId: first.id)
+    try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)
+    #expect(fixture.waas.linkedIdentities(first.id).count == 2)
+}
+
+@Test func TestGuestSignInWaitsForARunningGuestLink() async throws {
+    let fixture = makeFakeWaasClient()
+    let client = fixture.client
+    _ = try await client.signInAsGuest()
+    try await client.startEmailLink(email: "user@example.com")
+    let held = fixture.waas.hold(WaasAPI.LinkAndSwitchAccount.urlPath)
+    let link = Task { try await client.completeEmailLink(code: FakeWaas.emailCode) }
+    await held.waitForRequest()
+
+    let signIn = Task { try await client.signInAsGuest() }
+    try await waitUntil { client.guestKeyGate.hasWaiters }
+    held.release()
+
+    try await link.value
+    _ = try await signIn.value
+    #expect(client.session?.auth.isGuest == true)
+}
+
+@Test(arguments: [false, true])
+func TestSignOutOrSignInMadeWhileAGuestSignInWaitsWins(deletesGuest: Bool) async throws {
+    let fixture = makeFakeWaasClient()
+    let client = fixture.client
+    _ = try await client.signInAsGuest()
+    try await client.startEmailLink(email: "user@example.com")
+    let held = fixture.waas.hold(WaasAPI.LinkAndSwitchAccount.urlPath)
+    let link = Task { try await client.completeEmailLink(code: FakeWaas.emailCode) }
+    await held.waitForRequest()
+    let signIn = Task { try await client.signInAsGuest() }
+    try await waitUntil { client.guestKeyGate.hasWaiters }
+
+    if deletesGuest {
+        try client.deleteGuestAccount()
+    } else {
+        try client.signOut()
+    }
+    held.release()
+
+    await expectOMSError(.sessionMissing) { try await link.value }
+    await expectOMSError(.sessionMissing) { _ = try await signIn.value }
+    #expect(client.session == nil)
+}
+
+/// A sign-in too old for the step-up check, or a guest sign-in since the link started that left the
+/// other wallet unbound, would have WaaS refuse the upgrade.
 @Test(arguments: [true, false])
-func TestGuestLinkSignsInAgainAfterARefusal(isStale: Bool) async throws {
+func TestGuestLinkSignsInAgainBeforeTheUpgrade(isStale: Bool) async throws {
     let fixture = makeFakeWaasClient()
     _ = try await guestWithTwoWallets(fixture)
     try await fixture.client.startEmailLink(email: "user@example.com")
@@ -824,7 +932,7 @@ func TestGuestLinkSignsInAgainAfterARefusal(isStale: Bool) async throws {
     try await fixture.client.completeEmailLink(code: FakeWaas.emailCode)
 
     #expect(fixture.waas.requestCount(WaasAPI.CompleteAuth.urlPath) == signIns + 1)
-    #expect(fixture.waas.requestCount(WaasAPI.LinkAndSwitchAccount.urlPath) == 2)
+    #expect(fixture.waas.requestCount(WaasAPI.LinkAndSwitchAccount.urlPath) == 1)
     #expect(fixture.client.session?.auth.email == "user@example.com")
 }
 
