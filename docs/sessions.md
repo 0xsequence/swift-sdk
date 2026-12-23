@@ -41,7 +41,7 @@ has run out without asking the wallet API; otherwise it reads the current expiry
 wallet service has extended continues. A restored session whose stored expiry has passed is handled the same
 way: unless its lifetime has run out, it is restored and the read after the restore decides whether
 it continues. The read counts as use, so on iOS it runs once the app is active (right away when it
-already is): a background launch or an app extension does not extend an idle session. When a read
+already is): a background launch does not extend an idle session. When a read
 cannot reach the wallet API, the SDK keeps the session and retries the read while the app is active,
 at most 15 minutes apart, until it succeeds. With an accurate device clock and an app running in the
 foreground, an ended session is noticed at its expiry; the timer cannot fire while the app is
@@ -113,10 +113,10 @@ An observer added while signed out first receives the last `.expired` change, if
 since the last sign-in or sign-out, for example while the app was not running. Each new observer
 receives it, so keep one app-level store.
 
-A sign-in or sign-out in an app extension or another process sharing the keychain is noticed at
-this process's next wallet call, which reports `.signedOut` (or `.expired` when that session's own
-expiry ended it). A sign-out keeps a guest's key, so a guest session notices it only at its next
-wallet switch or expiry update.
+Sharing a session between an app and its app extensions is not supported. A sign-in or sign-out in
+another process sharing the keychain is noticed at this process's next wallet call, which reports
+`.signedOut` (or `.expired` when that session's own expiry ended it). A sign-out keeps a guest's
+key, so a guest session notices it only at its next wallet switch or expiry update.
 
 Prefer streams? Wrap the observer:
 

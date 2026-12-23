@@ -3,11 +3,11 @@ import Security
 import Testing
 @testable import OMSWallet
 
-// An app and its extensions can share the keychain, and with it the signing key stored under one
-// application tag. A session that ends on its own in one process must not delete a key another
-// process's newer sign-in stored under that tag.
+// Processes that share the keychain share the signing key stored under one application tag. A
+// session that ends on its own in one process must not delete a key another process's newer sign-in
+// stored under that tag.
 
-/// Two signers for one tag, as an app and an extension sharing the keychain would have.
+/// Two signers for one tag, as two processes sharing the keychain would have.
 private struct SharedTag {
     let tag = "oms.test.\(UUID().uuidString)"
     let nonces = InMemoryKeychain()
@@ -41,9 +41,9 @@ private struct SharedTag {
     let app = shared.signer()
     let oldId = try app.credentialId()
 
-    let extensionSigner = shared.signer()
-    try extensionSigner.clear()
-    let newId = try extensionSigner.credentialId()
+    let otherSigner = shared.signer()
+    try otherSigner.clear()
+    let newId = try otherSigner.credentialId()
     try app.clear(ifCredentialId: oldId)
 
     #expect(newId != oldId)
@@ -59,9 +59,9 @@ private struct SharedTag {
     _ = try app.credentialId()
     let checkedKey = try #require(try app.storedKey())
 
-    let extensionSigner = shared.signer()
-    try extensionSigner.clear()
-    let newId = try extensionSigner.credentialId()
+    let otherSigner = shared.signer()
+    try otherSigner.clear()
+    let newId = try otherSigner.credentialId()
     try AppleKeychainP256CredentialSigner.deleteKeyItem(checkedKey)
 
     #expect(try shared.signer().credentialId() == newId)

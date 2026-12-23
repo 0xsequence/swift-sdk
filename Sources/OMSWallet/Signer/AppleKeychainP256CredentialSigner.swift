@@ -62,9 +62,9 @@ final class AppleKeychainP256CredentialSigner: CredentialSigner, @unchecked Send
     }
 
     /// Deletes the key only while it is `credentialId`. The key is looked up and then deleted by its
-    /// item reference, not by the shared application tag, so a key another process (an app extension
-    /// sharing the keychain) stored meanwhile under that tag is kept. The shared nonce is left alone:
-    /// a later key's nonces only need to keep increasing.
+    /// item reference, not by the shared application tag, so a key another process sharing the
+    /// keychain stored meanwhile under that tag is kept. The shared nonce is left alone: a later
+    /// key's nonces only need to keep increasing.
     func clear(ifCredentialId credentialId: String) throws {
         Self.keychainLock.lock()
         defer { Self.keychainLock.unlock() }

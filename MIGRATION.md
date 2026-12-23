@@ -399,7 +399,7 @@ requested lifetime has run out it is restored and the expiry refresh after the r
 session active in memory that reaches its local expiry ends at once if its lifetime has run out, and
 is otherwise checked with the wallet API before it is treated as ended. The check (`GetCredential`)
 counts as use, so on iOS it runs once the app is active (right away when it already is): a background
-launch or an app extension does not extend an idle session.
+launch does not extend an idle session.
 
 An idle session ends about 10 days after its last use, and never after the requested lifetime. With
 an accurate device clock and an app that keeps running, an ended session is noticed at its expiry.

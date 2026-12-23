@@ -84,7 +84,7 @@ extension WalletClient {
 
     /// Reads the session's expiry with `GetCredential` once the app is active, unless a read is
     /// already pending. The read extends a live session like any signed request, so it waits for
-    /// the foreground: a background launch or an app extension is not user activity. A read that
+    /// the foreground: a background launch is not user activity. A read that
     /// could not reach the wallet API keeps the session and is retried with backoff. Used after a
     /// restore and by the expiry timer.
     func readSessionExpiryWhenActive() {
