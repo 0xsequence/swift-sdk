@@ -628,6 +628,10 @@ func reportingUnconfirmedOutcome<T>(_ message: String, _ send: () async throws -
         guard isRefused || sendRecord.neverSent else {
             throw WalletOutcomeUnconfirmedError(message: message, underlying: error)
         }
+        // A 4xx that is not WaaS's own answer is reported as on an attested call.
+        if let webRPCError, webRPCError.code < 0, (400..<500).contains(webRPCError.status) {
+            throw UnattestedFailure.error(status: webRPCError.status)
+        }
         throw error
     }
 }

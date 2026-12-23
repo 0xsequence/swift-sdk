@@ -1212,13 +1212,14 @@ func TestAWriteWaasRefusesIsNotReportedUnconfirmed(_ call: WriteCall) async thro
     #expect(error.status == 400)
 }
 
-@Test(arguments: WriteCall.allCases)
-func TestAWriteRefusedBeforeWaasIsNotReportedUnconfirmed(_ call: WriteCall) async throws {
+@Test(arguments: WriteCall.allCases, [403, 429])
+func TestAWriteRefusedBeforeWaasIsNotReportedUnconfirmed(_ call: WriteCall, _ status: Int) async throws {
     // A 4xx whose body is not WaaS's, as the edge in front of it answers.
-    let error = try await call.failure { $0.inject(403, name: "WebrpcBadResponse", code: -5, for: call.path) }
+    let error = try await call.failure { $0.inject(status, name: "WebrpcBadResponse", code: -5, for: call.path) }
 
-    #expect(error.code == .httpError, "\(error)")
-    #expect(error.status == 403)
+    #expect(error.code == .requestFailed, "\(error)")
+    #expect(error.status == status)
+    #expect(error.retryable == (status == 429))
 }
 
 @Test func TestCreateWalletIsNotResentOnStaleNonce() async throws {

@@ -8,8 +8,9 @@ struct AttestationRequirement: Sendable {
     var endorsement: EndorsementConfig?
 }
 
-/// A non-2xx answer to an attested request that carries no attestation. The request failed, and
-/// nothing in the answer's body is read or trusted. The HTTP status travels as the description of a
+/// A non-2xx answer that is not WaaS's own: one to an attested request that carries no attestation,
+/// or a 4xx refusing a wallet write before WaaS. The request failed, and nothing in the answer's
+/// body is read or trusted. The HTTP status travels as the description of a
 /// transport error, the only error the generated client passes on as it is.
 enum UnattestedFailure {
     private static let transportPrefix = "WaaS request failed (HTTP "
