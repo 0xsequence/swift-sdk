@@ -8,7 +8,7 @@ private func isoTimestamp(_ date: Date) -> String {
     return formatter.string(from: date)
 }
 
-private func credentialResponse(expiresAt: String) -> WaasAPI.GetCredential.Response {
+func credentialResponse(expiresAt: String) -> WaasAPI.GetCredential.Response {
     WaasAPI.GetCredential.Response(
         credential: WaasCredentialInfo(
             credentialId: "0xmock-credential",
@@ -57,8 +57,8 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
                 credentialResponse(expiresAt: refreshedExpiresAt),
                 for: WaasAPI.GetCredential.urlPath
             )
-            // The rescheduled timer refreshes again at the new expiry; an old server ends it.
-            transport.enqueueWebRPCBadRoute(for: WaasAPI.GetCredential.urlPath)
+            // The rescheduled timer refreshes again at the new expiry, which WaaS reports ended.
+            transport.enqueueRawHTTPError(statusCode: 400, body: keyExpiredBody, for: WaasAPI.GetCredential.urlPath)
         }
     )
     var changes: [OMSWalletSessionChangeEvent] = []
@@ -71,6 +71,8 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     try await waitUntil { changes.map(\.name) == ["expiryUpdated"] }
     #expect(changes.map(\.name) == ["expiryUpdated"])
 
+    // The read after restore ends a session found expired once it finishes, without a second read.
+    try await waitUntil { fixture.client.withSessionLock { fixture.client.current.sessionRead == nil } }
     now.withValue { $0 = base.addingTimeInterval(1) }
     try await waitUntil { changes.last?.name == "expired" }
 
@@ -83,6 +85,7 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
 @Test @MainActor func TestExpiryTimerKeepsSessionWhenRefreshIsUnavailable() async throws {
     let now = LockedBox(Date(timeIntervalSince1970: 1_767_225_599.8))
     let fixture = makeMockWalletClient(currentDate: { now.withValue { $0 } })
+    try await startTestEmailSignIn(fixture)
     let wallet = testWallet(id: "wallet-offline", address: "0x2222222222222222222222222222222222222222")
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -119,7 +122,7 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
 
 @Test func TestLocallyExpiredOperationRefreshesExpiryAndContinues() async throws {
     let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
         expiresAt: "2026-01-01T00:00:00Z"
@@ -137,9 +140,67 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
 }
 
+@Test @MainActor func TestLocallyExpiredOperationDoesNotUseAWalletSwitchedToDuringTheRefresh() async throws {
+    let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
+    try seedSession(
+        fixture,
+        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-first"),
+        expiresAt: "2026-01-01T00:00:00Z"
+    )
+    let gate = fixture.transport.holdResponses(for: WaasAPI.GetCredential.urlPath)
+    try fixture.transport.enqueue(
+        credentialResponse(expiresAt: "2026-01-11T00:00:00Z"),
+        for: WaasAPI.GetCredential.urlPath
+    )
+    try fixture.transport.enqueue(SignMessageResponse(signature: "0xsigned"), for: WaasAPI.SignMessage.urlPath)
+    let client = fixture.client
+
+    let sign = Task { try await client.signMessage(network: .polygon, message: "hello") }
+    try await waitUntil { fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1 }
+    switchTestWallet(client, to: activeTestWallet("0x2222222222222222222222222222222222222222", id: "wallet-second"))
+    gate.open()
+
+    let error = await #expect(throws: OMSWalletError.self) { try await sign.value }
+    #expect(error?.code == .sessionMissing)
+    #expect(error?.operation == .walletSignMessage)
+    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 0)
+}
+
+@Test @MainActor func TestCancellingACallThatWaitsForTheExpiryRefreshLeavesTheRefreshRunning() async throws {
+    let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
+    try seedSession(
+        fixture,
+        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+        expiresAt: "2026-01-01T00:00:00Z"
+    )
+    let gate = fixture.transport.holdResponses(for: WaasAPI.GetCredential.urlPath)
+    try fixture.transport.enqueue(
+        credentialResponse(expiresAt: "2026-01-11T00:00:00Z"),
+        for: WaasAPI.GetCredential.urlPath
+    )
+    let client = fixture.client
+
+    let sign = Task { try await client.signMessage(network: .polygon, message: "hello") }
+    try await waitUntil { fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1 }
+    sign.cancel()
+    let isAnswered = LockedBox(false)
+    Task {
+        _ = await sign.result
+        isAnswered.withValue { $0 = true }
+    }
+    try await waitUntil { isAnswered.withValue { $0 } }
+    #expect(isAnswered.withValue { $0 })
+    gate.open()
+
+    await #expect(throws: CancellationError.self) { _ = try await sign.value }
+    try await waitUntil { client.session?.expiresAt == "2026-01-11T00:00:00Z" }
+    #expect(client.session?.expiresAt == "2026-01-11T00:00:00Z")
+    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 0)
+}
+
 @Test func TestLocallyExpiredOperationThrowsNetworkErrorAndKeepsSessionWhenRefreshIsUnavailable() async throws {
     let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
         expiresAt: "2026-01-01T00:00:00Z"
@@ -164,7 +225,7 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
 
 @Test @MainActor func TestCredentialRefreshIsSharedAndIgnoredForReplacedSession() async throws {
     let fixture = makeMockWalletClient()
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-first")
     )
@@ -181,7 +242,7 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
 
     try fixture.client.signOut()
     let replacement = activeTestWallet("0x2222222222222222222222222222222222222222", id: "wallet-second")
-    activateTestSession(fixture, wallet: replacement)
+    try seedSession(fixture, wallet: replacement)
     gate.open()
     let outcomes = [await first.value, await second.value]
 
@@ -194,14 +255,15 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
     #expect(fixture.client.activeWallet?.id == replacement.id)
     #expect(fixture.client.session?.expiresAt == "2099-01-01T00:00:00Z")
-    #expect(try fixture.storedCredentials() == nil)
+    #expect(try fixture.storedCredentials()?.wallet.id == replacement.id)
+    #expect(try fixture.storedCredentials()?.expiresAt == "2099-01-01T00:00:00Z")
 }
 
 @Test @MainActor func TestSignedRequestWaitsForInFlightCredentialRefresh() async throws {
     // WaaS needs strictly increasing nonces per credential, so an app request must not be signed
     // while the SDK's own refresh request is in flight.
     let fixture = makeMockWalletClient()
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
     )
@@ -232,7 +294,7 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     // The other direction of the nonce ordering: a refresh must not be signed while an app request
     // is in flight, and app requests that start while the refresh waits queue behind it.
     let fixture = makeMockWalletClient()
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
     )
@@ -255,7 +317,8 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     let first = Task { try await client.signMessage(network: .polygon, message: "first") }
     try await waitUntil { fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 1 }
     let refresh = Task { await client.refreshCredentialExpiry() }
-    try await Task.sleep(nanoseconds: 50_000_000)
+    try await waitUntil { client.signedRequestGate.hasWaiters }
+    #expect(client.signedRequestGate.hasWaiters)
     let second = Task { try await client.signMessage(network: .polygon, message: "second") }
     try await Task.sleep(nanoseconds: 150_000_000)
     #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
@@ -279,6 +342,7 @@ private func waitUntil(attempts: Int = 40, _ condition: () -> Bool) async throws
     let base = Date(timeIntervalSince1970: 1_767_225_600)
     let now = LockedBox(base)
     let fixture = makeMockWalletClient(currentDate: { now.withValue { $0 } })
+    try await startTestEmailSignIn(fixture)
     let wallet = testWallet(id: "wallet-main", address: "0x2222222222222222222222222222222222222222")
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -322,9 +386,15 @@ private let unauthorizedBody = Data(
 )
 private let keyExpiredBody = Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8)
 
-/// Signs in through `completeEmailAuth` with a credential that expires at `expiresAt`.
+/// Signs in by email at the fixture's current time, requesting `lifetimeSeconds`, with a credential
+/// that expires at `expiresAt`.
 @MainActor
-private func signIn(_ fixture: MockWalletClientFixture, expiresAt: Date) async throws {
+private func signIn(
+    _ fixture: MockWalletClientFixture,
+    lifetimeSeconds: UInt32 = 604_800,
+    expiresAt: Date
+) async throws {
+    try await startTestEmailSignIn(fixture, lifetimeSeconds: lifetimeSeconds)
     let wallet = testWallet(id: "wallet-main", address: "0x2222222222222222222222222222222222222222")
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -340,10 +410,6 @@ private func signIn(_ fixture: MockWalletClientFixture, expiresAt: Date) async t
     )
     try fixture.transport.enqueue(UseWalletResponse(wallet: wallet), for: WaasAPI.UseWallet.urlPath)
     _ = try await fixture.client.completeEmailAuth(code: "123456")
-}
-
-private func sessionExpiryTimerFireDate(_ client: WalletClient) -> Date? {
-    client.withSessionLock { client._sessionExpiryTimerFireDate }
 }
 
 private func isSameInstant(_ lhs: Date?, _ rhs: Date) -> Bool {
@@ -379,7 +445,7 @@ private func isSameInstant(_ lhs: Date?, _ rhs: Date) -> Bool {
 
 @Test @MainActor func TestLocallyExpiredOperationThrowsSessionExpiredWhenCredentialRefreshIsUnauthorized() async throws {
     let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
         expiresAt: "2026-01-01T00:00:00Z"
@@ -408,7 +474,7 @@ private func isSameInstant(_ lhs: Date?, _ rhs: Date) -> Bool {
 @Test func TestCredentialRefreshKeepsSessionForGatewayUnauthorized() async throws {
     // The API gateway also names an error "Unauthorized", with code 1000; only WaaS's 7207 counts.
     let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 1_767_225_601) })
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
         expiresAt: "2026-01-01T00:00:00Z"
@@ -453,7 +519,8 @@ private func isSameInstant(_ lhs: Date?, _ rhs: Date) -> Bool {
 @Test @MainActor func TestExpiryTimerAppliesServerExtendedExpiryAndReschedules() async throws {
     let base = Date(timeIntervalSince1970: 1_767_225_600)
     let now = LockedBox(base)
-    let fixture = makeMockWalletClient(currentDate: { now.withValue { $0 } })
+    let sleeps = LockedBox<[TimeInterval]>([])
+    let fixture = makeMockWalletClient(currentDate: { now.withValue { $0 } }, sleep: recordingSleep(into: sleeps))
     let expiry = base.addingTimeInterval(0.5)
     let extendedExpiry = base.addingTimeInterval(3_600)
     try await signIn(fixture, expiresAt: expiry)
@@ -467,11 +534,12 @@ private func isSameInstant(_ lhs: Date?, _ rhs: Date) -> Bool {
 
     now.withValue { $0 = expiry.addingTimeInterval(1) }
     try await waitUntil { fixture.client.session?.expiresAt == isoTimestamp(extendedExpiry) }
-    try await waitUntil { isSameInstant(sessionExpiryTimerFireDate(fixture.client), extendedExpiry) }
+    // The timer is scheduled again, for the extended expiry.
+    let delayToExtendedExpiry = extendedExpiry.timeIntervalSince(now.withValue { $0 })
+    try await waitUntil { sleeps.withValue { $0.last } == delayToExtendedExpiry }
 
     #expect(fixture.client.session?.expiresAt == isoTimestamp(extendedExpiry))
     #expect(try fixture.storedCredentials()?.expiresAt == isoTimestamp(extendedExpiry))
-    #expect(isSameInstant(sessionExpiryTimerFireDate(fixture.client), extendedExpiry))
     #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
     try await waitUntil { changes.map(\.name) == ["expiryUpdated"] }
     #expect(changes.map(\.name) == ["expiryUpdated"])
@@ -483,46 +551,16 @@ private func isSameInstant(_ lhs: Date?, _ rhs: Date) -> Bool {
 private let day: TimeInterval = 24 * 60 * 60
 private let hour: TimeInterval = 60 * 60
 
-/// Signs in at the fixture's current time, requesting `lifetimeSeconds`, with a credential that
-/// expires at `expiresAt`.
-@MainActor
-private func signIn(_ fixture: MockWalletClientFixture, lifetimeSeconds: UInt32, expiresAt: Date) async throws {
-    fixture.client.pendingEmailAuth = PendingEmailAuth(
-        email: "user@example.com",
-        sessionLifetimeSeconds: lifetimeSeconds
-    )
-    try await signIn(fixture, expiresAt: expiresAt)
-}
-
 /// Fires the expiry timer at the current mock time; a scheduled timer sleeps in real time.
 private func fireExpiryTimer(_ client: WalletClient) throws {
-    client.scheduleSessionExpiry(try #require(client.currentSessionSnapshot()))
-}
-
-/// Fires the expiry timer with WaaS answering `GetCredential` with 7203, and
-/// expects the session to end.
-@MainActor
-private func expectTimerEndsSession(_ fixture: MockWalletClientFixture, getCredentialCount: Int) async throws {
-    fixture.transport.enqueueRawHTTPError(statusCode: 400, body: keyExpiredBody, for: WaasAPI.GetCredential.urlPath)
-    var changes: [OMSWalletSessionChangeEvent] = []
-    let observation = fixture.client.addSessionChangeObserver { changes.append($0) }
-    defer { observation.cancel() }
-    try fireExpiryTimer(fixture.client)
-    try await waitUntil { changes.last?.name == "expired" }
-    #expect(changes.map(\.name) == ["expired"])
-    #expect(fixture.client.session == nil)
-    #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == getCredentialCount)
+    _ = try #require(client.currentSessionSnapshot())
+    client.scheduleSessionExpiry()
 }
 
 @MainActor
 private func signMessage(_ fixture: MockWalletClientFixture) async throws {
     try fixture.transport.enqueue(SignMessageResponse(signature: "0xsigned"), for: WaasAPI.SignMessage.urlPath)
     _ = try await fixture.client.signMessage(network: .polygon, message: "hello")
-}
-
-@MainActor
-private func waitForCredentialRefreshToFinish(_ client: WalletClient) async throws {
-    try await waitUntil { client.withSessionLock { client._credentialRefresh == nil } }
 }
 
 @Test(arguments: [false, true])
@@ -594,7 +632,7 @@ private func waitForCredentialRefreshToFinish(_ client: WalletClient) async thro
     let signInAt = Date(timeIntervalSince1970: 1_767_225_600)
     let now = LockedBox(signInAt)
     let gate = RetrySleepGate()
-    let fixture = makeMockWalletClient(currentDate: { now.withValue { $0 } }, sessionReadRetrySleep: gate.sleep)
+    let fixture = makeMockWalletClient(currentDate: { now.withValue { $0 } }, sleep: gate.sleep)
     let expiry = signInAt.addingTimeInterval(10 * day)
     try await signIn(fixture, lifetimeSeconds: WalletClient.maxSessionLifetimeSeconds, expiresAt: expiry)
     fixture.transport.enqueueTransportError(offlineError, for: WaasAPI.GetCredential.urlPath)
@@ -643,7 +681,8 @@ private func waitForCredentialRefreshToFinish(_ client: WalletClient) async thro
     let stored = try #require(try first.storedCredentials())
     #expect(stored.expiryCeilingEpochSeconds == expectedBounds.ceilingEpochSeconds)
 
-    // A new client restores the session; its read 1 hour after sign-in returns the sign-in expiry.
+    // A new client restores the session; its read 1 hour after sign-in extends it by a day.
+    let extendedExpiry = isoTimestamp(expiry.addingTimeInterval(day))
     now.withValue { $0 = signInAt.addingTimeInterval(hour) }
     let restored = makeMockWalletClient(
         projectId: projectId,
@@ -651,14 +690,13 @@ private func waitForCredentialRefreshToFinish(_ client: WalletClient) async thro
         signer: signer,
         currentDate: { now.withValue { $0 } },
         prepareTransport: { transport in
-            try transport.enqueue(credentialResponse(expiresAt: isoTimestamp(expiry)), for: WaasAPI.GetCredential.urlPath)
+            try transport.enqueue(credentialResponse(expiresAt: extendedExpiry), for: WaasAPI.GetCredential.urlPath)
         }
     )
     #expect(restored.client.activeWallet?.id == "wallet-main")
-    #expect(restored.client.withSessionLock { restored.client._sessionExpiryBounds } == expectedBounds)
-    try await waitUntil { restored.client.withSessionLock { restored.client._lastCredentialRefreshAt != nil } }
-    try await waitForCredentialRefreshToFinish(restored.client)
+    try await waitUntil { restored.client.session?.expiresAt == extendedExpiry }
     // The refresh rewrote the stored record and kept the cap.
+    #expect(try restored.storedCredentials()?.expiresAt == extendedExpiry)
     #expect(try restored.storedCredentials()?.expiryBounds == expectedBounds)
 }
 
@@ -751,9 +789,10 @@ enum SignInPath: CaseIterable, Sendable {
         )
     )
     if path == .oidcIdToken || path == .oidcRedirect {
-        try fixture.transport.enqueue(
-            CommitVerifierResponse(verifier: "oidc-verifier", loginHint: "", challenge: "pkce-challenge"),
-            for: WaasAPI.CommitVerifier.urlPath
+        try fixture.transport.enqueueCommit(
+            verifier: "oidc-verifier",
+            loginHint: "",
+            challenge: "pkce-challenge"
         )
     }
     try fixture.transport.enqueue(completeAuth, for: WaasAPI.CompleteAuth.urlPath)
@@ -761,7 +800,7 @@ enum SignInPath: CaseIterable, Sendable {
 
     switch path {
     case .email:
-        fixture.client.pendingEmailAuth = PendingEmailAuth(email: "user@example.com", sessionLifetimeSeconds: lifetime)
+        try await startTestEmailSignIn(fixture, lifetimeSeconds: lifetime)
         _ = try await fixture.client.completeEmailAuth(code: "123456")
     case .oidcIdToken:
         _ = try await fixture.client.signInWithOidcIdToken(
@@ -772,19 +811,14 @@ enum SignInPath: CaseIterable, Sendable {
         )
     case .oidcRedirect:
         let started = try await fixture.client.startOIDCRedirectAuth(
-            provider: CustomOIDCProviderConfiguration(
-                issuer: "https://issuer.example",
-                clientID: "client-123",
-                authorizationURL: "https://issuer.example/oauth/authorize",
-                providerRedirectURI: "omsclientswiftdemo://auth/callback"
-            ),
+            provider: testOIDCProvider,
             sessionLifetimeSeconds: lifetime
         )
         _ = try await fixture.client.handleOIDCRedirectCallback(
             "omsclientswiftdemo://auth/callback?code=auth-code&state=\(try oidcState(started))"
         )
     case .manualSelection:
-        fixture.client.pendingEmailAuth = PendingEmailAuth(email: "user@example.com", sessionLifetimeSeconds: lifetime)
+        try await startTestEmailSignIn(fixture, lifetimeSeconds: lifetime)
         let result = try await fixture.client.completeEmailAuth(code: "123456", walletSelection: .manual)
         guard case .walletSelection(let selection) = result else {
             Issue.record("Expected a pending wallet selection")
@@ -799,12 +833,10 @@ enum SignInPath: CaseIterable, Sendable {
         ceilingEpochSeconds: signInAt.addingTimeInterval(12 * day).timeIntervalSince1970
     )
     #expect(fixture.client.activeWallet?.id == "wallet-main")
-    #expect(fixture.client.withSessionLock { fixture.client._sessionExpiryBounds } == expected)
     #expect(try fixture.storedCredentials()?.expiryBounds == expected)
 
     // Sign-out drops them.
     try fixture.client.signOut()
-    #expect(fixture.client.withSessionLock { fixture.client._sessionExpiryBounds } == nil)
     #expect(try fixture.storedCredentials() == nil)
 }
 
@@ -926,11 +958,9 @@ private func makeRestoredFixture(
 
     try fixture.client.signOut()
     // Ending the session stops the wait, so nothing stays registered for an activation that may never come.
+    try await waitUntil { trigger.pendingCount == 0 }
     #expect(trigger.pendingCount == 0)
     if signsInAgain {
-        fixture.client.verifier = "verifier"
-        fixture.client.challenge = "challenge"
-        fixture.client.pendingEmailAuth = PendingEmailAuth(email: "user@example.com", sessionLifetimeSeconds: 604_800)
         try await signIn(fixture, expiresAt: restoredAt.addingTimeInterval(10 * day))
         #expect(fixture.client.activeWallet?.id == "wallet-main")
     }
@@ -984,7 +1014,7 @@ private func makeRestoredFixture(
     #expect(runs.withValue { $0 } == 0)
 }
 
-@Test @MainActor func TestReleasedClientStopsWaitingForActivation() throws {
+@Test @MainActor func TestReleasedClientStopsWaitingForActivation() async throws {
     let restoredAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
     let trigger = ForegroundTrigger()
     weak var releasedClient: WalletClient?
@@ -995,69 +1025,37 @@ private func makeRestoredFixture(
     }
 
     #expect(releasedClient == nil)
+    try await waitUntil { trigger.pendingCount == 0 }
     #expect(trigger.pendingCount == 0)
-}
-
-// MARK: - GetCredential unsupported cooldown
-
-@Test func TestCredentialRefreshProbesAgainAfterUnsupportedCooldown() async throws {
-    // One `WebrpcBadRoute` skips refreshes only for the cooldown, not for the client's lifetime.
-    let start = Date(timeIntervalSince1970: 1_767_225_600)
-    let now = LockedBox(start)
-    let fixture = makeMockWalletClient(currentDate: { now.withValue { $0 } })
-    activateTestSession(
-        fixture,
-        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
-        expiresAt: "2098-01-01T00:00:00Z"
-    )
-    fixture.transport.enqueueWebRPCBadRoute(for: WaasAPI.GetCredential.urlPath)
-
-    guard case .unsupported = await fixture.client.refreshCredentialExpiry() else {
-        Issue.record("Expected the first read to find GetCredential unsupported")
-        return
-    }
-    now.withValue { $0 = start.addingTimeInterval(WalletClient.credentialRefreshUnsupportedCooldownSeconds - 1) }
-    guard case .unsupported = await fixture.client.refreshCredentialExpiry() else {
-        Issue.record("Expected no read within the cooldown")
-        return
-    }
-    #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
-
-    now.withValue { $0 = start.addingTimeInterval(WalletClient.credentialRefreshUnsupportedCooldownSeconds) }
-    try fixture.transport.enqueue(
-        credentialResponse(expiresAt: "2099-06-01T00:00:00Z"),
-        for: WaasAPI.GetCredential.urlPath
-    )
-    guard case .refreshed = await fixture.client.refreshCredentialExpiry() else {
-        Issue.record("Expected the read after the cooldown to refresh the expiry")
-        return
-    }
-    #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 2)
-    #expect(fixture.client.session?.expiresAt == "2099-06-01T00:00:00Z")
-    #expect(fixture.client.withSessionLock { fixture.client._credentialRefreshUnsupportedAt } == nil)
 }
 
 // MARK: - Timer scheduling, activation metadata, and 7207 reads
 
-@Test func TestExpiryTimerSchedulesFarFutureExpiryWithoutOverflow() throws {
-    let fixture = makeMockWalletClient()
-    activateTestSession(
+@Test func TestExpiryTimerSchedulesFarFutureExpiryWithoutOverflow() async throws {
+    let sleeps = LockedBox<[TimeInterval]>([])
+    let fixture = makeMockWalletClient(sleep: recordingSleep(into: sleeps))
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
         expiresAt: "9999-12-31T23:59:59Z"
     )
-    let session = try #require(fixture.client.currentSessionSnapshot())
 
-    fixture.client.scheduleSessionExpiry(session)
+    try await waitUntil { sleeps.withValue { $0 } == [WalletClient.sessionExpiryMaxTimerDelaySeconds] }
+}
 
-    #expect(isSameInstant(sessionExpiryTimerFireDate(fixture.client), session.expiryDate))
-    #expect(fixture.client.withSessionLock { fixture.client.sessionExpiryTask != nil })
+private func recordingSleep(
+    into sleeps: LockedBox<[TimeInterval]>
+) -> @Sendable (TimeInterval) async -> Void {
+    { seconds in
+        sleeps.withValue { $0.append(seconds) }
+        await WalletClient.sleep(seconds)
+    }
 }
 
 @Test @MainActor func TestWalletActivationKeepsExpiryReadWhileItWasInFlight() async throws {
     // useWallet captures the session metadata before its request, which waits behind the read.
     let fixture = makeMockWalletClient()
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
         expiresAt: "2098-01-01T00:00:00Z"
@@ -1093,8 +1091,9 @@ private let walletCallUnauthorizedBody = Data(
 )
 
 @Test @MainActor func TestWalletCallUnauthorizedReadEndsRevokedSession() async throws {
-    let fixture = makeMockWalletClient()
-    activateTestSession(
+    let now = Date(timeIntervalSince1970: 1_767_225_600)
+    let fixture = makeMockWalletClient(currentDate: { now })
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
     )
@@ -1114,6 +1113,8 @@ private let walletCallUnauthorizedBody = Data(
     try await waitUntil { changes.last?.name == "expired" }
 
     #expect(changes.map(\.name) == ["expired"])
+    // The session ended when the revocation was found, ahead of its expiry.
+    #expect(changes.last?.expiredSession?.expiredAt == ISO8601DateFormatter().string(from: now))
     #expect(fixture.client.session == nil)
     #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
 }
@@ -1121,7 +1122,7 @@ private let walletCallUnauthorizedBody = Data(
 @Test @MainActor func TestWalletCallUnauthorizedReadKeepsSessionWithAccess() async throws {
     // The credential is fine (the call lacked access to something else): the read only refreshes.
     let fixture = makeMockWalletClient()
-    activateTestSession(
+    try seedSession(
         fixture,
         wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
     )
@@ -1148,7 +1149,7 @@ private func restoreFourHoursPastSavedExpiry(
         body()
         return {}
     },
-    sessionReadRetrySleep: @escaping @Sendable (TimeInterval) async -> Void = WalletClient.sleep,
+    sleep: @escaping @Sendable (TimeInterval) async -> Void = WalletClient.sleep,
     restoredAt: Date = Date(timeIntervalSince1970: 1_767_225_600 + 4 * 3_600),
     expiryBounds: SessionExpiryBounds = testExpiryBounds,
     prepareTransport: (MockWaasTransport) throws -> Void
@@ -1167,7 +1168,7 @@ private func restoreFourHoursPastSavedExpiry(
             expiryBounds: expiryBounds
         ),
         runWhenActive: runWhenActive,
-        sessionReadRetrySleep: sessionReadRetrySleep,
+        sleep: sleep,
         prepareTransport: prepareTransport
     )
 }
@@ -1200,7 +1201,7 @@ private func restoreFourHoursPastSavedExpiry(
         expiryBounds: try #require(SessionExpiryBounds(ceilingEpochSeconds: 1_767_225_600))
     ) { _ in }
     // Never restored, so no timer or read runs for it.
-    #expect(fixture.client.withSessionLock { fixture.client._activeWallet } == nil)
+    #expect(fixture.client.walletId.isEmpty)
     var replayed: OMSWalletExpiredSession?
     let observation = fixture.client.addSessionChangeObserver { replayed = $0.expiredSession }
     defer { observation.cancel() }
@@ -1226,24 +1227,6 @@ private func restoreFourHoursPastSavedExpiry(
     #expect(fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
 }
 
-
-@Test @MainActor func TestRestoredSessionPastSavedExpiryEndsWhenTheServerHasNoGetCredential() async throws {
-    // The read waits for the app to become active.
-    let trigger = ForegroundTrigger()
-    let fixture = try restoreFourHoursPastSavedExpiry(runWhenActive: trigger.runWhenActive) { transport in
-        transport.enqueueWebRPCBadRoute(for: WaasAPI.GetCredential.urlPath)
-    }
-    var changes: [OMSWalletSessionChangeEvent] = []
-    let observation = fixture.client.addSessionChangeObserver { changes.append($0) }
-    defer { observation.cancel() }
-    try await Task.sleep(nanoseconds: 100_000_000)
-    #expect(fixture.client.session != nil)
-
-    trigger.activate()
-    try await waitUntil { changes.last?.name == "expired" }
-    #expect(changes.map(\.name) == ["expired"])
-    #expect(fixture.client.session == nil)
-}
 
 @Test @MainActor func TestRestoredSessionPastSavedExpiryReplaysOnTheNextLaunchAfterTheServerEndedIt() async throws {
     let keychain = InMemoryKeychain()
@@ -1271,7 +1254,8 @@ private func restoreFourHoursPastSavedExpiry(
     #expect(try next.storedCredentials() != nil)
 }
 
-/// Holds each session-read retry until the test releases it, and records the requested delays.
+/// Holds each session-read retry until the test releases it, and records its delay. Longer sleeps,
+/// the expiry timer's, run as usual.
 private final class RetrySleepGate: @unchecked Sendable {
     private let lock = NSLock()
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -1290,6 +1274,10 @@ private final class RetrySleepGate: @unchecked Sendable {
     }
 
     func sleep(_ seconds: TimeInterval) async {
+        guard seconds <= WalletClient.sessionExpiryRetryMaxSeconds else {
+            await WalletClient.sleep(seconds)
+            return
+        }
         await withCheckedContinuation { continuation in
             lock.lock()
             requested.append(seconds)
@@ -1311,7 +1299,7 @@ private let offlineError = WebRPCTransportError(message: "The Internet connectio
 
 @Test @MainActor func TestRestoredSessionReadIsRetriedWhileActiveUntilItSucceeds() async throws {
     let gate = RetrySleepGate()
-    let fixture = try restoreFourHoursPastSavedExpiry(sessionReadRetrySleep: gate.sleep) { transport in
+    let fixture = try restoreFourHoursPastSavedExpiry(sleep: gate.sleep) { transport in
         transport.enqueueTransportError(offlineError, for: WaasAPI.GetCredential.urlPath)
         transport.enqueueTransportError(offlineError, for: WaasAPI.GetCredential.urlPath)
         transport.enqueueRawHTTPError(statusCode: 400, body: keyExpiredBody, for: WaasAPI.GetCredential.urlPath)
@@ -1336,7 +1324,7 @@ private let offlineError = WebRPCTransportError(message: "The Internet connectio
 
 @Test @MainActor func TestRestoredSessionReadRetryStopsOnceAWalletCallReadsTheExpiry() async throws {
     let gate = RetrySleepGate()
-    let fixture = try restoreFourHoursPastSavedExpiry(sessionReadRetrySleep: gate.sleep) { transport in
+    let fixture = try restoreFourHoursPastSavedExpiry(sleep: gate.sleep) { transport in
         transport.enqueueTransportError(offlineError, for: WaasAPI.GetCredential.urlPath)
         try transport.enqueue(
             credentialResponse(expiresAt: "2026-01-11T04:00:00.000Z"),

@@ -9,9 +9,7 @@ public final class PendingWalletSelection: @unchecked Sendable {
     public let claimableWallets: [Wallet]
     public let credential: WalletCredential
 
-    private let selectWalletAction: (String) async throws -> WalletActivationResult
-    private let createAndSelectWalletAction: (String?) async throws -> WalletActivationResult
-    private let claimAndSelectWalletAction: (String) async throws -> WalletActivationResult
+    private let activate: (WalletActivation) async throws -> WalletActivationResult
     private let actionLock = NSLock()
     private var actionInFlight = false
 
@@ -20,17 +18,13 @@ public final class PendingWalletSelection: @unchecked Sendable {
         wallets: [Wallet],
         claimableWallets: [Wallet],
         credential: WalletCredential,
-        selectWalletAction: @escaping (String) async throws -> WalletActivationResult,
-        createAndSelectWalletAction: @escaping (String?) async throws -> WalletActivationResult,
-        claimAndSelectWalletAction: @escaping (String) async throws -> WalletActivationResult
+        activate: @escaping (WalletActivation) async throws -> WalletActivationResult
     ) {
         self.walletType = walletType
         self.wallets = wallets
         self.claimableWallets = claimableWallets
         self.credential = credential
-        self.selectWalletAction = selectWalletAction
-        self.createAndSelectWalletAction = createAndSelectWalletAction
-        self.claimAndSelectWalletAction = claimAndSelectWalletAction
+        self.activate = activate
     }
 
     @discardableResult
@@ -40,7 +34,7 @@ public final class PendingWalletSelection: @unchecked Sendable {
                 throw OMSWalletError.walletSelectionUnavailable()
             }
             return try await runSelectionAction {
-                try await selectWalletAction(walletId)
+                try await activate(.use(walletId: walletId))
             }
         }
     }
@@ -49,7 +43,7 @@ public final class PendingWalletSelection: @unchecked Sendable {
     public func createAndSelectWallet(reference: String? = nil) async throws -> WalletActivationResult {
         try await runOMSWalletOperation(.pendingWalletSelectionCreateAndSelectWallet) {
             try await runSelectionAction {
-                try await createAndSelectWalletAction(reference)
+                try await activate(.create(walletType, reference: reference))
             }
         }
     }
@@ -64,7 +58,7 @@ public final class PendingWalletSelection: @unchecked Sendable {
                 throw OMSWalletError.walletSelectionUnavailable()
             }
             return try await runSelectionAction {
-                try await claimAndSelectWalletAction(walletId)
+                try await activate(.claim(walletId: walletId))
             }
         }
     }
@@ -91,4 +85,11 @@ public final class PendingWalletSelection: @unchecked Sendable {
         actionInFlight = false
         actionLock.unlock()
     }
+}
+
+/// Which wallet an activation makes the active one.
+enum WalletActivation: Sendable {
+    case use(walletId: String)
+    case create(WalletType, reference: String?)
+    case claim(walletId: String)
 }

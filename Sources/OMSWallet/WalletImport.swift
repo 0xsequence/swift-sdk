@@ -6,6 +6,13 @@ public enum WalletImportCipherSuite: String, CaseIterable, Sendable {
     case x25519Sha256ChaCha20Poly1305 = "x25519-sha256-chacha20poly1305"
     case p256Sha256Aes256Gcm = "p256-sha256-aes256gcm"
     case p256Sha256ChaCha20Poly1305 = "p256-sha256-chacha20poly1305"
+    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, AES-256-GCM: post-quantum. Requires wallet
+    /// service v1.3.0. `importWallet(privateKey:reference:)` uses it on iOS 26 and macOS 26 or
+    /// later.
+    case mlkem768X25519Sha256Aes256Gcm = "mlkem768-x25519-sha256-aes256gcm"
+    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, ChaCha20-Poly1305. Requires wallet service
+    /// v1.3.0.
+    case mlkem768X25519Sha256ChaCha20Poly1305 = "mlkem768-x25519-sha256-chacha20poly1305"
 }
 
 public enum WalletImportPrivateKey: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -53,6 +60,8 @@ extension WalletImportPrivateKey {
     }
 }
 
+/// The key to seal an imported private key to, with HPKE base mode and empty info and aad.
+/// `publicKey` is base64: SPKI DER for P-256, the raw key for X-Wing.
 public struct WalletImportRecipientKey: Equatable, Sendable {
     public let keyId: String
     public let cipherSuite: WalletImportCipherSuite
@@ -197,6 +206,28 @@ enum WalletImportValidation {
 
     private static func trimAsciiWhitespace(_ value: String) -> String {
         value.trimmingCharacters(in: CharacterSet(charactersIn: "\t\n\u{000C}\r "))
+    }
+}
+
+/// HPKE base-mode sealing with X-Wing (ML-KEM-768 + X25519), HKDF-SHA256 and AES-256-GCM, empty
+/// info and aad, as WaaS opens wallet-import key material for `mlkem768-x25519-sha256-aes256gcm`.
+@available(iOS 26.0, macOS 26.0, *)
+enum XWingHPKE {
+    /// X-Wing public keys are the raw ML-KEM-768 key followed by the X25519 key.
+    static let publicKeyLength = 1216
+
+    static func seal(recipientPublicKey: Data, plaintext: Data) throws -> (encapsulatedKey: Data, ciphertext: Data) {
+        guard recipientPublicKey.count == publicKeyLength else {
+            throw OMSWalletError(code: .invalidResponse, message: "recipient publicKey is not an X-Wing public key")
+        }
+        let publicKey = try XWingMLKEM768X25519.PublicKey(rawRepresentation: recipientPublicKey)
+        var sender = try HPKE.Sender(
+            recipientKey: publicKey,
+            ciphersuite: .XWingMLKEM768X25519_SHA256_AES_GCM_256,
+            info: Data()
+        )
+        let ciphertext = try sender.seal(plaintext)
+        return (sender.encapsulatedKey, ciphertext)
     }
 }
 

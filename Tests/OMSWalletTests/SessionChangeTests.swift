@@ -9,15 +9,6 @@ private let firstWallet = activeTestWallet("0x1111111111111111111111111111111111
 private let secondWallet = activeTestWallet("0x2222222222222222222222222222222222222222", id: "wallet-2")
 private let auth = OMSWalletSessionAuth.email(OMSWalletEmailSessionAuth(email: "user@example.com"))
 
-/// Activates `wallet` in the client's session, as a sign-in or a wallet switch does.
-private func activate(_ wallet: Wallet, in fixture: MockWalletClientFixture) throws {
-    try fixture.client.createSequenceWallet(
-        wallet: wallet,
-        sessionMetadata: SessionMetadata(expiresAt: "2099-01-01T00:00:00Z", auth: auth, expiryBounds: testExpiryBounds),
-        requiredSessionRevision: fixture.client.sessionRevisionSnapshot()
-    )
-}
-
 /// Records the changes an observer receives.
 @MainActor
 private final class ChangeRecorder {
@@ -46,10 +37,10 @@ private final class ChangeRecorder {
     let fixture = makeMockWalletClient()
     let recorder = ChangeRecorder(fixture.client)
 
-    try activate(firstWallet, in: fixture)
-    try activate(secondWallet, in: fixture)
+    try activateTestWallet(firstWallet, in: fixture)
+    try activateTestWallet(secondWallet, in: fixture)
     // Activating the active wallet again changes nothing.
-    try activate(secondWallet, in: fixture)
+    try activateTestWallet(secondWallet, in: fixture)
     try fixture.client.signOut()
     try fixture.client.signOut()
 
@@ -64,11 +55,12 @@ private final class ChangeRecorder {
 
 @Test @MainActor func TestSessionChangesReportTheEndOfTheSessionWhenAnotherSignInStarts() async throws {
     let fixture = makeMockWalletClient()
-    try activate(firstWallet, in: fixture)
+    try activateTestWallet(firstWallet, in: fixture)
     let recorder = ChangeRecorder(fixture.client)
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(verifier: "verifier", loginHint: "other@example.com", challenge: "challenge"),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "verifier",
+        loginHint: "other@example.com",
+        challenge: "challenge"
     )
 
     try await fixture.client.startEmailAuth(email: "other@example.com")
@@ -78,7 +70,7 @@ private final class ChangeRecorder {
 
 @Test @MainActor func TestSessionChangesArriveInOrderIncludingOnesAnObserverCauses() async throws {
     let fixture = makeMockWalletClient()
-    try activate(firstWallet, in: fixture)
+    try activateTestWallet(firstWallet, in: fixture)
     let signingOut = ChangeRecorder(fixture.client) { event in
         if case .walletChanged = event {
             try? fixture.client.signOut()
@@ -86,7 +78,7 @@ private final class ChangeRecorder {
     }
     let second = ChangeRecorder(fixture.client)
 
-    try activate(secondWallet, in: fixture)
+    try activateTestWallet(secondWallet, in: fixture)
 
     try await second.waitFor(["walletChanged", "signedOut"])
     #expect(signingOut.names == ["walletChanged", "signedOut"])
@@ -97,7 +89,7 @@ private final class ChangeRecorder {
     let fixture = makeMockWalletClient()
     let recorder = ChangeRecorder(fixture.client)
 
-    try activate(firstWallet, in: fixture)
+    try activateTestWallet(firstWallet, in: fixture)
     // Still on the main actor, inside the same synchronous stretch: nothing delivered yet.
     #expect(recorder.changes.isEmpty)
 
@@ -106,7 +98,7 @@ private final class ChangeRecorder {
 
 @Test @MainActor func TestCancellingAnObservationDropsChangesNotDeliveredYet() async throws {
     let fixture = makeMockWalletClient()
-    try activate(firstWallet, in: fixture)
+    try activateTestWallet(firstWallet, in: fixture)
     let recorder = ChangeRecorder(fixture.client)
 
     try fixture.client.signOut()
@@ -118,7 +110,7 @@ private final class ChangeRecorder {
 
 @Test @MainActor func TestAnObserverAddedInsideAnotherReceivesAnExpiryOnceThroughReplay() async throws {
     let fixture = makeMockWalletClient(currentDate: { Date(timeIntervalSince1970: 4_102_444_800 + 60) })
-    try activate(firstWallet, in: fixture)
+    try activateTestWallet(firstWallet, in: fixture)
     var late: ChangeRecorder?
     let first = ChangeRecorder(fixture.client) { event in
         if case .expired = event, late == nil {

@@ -75,22 +75,37 @@ public struct GetBalancesParams: Sendable {
     }
 }
 
+/// A network that did not answer a balance or transaction history request.
+public struct IndexerNetworkError: Codable, Sendable {
+    public let chainId: Int64
+    public let reason: String
+
+    public init(chainId: Int64, reason: String) {
+        self.chainId = chainId
+        self.reason = reason
+    }
+}
+
 public struct BalancesResult: Sendable {
     public let status: Int
     public let page: TokenBalancesPage?
     public let nativeBalances: [NativeTokenBalance]
     public let balances: [ContractTokenBalance]
+    /// Networks that failed to answer. Their balances are missing from this result, not zero.
+    public let errors: [IndexerNetworkError]
 
     public init(
         status: Int,
         page: TokenBalancesPage?,
         nativeBalances: [NativeTokenBalance],
-        balances: [ContractTokenBalance]
+        balances: [ContractTokenBalance],
+        errors: [IndexerNetworkError] = []
     ) {
         self.status = status
         self.page = page
         self.nativeBalances = nativeBalances
         self.balances = balances
+        self.errors = errors
     }
 }
 
@@ -144,10 +159,18 @@ public struct TransactionHistoryResult: Sendable {
     public let status: Int
     public let page: TokenBalancesPage?
     public let transactions: [Transaction]
+    /// Networks that failed to answer. Their transactions are missing from this result.
+    public let errors: [IndexerNetworkError]
 
-    public init(status: Int, page: TokenBalancesPage?, transactions: [Transaction]) {
+    public init(
+        status: Int,
+        page: TokenBalancesPage?,
+        transactions: [Transaction],
+        errors: [IndexerNetworkError] = []
+    ) {
         self.status = status
         self.page = page
         self.transactions = transactions
+        self.errors = errors
     }
 }

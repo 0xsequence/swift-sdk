@@ -43,6 +43,7 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestAutomaticSignInClaimsClaimableWalletWhenNoOwnedWalletOfTypeExists() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let ownedSolanaWallet = testWallet(
         id: "wallet-owned-sol",
         type: .solana,
@@ -86,9 +87,10 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestOidcIdTokenSignInClaimsClaimableWalletOfRequestedType() async throws {
     let fixture = makeMockWalletClient()
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(verifier: "oidc-verifier", loginHint: "user@example.com", challenge: ""),
-        for: WaasAPI.CommitVerifier.urlPath
+    try fixture.transport.enqueueCommit(
+        verifier: "oidc-verifier",
+        loginHint: "user@example.com",
+        challenge: ""
     )
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -122,6 +124,7 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestAutomaticSignInPrefersOwnedWalletOverClaimableWallet() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     try fixture.transport.enqueue(
         completeAuthResponse(wallets: [ownedEthereumWallet], claimable: [claimableEthereumWallet]),
         for: WaasAPI.CompleteAuth.urlPath
@@ -144,6 +147,7 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestAutomaticSignInCreatesWalletWhenOnlyAnotherTypeIsClaimable() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let createdWallet = testWallet(id: "wallet-created-evm", address: "0x3333333333333333333333333333333333333333")
     try fixture.transport.enqueue(
         completeAuthResponse(wallets: [], claimable: [claimableSolanaWallet]),
@@ -165,6 +169,7 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestAutomaticSignInFailsWithoutCreatingWhenClaimFails() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     try fixture.transport.enqueue(
         completeAuthResponse(wallets: [], claimable: [claimableEthereumWallet]),
         for: WaasAPI.CompleteAuth.urlPath
@@ -189,6 +194,7 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestManualSelectionExposesClaimableWalletsAndClaimWalletCompletesIt() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     try fixture.transport.enqueue(
         completeAuthResponse(
             wallets: [ownedEthereumWallet],
@@ -226,6 +232,7 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestClaimWalletSwitchesTheActiveWallet() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     try fixture.transport.enqueue(
         completeAuthResponse(wallets: [ownedEthereumWallet], claimable: [claimableTronWallet]),
         for: WaasAPI.CompleteAuth.urlPath
@@ -258,14 +265,8 @@ private func expectAccountNotFound(_ error: Error, operation: OMSWalletOperation
 
 @Test func TestClaimWalletFailureSurfacesRequestErrorAndKeepsState() async throws {
     let fixture = makeMockWalletClient()
-    try fixture.transport.enqueue(
-        completeAuthResponse(wallets: [ownedEthereumWallet]),
-        for: WaasAPI.CompleteAuth.urlPath
-    )
-    try fixture.transport.enqueue(
-        UseWalletResponse(wallet: ownedEthereumWallet),
-        for: WaasAPI.UseWallet.urlPath
-    )
+    try await startTestEmailSignIn(fixture)
+    try fixture.transport.enqueueSignIn(ownedEthereumWallet)
     fixture.transport.enqueueRawHTTPError(
         statusCode: 404,
         body: accountNotFoundBody,
@@ -309,6 +310,7 @@ private func pendingSelection(
     wallets: [WaasWallet] = [ownedEthereumWallet],
     claimable: [WaasWallet] = [claimableEthereumWallet]
 ) async throws -> PendingWalletSelection? {
+    try await startTestEmailSignIn(fixture)
     try fixture.transport.enqueue(
         completeAuthResponse(wallets: wallets, claimable: claimable),
         for: WaasAPI.CompleteAuth.urlPath
@@ -402,4 +404,19 @@ private func pendingSelection(
     #expect(fixture.client.activeWallet == nil)
     #expect(fixture.client.activePendingWalletSelection != nil)
     #expect(try fixture.storedCredentials() == nil)
+}
+
+@Test func TestActivatingAWalletDirectlyEndsThePendingSelection() async throws {
+    let fixture = makeMockWalletClient()
+    let selection = try #require(try await pendingSelection(fixture, claimable: []))
+    let wallet = testWallet(id: "wallet-direct", address: "0x1111111111111111111111111111111111111111")
+    try fixture.transport.enqueue(UseWalletResponse(wallet: wallet), for: WaasAPI.UseWallet.urlPath)
+
+    _ = try await fixture.client.useWallet(walletId: "wallet-direct")
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        _ = try await selection.createAndSelectWallet()
+    }
+    #expect(error?.code == .walletSelectionStale)
+    #expect(fixture.client.activeWallet?.id == "wallet-direct")
 }

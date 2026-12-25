@@ -31,9 +31,9 @@ private func storedRecordJSON(version: Int = 2, walletJSON: String) -> String {
 
 @Test func TestCompletedAuthDefinesActiveWalletAndSessionTogether() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let wallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
-    try fixture.transport.enqueue(completeAuthResponse(wallets: [wallet]), for: WaasAPI.CompleteAuth.urlPath)
-    try fixture.transport.enqueue(UseWalletResponse(wallet: wallet), for: WaasAPI.UseWallet.urlPath)
+    try fixture.transport.enqueueSignIn(wallet)
     #expect(fixture.client.activeWallet == nil)
     #expect(fixture.client.session == nil)
 
@@ -119,9 +119,7 @@ func TestDiscardsStoredSessionsWithInvalidWallets(walletJSON: String) throws {
 
 @Test func TestRejectsEthereumWalletResponsesWithNonHexAddresses() async throws {
     let fixture = makeMockWalletClient()
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
-    fixture.client.sessionExpiresAt = "2099-01-01T00:00:00Z"
-    fixture.client.sessionAuth = .email(OMSWalletEmailSessionAuth(email: "user@example.com"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     try fixture.transport.enqueue(
         UseWalletResponse(wallet: testWallet(id: "wallet-bad", address: "TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL")),
         for: WaasAPI.UseWallet.urlPath
@@ -136,7 +134,7 @@ func TestDiscardsStoredSessionsWithInvalidWallets(walletJSON: String) throws {
         #expect(error.localizedDescription == "Ethereum wallet response has an invalid address")
     }
     #expect(fixture.client.activeWallet?.id == "wallet-main")
-    #expect(try fixture.storedCredentials() == nil)
+    #expect(try fixture.storedCredentials()?.wallet.id == "wallet-main")
 }
 
 @Test func TestAcceptsMixedCaseEthereumWalletAddressesWithoutChecksumValidation() throws {
@@ -154,6 +152,7 @@ func TestDiscardsStoredSessionsWithInvalidWallets(walletJSON: String) throws {
 
 @Test func TestRejectsAuthResponsesWithUnreadableCredentialExpiry() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let wallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
     try fixture.transport.enqueue(
         completeAuthResponse(
@@ -180,48 +179,34 @@ func TestDiscardsStoredSessionsWithInvalidWallets(walletJSON: String) throws {
     #expect(!fixture.signer.hasStoredCredential)
 }
 
-/// Returns a fixed response, running `beforeResponse` while the request is in flight.
-private final class InterleavingTransport: WebRPCTransport, @unchecked Sendable {
-    let response: Data
-    let beforeResponse: () async throws -> Void
-
-    init(response: Data, beforeResponse: @escaping () async throws -> Void) {
-        self.response = response
-        self.beforeResponse = beforeResponse
-    }
-
-    func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
-        try await beforeResponse()
-        return WebRPCHTTPResponse(statusCode: 200, body: response)
-    }
-}
-
 @Test func TestStaleInvalidAuthResponseKeepsNewerSession() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let newerWallet = testWallet(id: "newer-wallet", address: "0x1111111111111111111111111111111111111111")
     try fixture.transport.enqueue(
-        CommitVerifierResponse(verifier: "newer-verifier", challenge: "newer-challenge"),
-        for: WaasAPI.CommitVerifier.urlPath
+        completeAuthResponse(
+            wallets: [],
+            credential: WaasCredentialInfo(credentialId: "0xstale", type: .direct, expiresAt: "soon", isCaller: true)
+        ),
+        for: WaasAPI.CompleteAuth.urlPath
     )
-    try fixture.transport.enqueue(completeAuthResponse(wallets: [newerWallet]), for: WaasAPI.CompleteAuth.urlPath)
-    try fixture.transport.enqueue(UseWalletResponse(wallet: newerWallet), for: WaasAPI.UseWallet.urlPath)
-    let staleResponse = completeAuthResponse(
-        wallets: [],
-        credential: WaasCredentialInfo(credentialId: "0xstale", type: .direct, expiresAt: "soon", isCaller: true)
-    )
-    // While the first completion is in flight, a second sign-in starts and completes.
-    fixture.client.authClient = WaasClient(
-        baseURL: fixture.environment.walletApiUrl,
-        transport: InterleavingTransport(response: try WebRPCJSON.makeEncoder().encode(staleResponse)) {
-            try await fixture.client.startEmailAuth(email: "newer@example.com")
-            _ = try await fixture.client.completeEmailAuth(code: "654321")
-        }
-    )
+    let held = fixture.transport.holdNextResponse(for: WaasAPI.CompleteAuth.urlPath)
+    // A real signer has its key once it signed the commit; requests queue by that key.
+    _ = try fixture.signer.credentialId()
+    let client = fixture.client
+    let stale = Task { try await client.completeEmailAuth(code: "123456") }
+    await held.waitForRequest()
 
-    do {
-        _ = try await fixture.client.completeEmailAuth(code: "123456")
-        Issue.record("Expected the stale auth response to fail")
-    } catch {}
+    // While the first completion is in flight, a second sign-in starts and completes.
+    try fixture.transport.enqueueCommit(verifier: "newer-verifier", challenge: "newer-challenge")
+    try fixture.transport.enqueueSignIn(newerWallet)
+    // Each sign-in has a new key, so its requests do not wait behind the held one.
+    fixture.signer.replaceKey(credentialId: "0xnewer-credential")
+    try await fixture.client.startEmailAuth(email: "newer@example.com")
+    _ = try await fixture.client.completeEmailAuth(code: "654321")
+    held.open()
+
+    await #expect(throws: (any Error).self) { try await stale.value }
     #expect(fixture.client.activeWallet?.id == "newer-wallet")
     #expect(fixture.signer.hasStoredCredential)
     #expect(try fixture.storedCredentials()?.wallet.id == "newer-wallet")
@@ -243,6 +228,7 @@ private final class InterleavingTransport: WebRPCTransport, @unchecked Sendable 
 ])
 func TestSignInRejectsWalletsThatCannotBeRestored(wallet: WaasWallet) async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let candidates = wallet.networkFamily == .evm ? [wallet] : []
     try fixture.transport.enqueue(completeAuthResponse(wallets: candidates), for: WaasAPI.CompleteAuth.urlPath)
     try fixture.transport.enqueue(UseWalletResponse(wallet: wallet), for: WaasAPI.UseWallet.urlPath)
@@ -263,6 +249,7 @@ func TestSignInRejectsWalletsThatCannotBeRestored(wallet: WaasWallet) async thro
 @Test @MainActor func TestPendingWalletSelectionExpiryNotifiesWithoutWallet() async throws {
     nonisolated(unsafe) var now = Date(timeIntervalSince1970: 1_767_225_599)
     let fixture = makeMockWalletClient(currentDate: { now })
+    try await startTestEmailSignIn(fixture)
     let wallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
     try fixture.transport.enqueue(
         completeAuthResponse(

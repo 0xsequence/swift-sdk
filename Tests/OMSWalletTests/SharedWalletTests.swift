@@ -53,11 +53,11 @@ private func uniqueProjectKey(prefix: String = "pk_dev_sdbx_", keyId: String = "
 @Test func TestRotatedKeyKeepsTheSessionAndIsUsedForLaterRequests() throws {
     let registry = WalletClientRegistry()
     let fixture = makeMockWalletClient()
-    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     let scope = "test-scope"
-    _ = registry.client(scope: scope, publishableKey: "pk_dev_sdbx_project_key1") { fixture.client }
+    _ = try registry.client(scope: scope, publishableKey: "pk_dev_sdbx_project_key1") { fixture.client }
 
-    let shared = registry.client(scope: scope, publishableKey: "pk_dev_sdbx_project_key2") {
+    let shared = try registry.client(scope: scope, publishableKey: "pk_dev_sdbx_project_key2") {
         Issue.record("The scope already has a client")
         return fixture.client
     }
@@ -87,7 +87,8 @@ private func uniqueProjectKey(prefix: String = "pk_dev_sdbx_", keyId: String = "
     let transport = SignedWaasTransport(
         publishableKey: holder,
         scope: "prj_project",
-        signer: signer,
+        signer: { signer },
+        attestation: nil,
         session: URLSession(configuration: configuration)
     )
 
@@ -172,20 +173,16 @@ private final class ApiKeyRecordingURLProtocol: URLProtocol, @unchecked Sendable
 
 // MARK: - A key replaced by another process
 
-/// A wallet session signed in through `createSequenceWallet`, which records its signer credential.
+/// A signed-in wallet session, which records its signer credential.
 private func signedInFixture(
     expiresAt: String = "2099-01-01T00:00:00Z",
     currentDate: @escaping () -> Date = Date.init
 ) throws -> MockWalletClientFixture {
     let fixture = makeMockWalletClient(currentDate: currentDate)
-    try fixture.client.createSequenceWallet(
-        wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
-        sessionMetadata: SessionMetadata(
-            expiresAt: expiresAt,
-            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
-            expiryBounds: testExpiryBounds
-        ),
-        requiredSessionRevision: fixture.client.sessionRevisionSnapshot()
+    try activateTestWallet(
+        activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+        in: fixture,
+        expiresAt: expiresAt
     )
     return fixture
 }
@@ -332,7 +329,7 @@ private final class ConditionalWriteWaas: WebRPCTransport, @unchecked Sendable {
     let transport = SessionCredentialTransport(
         base: waas,
         gate: SignedRequestGate(),
-        activeSessionRevision: { nil },
+        activeSession: { nil },
         onResponse: { _, _, _ in }
     )
 
@@ -397,14 +394,14 @@ private final class HoldingTransport: WebRPCTransport, @unchecked Sendable {
 @Test func TestRequestOfAnotherCredentialDoesNotWaitBehindAHeldOne() async throws {
     // A new sign-in replaces the key; its requests must not wait for the previous credential's.
     let waas = HoldingTransport(held: WaasAPI.CompleteAuth.urlPath)
-    let signingCredential = LockedBox("0xold-credential")
+    let signer = MockCredentialSigner()
     let transport = SessionCredentialTransport(
         base: waas,
         gate: SignedRequestGate(),
-        activeSessionRevision: { nil },
+        activeSession: { nil },
         onResponse: { _, _, _ in },
         deadlineSeconds: 2,
-        signingCredentialId: { signingCredential.withValue { $0 } }
+        signer: { signer }
     )
     let held = Task {
         try await transport.post(baseURL: "https://waas.test", path: WaasAPI.CompleteAuth.urlPath, body: Data("{}".utf8), headers: [:])
@@ -414,7 +411,7 @@ private final class HoldingTransport: WebRPCTransport, @unchecked Sendable {
     }
     #expect(waas.hasHeldRequest)
 
-    signingCredential.withValue { $0 = "0xnew-credential" }
+    signer.replaceKey(credentialId: "0xnew-credential")
     let started = Date()
     let response = try await transport.post(
         baseURL: "https://waas.test",

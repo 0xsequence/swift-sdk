@@ -6,6 +6,20 @@ public enum UnitConversionError: Error, Equatable {
     case fractionalComponentExceedsDecimals(value: String, decimals: Int)
 }
 
+extension UnitConversionError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .invalidDecimals(let decimals):
+            return "decimals must be 0 or more, got \(decimals)."
+        case .invalidValue(let value):
+            return "Invalid amount \"\(value)\": parseUnits takes a decimal number with \".\" as the separator, "
+                + "formatUnits a whole number of base units."
+        case .fractionalComponentExceedsDecimals(let value, let decimals):
+            return "Amount \"\(value)\" has more than \(decimals) decimal places."
+        }
+    }
+}
+
 public func parseUnits(value: String, decimals: Int) throws -> String {
     try validate(decimals: decimals)
 

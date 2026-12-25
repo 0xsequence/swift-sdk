@@ -68,76 +68,12 @@ public struct TokenMetadata: Codable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case chainId
-        case contractAddress
-        case tokenId
-        case source
-        case name
-        case description
-        case image
-        case video
-        case audio
-        case properties
-        case attributes
+        case chainId, contractAddress, tokenId, source, name, description, image, video, audio
+        case properties, attributes
         case imageData = "image_data"
         case externalUrl = "external_url"
         case backgroundColor = "background_color"
         case animationUrl = "animation_url"
-        case decimals
-        case updatedAt
-        case assets
-        case status
-        case queuedAt
-        case lastFetched
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.chainId = try container.decodeIfPresent(Int64.self, forKey: .chainId)
-        self.contractAddress = try container.decodeIfPresent(String.self, forKey: .contractAddress)
-        self.tokenId = try container.decode(String.self, forKey: .tokenId)
-        self.source = try container.decode(String.self, forKey: .source)
-        self.name = try container.decode(String.self, forKey: .name)
-        self.description = try container.decodeIfPresent(String.self, forKey: .description)
-        self.image = try container.decodeIfPresent(String.self, forKey: .image)
-        self.video = try container.decodeIfPresent(String.self, forKey: .video)
-        self.audio = try container.decodeIfPresent(String.self, forKey: .audio)
-        self.properties = try container.decodeIfPresent([String: JSONValue].self, forKey: .properties)
-        self.attributes = try container.decode([[String: JSONValue]].self, forKey: .attributes)
-        self.imageData = try container.decodeIfPresent(String.self, forKey: .imageData)
-        self.externalUrl = try container.decodeIfPresent(String.self, forKey: .externalUrl)
-        self.backgroundColor = try container.decodeIfPresent(String.self, forKey: .backgroundColor)
-        self.animationUrl = try container.decodeIfPresent(String.self, forKey: .animationUrl)
-        self.decimals = try container.decodeIfPresent(Int.self, forKey: .decimals)
-        self.updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
-        self.assets = try container.decodeIfPresent([TokenMetadataAsset].self, forKey: .assets)
-        self.status = try container.decode(String.self, forKey: .status)
-        self.queuedAt = try container.decodeIfPresent(String.self, forKey: .queuedAt)
-        self.lastFetched = try container.decodeIfPresent(String.self, forKey: .lastFetched)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(chainId, forKey: .chainId)
-        try container.encodeIfPresent(contractAddress, forKey: .contractAddress)
-        try container.encode(tokenId, forKey: .tokenId)
-        try container.encode(source, forKey: .source)
-        try container.encode(name, forKey: .name)
-        try container.encodeIfPresent(description, forKey: .description)
-        try container.encodeIfPresent(image, forKey: .image)
-        try container.encodeIfPresent(video, forKey: .video)
-        try container.encodeIfPresent(audio, forKey: .audio)
-        try container.encodeIfPresent(properties, forKey: .properties)
-        try container.encode(attributes, forKey: .attributes)
-        try container.encodeIfPresent(imageData, forKey: .imageData)
-        try container.encodeIfPresent(externalUrl, forKey: .externalUrl)
-        try container.encodeIfPresent(backgroundColor, forKey: .backgroundColor)
-        try container.encodeIfPresent(animationUrl, forKey: .animationUrl)
-        try container.encodeIfPresent(decimals, forKey: .decimals)
-        try container.encodeIfPresent(updatedAt, forKey: .updatedAt)
-        try container.encodeIfPresent(assets, forKey: .assets)
-        try container.encode(status, forKey: .status)
-        try container.encodeIfPresent(queuedAt, forKey: .queuedAt)
-        try container.encodeIfPresent(lastFetched, forKey: .lastFetched)
+        case decimals, updatedAt, assets, status, queuedAt, lastFetched
     }
 }

@@ -260,6 +260,13 @@ final class AppViewModel: ObservableObject {
     )
     /// The SDK's active wallet, kept current by the session change observer so views update.
     @Published private(set) var activeWallet: Wallet?
+    /// Identities linked to the active wallet, from `listAccounts()`.
+    @Published var linkedAccounts: [LinkedAccount] = []
+    /// Email a link code was sent to, until `completeEmailLink` finishes.
+    @Published var pendingEmailLink: String?
+    /// Message shown on the Accounts tab, for example when WaaS asks for a fresh sign-in.
+    @Published var accountNotice: String?
+    @Published var isAccountBusy: Bool = false
     private var sessionChangeObservation: OMSWalletSessionChangeObservation?
 
     init() {
@@ -345,6 +352,7 @@ final class AppViewModel: ObservableObject {
             safariAuthSession = nil
             sessionExpiredPrompt = nil
             reauthWalletType = nil
+            resetAccountState()
             screen = .introduction
         } catch {
             present(error)
@@ -352,6 +360,18 @@ final class AppViewModel: ObservableObject {
     }
 
     // MARK: Login
+
+    func signInAsGuest() async {
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            try await omsWallet.wallet.signInAsGuest(walletType: walletType)
+            showWallet()
+        } catch {
+            present(error)
+        }
+    }
 
     func submitLogin() async {
         let input = loginEmail.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -515,12 +535,133 @@ final class AppViewModel: ObservableObject {
                 safariAuthSession = nil
                 screen = .walletSelection(pendingSelection)
             case .notOIDCRedirectCallback, .noPendingAuth:
-                break
+                await handleOIDCRedirectLinkCallback(url)
             }
         } catch {
             safariAuthSession = nil
             present(error)
         }
+    }
+
+    // MARK: Accounts
+
+    /// Completes a redirect `startGoogleRedirectLink` started; ignores other URLs.
+    private func handleOIDCRedirectLinkCallback(_ url: URL) async {
+        isAccountBusy = true
+        defer { isAccountBusy = false }
+
+        do {
+            guard try await omsWallet.wallet.handleOIDCRedirectLinkCallback(url.absoluteString) else {
+                return
+            }
+            safariAuthSession = nil
+            accountNotice = "Google account linked."
+            await loadLinkedAccounts()
+        } catch {
+            safariAuthSession = nil
+            presentAccountError(error)
+        }
+    }
+
+    func refreshLinkedAccounts() async {
+        isAccountBusy = true
+        defer { isAccountBusy = false }
+        await loadLinkedAccounts()
+    }
+
+    private func loadLinkedAccounts() async {
+        do {
+            linkedAccounts = try await omsWallet.wallet.listAccounts()
+        } catch {
+            presentAccountError(error)
+        }
+    }
+
+    func startEmailLink(email: String) async {
+        let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty else { return }
+        await runAccountAction {
+            try await omsWallet.wallet.startEmailLink(email: email)
+            pendingEmailLink = email
+            accountNotice = "Code sent to \(email)."
+        }
+    }
+
+    func completeEmailLink(code: String) async {
+        await runAccountAction {
+            try await omsWallet.wallet.completeEmailLink(code: code)
+            accountNotice = "\(pendingEmailLink ?? "Email") linked."
+            pendingEmailLink = nil
+            await loadLinkedAccounts()
+        }
+    }
+
+    func cancelEmailLink() {
+        pendingEmailLink = nil
+        accountNotice = nil
+    }
+
+    func startGoogleRedirectLink() async {
+        await runAccountAction {
+            let started = try await omsWallet.wallet.startOIDCRedirectLink(
+                provider: OMSRelayOIDCProviders.google,
+                omsRelayReturnURI: oidcRedirectUri
+            )
+            guard let authorizationURL = URL(string: started.authorizationURL) else {
+                throw DemoAuthError.invalidAuthorizationURL
+            }
+
+            #if os(iOS)
+            safariAuthSession = SafariAuthSession(url: authorizationURL)
+            #elseif os(macOS)
+            NSWorkspace.shared.open(authorizationURL)
+            #endif
+        }
+    }
+
+    func unlinkAccount(_ account: LinkedAccount) async {
+        await runAccountAction {
+            try await omsWallet.wallet.unlinkAccount(identity: account.identity)
+            accountNotice = "\(linkedAccountTitle(account)) unlinked."
+            await loadLinkedAccounts()
+        }
+    }
+
+    func deleteGuestAccount() {
+        do {
+            try omsWallet.wallet.deleteGuestAccount()
+            resetAccountState()
+            screen = .introduction
+        } catch {
+            present(error)
+        }
+    }
+
+    private func resetAccountState() {
+        linkedAccounts = []
+        pendingEmailLink = nil
+        accountNotice = nil
+    }
+
+    private func runAccountAction(_ action: () async throws -> Void) async {
+        isAccountBusy = true
+        defer { isAccountBusy = false }
+        accountNotice = nil
+
+        do {
+            try await action()
+        } catch {
+            presentAccountError(error)
+        }
+    }
+
+    /// Shows WaaS's step-up refusal on the Accounts tab; other errors open the error window.
+    private func presentAccountError(_ error: Error) {
+        if let error = error as? OMSWalletError, error.code == .stepUpRequired {
+            accountNotice = "Linking needs a sign-in less than 10 minutes old. Sign out, sign in again, then link."
+            return
+        }
+        present(error)
     }
 
     // MARK: Confirm Code
@@ -607,7 +748,7 @@ final class AppViewModel: ObservableObject {
             }
             loginEmail = email
             await submitLogin()
-        case .oidc:
+        case .oidc, .oauth2, .guest:
             screen = .login
         }
     }
@@ -756,7 +897,7 @@ struct IntroductionWindow: View {
                 .padding(.top, 72)
 
                 VStack(alignment: .leading, spacing: 12) {
-                    IntroductionFeatureRow(systemImage: "person.crop.circle.badge.checkmark", title: "Authenticate", subtitle: "Start email or Google wallet auth.")
+                    IntroductionFeatureRow(systemImage: "person.crop.circle.badge.checkmark", title: "Authenticate", subtitle: "Start email, Google, Apple or guest wallet auth.")
                     IntroductionFeatureRow(systemImage: "creditcard", title: "Review assets", subtitle: "Check native and USDC balances by network.")
                     IntroductionFeatureRow(systemImage: "paperplane", title: "Execute actions", subtitle: "Send value, call contracts, and sign messages.")
                 }
@@ -878,6 +1019,15 @@ struct LoginWindow: View {
                     Task { await vm.startAppleRedirectAuth() }
                 } label: {
                     label(for: "Continue with Apple", systemImage: "apple.logo", loading: vm.isLoading)
+                }
+                .buttonStyle(DesignButtonStyle(variant: .secondary))
+                .disabled(vm.isLoading)
+                .padding(.top, 8)
+
+                Button {
+                    Task { await vm.signInAsGuest() }
+                } label: {
+                    label(for: "Continue as guest", systemImage: "person.crop.circle.badge.questionmark", loading: vm.isLoading)
                 }
                 .buttonStyle(DesignButtonStyle(variant: .secondary))
                 .disabled(vm.isLoading)
@@ -1283,6 +1433,11 @@ struct WalletWindow: View {
                 .tabItem {
                     Label("Sign", systemImage: "signature")
                 }
+
+            AccountsWindow()
+                .tabItem {
+                    Label("Accounts", systemImage: "person.2")
+                }
         }
         .tint(DesignTokens.Color.info)
         #if os(macOS)
@@ -1523,6 +1678,14 @@ private func sessionAuthLabel(_ auth: OMSWalletSessionAuth?) -> String {
             return providerAndFlow
         }
         return "\(providerAndFlow) - \(email)"
+    case .oauth2(let auth):
+        let provider = auth.providerLabel ?? auth.provider ?? "OAuth 2.0"
+        guard let email = auth.email, !email.isEmpty else {
+            return provider
+        }
+        return "\(provider) - \(email)"
+    case .guest:
+        return "Guest"
     case .none:
         return "Auth unavailable"
     }
@@ -1633,6 +1796,11 @@ struct TronWalletWindow: View {
             TronSignMessageWindow(isBusy: $isSignBusy)
                 .tabItem {
                     Label("Sign", systemImage: "signature")
+                }
+
+            AccountsWindow()
+                .tabItem {
+                    Label("Accounts", systemImage: "person.2")
                 }
         }
         .tint(DesignTokens.Color.info)
@@ -2160,6 +2328,11 @@ struct SolanaWalletWindow: View {
                 .tabItem {
                     Label("Sign", systemImage: "signature")
                 }
+
+            AccountsWindow()
+                .tabItem {
+                    Label("Accounts", systemImage: "person.2")
+                }
         }
         .tint(DesignTokens.Color.info)
         #if os(macOS)
@@ -2660,6 +2833,191 @@ struct SignMessageWindow: View {
     }
 }
 
+// MARK: - Accounts Window
+
+struct AccountsWindow: View {
+    @EnvironmentObject private var vm: AppViewModel
+    @State private var linkEmail: String = ""
+    @State private var linkCode: String = ""
+    @State private var showDeleteGuestConfirmation: Bool = false
+
+    private var isGuest: Bool {
+        vm.omsWallet.wallet.session?.auth.isGuest == true
+    }
+
+    var body: some View {
+        ModalContainer(
+            title: "Accounts",
+            subtitle: isGuest
+                ? "Signed in as a guest. Link an email or Google account to upgrade the guest; the wallet stays the same."
+                : "Signed in as \(sessionAuthLabel(vm.omsWallet.wallet.session?.auth)). Link another email or Google account to this wallet.",
+            showsCloseButton: false
+        ) {
+            if let notice = vm.accountNotice {
+                Panel {
+                    DesignText(notice, variant: .body)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            linkedAccountsPanel
+            linkEmailPanel
+
+            Button {
+                Task { await vm.startGoogleRedirectLink() }
+            } label: {
+                label(for: isGuest ? "Upgrade with Google" : "Link Google account", systemImage: "globe", loading: false)
+            }
+            .buttonStyle(DesignButtonStyle(variant: .secondary))
+            .disabled(vm.isAccountBusy)
+
+            if isGuest {
+                Button {
+                    showDeleteGuestConfirmation = true
+                } label: {
+                    label(for: "Delete guest account", systemImage: "trash", loading: false)
+                }
+                .buttonStyle(DesignButtonStyle(variant: .dangerPrimary))
+                .disabled(vm.isAccountBusy)
+            }
+        }
+        .task {
+            await vm.refreshLinkedAccounts()
+        }
+        .confirmationDialog(
+            "Delete the guest account on this device? The guest wallet cannot be reached again unless an account was linked to it.",
+            isPresented: $showDeleteGuestConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Delete guest account", role: .destructive) {
+                vm.deleteGuestAccount()
+            }
+        }
+    }
+
+    private var linkedAccountsPanel: some View {
+        Panel {
+            HStack {
+                DesignText("Linked accounts", variant: .body)
+                    .font(.custom(DesignTokens.Typography.family, size: 16).weight(.semibold))
+                Spacer()
+                if vm.isAccountBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(DesignTokens.Color.info)
+                }
+                Button {
+                    Task { await vm.refreshLinkedAccounts() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .foregroundStyle(DesignTokens.Color.info)
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isAccountBusy)
+                .help("Refresh accounts")
+            }
+
+            if vm.linkedAccounts.isEmpty {
+                DesignText("No accounts loaded.", variant: .caption)
+            }
+
+            ForEach(vm.linkedAccounts, id: \.identity) { account in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        DesignText(linkedAccountTitle(account), variant: .body)
+                            .lineLimit(2)
+                        DesignText(account.identity.type, variant: .caption)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if account.isCaller {
+                        DesignBadge("You", variant: .info)
+                    } else if !isGuest {
+                        Button {
+                            Task { await vm.unlinkAccount(account) }
+                        } label: {
+                            Text("Unlink")
+                        }
+                        .buttonStyle(DesignButtonStyle(variant: .dangerPrimary, size: .small))
+                        .disabled(vm.isAccountBusy)
+                    }
+                }
+            }
+        }
+    }
+
+    private var linkEmailPanel: some View {
+        Panel {
+            DesignText(isGuest ? "Upgrade with email" : "Link email", variant: .body)
+                .font(.custom(DesignTokens.Typography.family, size: 16).weight(.semibold))
+
+            if let pendingEmail = vm.pendingEmailLink {
+                DesignText("Enter the 6-digit code sent to \(pendingEmail).", variant: .caption)
+                TextField("123456", text: $linkCode)
+                    .tokenTextInput()
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+
+                HStack(spacing: 8) {
+                    Button {
+                        vm.cancelEmailLink()
+                        linkCode = ""
+                    } label: {
+                        label(for: "Cancel", loading: false)
+                    }
+                    .buttonStyle(DesignButtonStyle(variant: .secondary))
+
+                    Button {
+                        Task {
+                            await vm.completeEmailLink(code: linkCode)
+                            if vm.pendingEmailLink == nil { linkCode = "" }
+                        }
+                    } label: {
+                        label(for: "Link email", loading: vm.isAccountBusy)
+                    }
+                    .buttonStyle(DesignButtonStyle(variant: .primary))
+                    .disabled(linkCode.count != 6 || vm.isAccountBusy)
+                }
+            } else {
+                TextField("you@example.com", text: $linkEmail)
+                    .tokenTextInput()
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    #endif
+
+                Button {
+                    Task {
+                        await vm.startEmailLink(email: linkEmail)
+                        if vm.pendingEmailLink != nil { linkEmail = "" }
+                    }
+                } label: {
+                    label(for: "Send code", systemImage: "envelope", loading: vm.isAccountBusy)
+                }
+                .buttonStyle(DesignButtonStyle(variant: .primary))
+                .disabled(linkEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isAccountBusy)
+            }
+        }
+    }
+}
+
+private func linkedAccountTitle(_ account: LinkedAccount) -> String {
+    if let email = account.email, !email.isEmpty {
+        return email
+    }
+    switch account.identity.type {
+    case "device":
+        return "This device (guest)"
+    case "oidc", "oauth2":
+        let issuer = account.identity.issuer.flatMap { URL(string: $0)?.host } ?? account.identity.issuer ?? ""
+        return issuer.isEmpty ? account.identity.subject : "\(issuer) account"
+    default:
+        return account.identity.subject
+    }
+}
+
 // MARK: - Send Transaction Window
 
 struct SendTransactionWindow: View {
@@ -2667,7 +3025,7 @@ struct SendTransactionWindow: View {
     var showsCloseButton: Bool = true
 
     @State private var toText: String = ""
-    @State private var amountText: String = "1000"
+    @State private var amountText: String = "0.001"
     @State private var network: Network = Network.amoy
     @State private var result: SendTransactionResponse?
     @State private var isSending: Bool = false
@@ -2700,7 +3058,7 @@ struct SendTransactionWindow: View {
                     #endif
             }
 
-            FieldGroup(title: "Amount") {
+            FieldGroup(title: "Amount (\(network.nativeTokenSymbol))") {
                 TextField("Enter amount", text: $amountText)
                     .tokenTextInput()
                     #if os(iOS)
@@ -2717,7 +3075,7 @@ struct SendTransactionWindow: View {
                         let txResult = try await vm.omsWallet.wallet.sendTransaction(
                             network: network,
                             to: toText,
-                            value: amountText,
+                            value: try parseUnits(value: amountText, decimals: 18),
                             selectFeeOption: .custom { options in
                                 try await vm.selectFeeOption(options)
                             }

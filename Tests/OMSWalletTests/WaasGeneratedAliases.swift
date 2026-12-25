@@ -1,7 +1,5 @@
 @testable import OMSWallet
 
-typealias WebRPCGeneratedVersions = WaasGenerated.WebRPCGeneratedVersions
-
 let WEBRPC_HEADER_VALUE = WaasGenerated.WEBRPC_HEADER_VALUE
 
 typealias WaasCredentialInfo = WaasGenerated.CredentialInfo

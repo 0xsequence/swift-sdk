@@ -1446,6 +1446,14 @@ private func sessionAuthLabel(_ auth: OMSWalletSessionAuth?) -> String {
             return provider
         }
         return "\(provider) - \(email)"
+    case .oauth2(let auth):
+        let provider = auth.providerLabel ?? auth.provider ?? "OAuth 2.0"
+        guard let email = auth.email, !email.isEmpty else {
+            return provider
+        }
+        return "\(provider) - \(email)"
+    case .guest:
+        return "Guest"
     case .none:
         return "Unknown"
     }

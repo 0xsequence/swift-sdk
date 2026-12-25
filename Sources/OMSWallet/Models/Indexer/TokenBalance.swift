@@ -1,5 +1,5 @@
 public struct NativeTokenBalance: Codable, Sendable {
-    public let contractType: String
+    public let contractType: String = "NATIVE"
     public let accountAddress: String
     public let name: String
     public let symbol: String
@@ -19,7 +19,6 @@ public struct NativeTokenBalance: Codable, Sendable {
         priceUSD: String? = nil,
         priceUpdatedAt: String? = nil
     ) {
-        self.contractType = "NATIVE"
         self.accountAddress = accountAddress
         self.name = name
         self.symbol = symbol
@@ -31,39 +30,7 @@ public struct NativeTokenBalance: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case accountAddress
-        case name
-        case symbol
-        case balance
-        case chainId
-        case balanceUSD
-        case priceUSD
-        case priceUpdatedAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.contractType = "NATIVE"
-        self.accountAddress = try container.decode(String.self, forKey: .accountAddress)
-        self.name = try container.decode(String.self, forKey: .name)
-        self.symbol = try container.decode(String.self, forKey: .symbol)
-        self.balance = try container.decode(String.self, forKey: .balance)
-        self.chainId = try container.decode(Int64.self, forKey: .chainId)
-        self.balanceUSD = try container.decodeIfPresent(String.self, forKey: .balanceUSD)
-        self.priceUSD = try container.decodeIfPresent(String.self, forKey: .priceUSD)
-        self.priceUpdatedAt = try container.decodeIfPresent(String.self, forKey: .priceUpdatedAt)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(accountAddress, forKey: .accountAddress)
-        try container.encode(name, forKey: .name)
-        try container.encode(symbol, forKey: .symbol)
-        try container.encode(balance, forKey: .balance)
-        try container.encode(chainId, forKey: .chainId)
-        try container.encodeIfPresent(balanceUSD, forKey: .balanceUSD)
-        try container.encodeIfPresent(priceUSD, forKey: .priceUSD)
-        try container.encodeIfPresent(priceUpdatedAt, forKey: .priceUpdatedAt)
+        case accountAddress, name, symbol, balance, chainId, balanceUSD, priceUSD, priceUpdatedAt
     }
 }
 
@@ -119,59 +86,10 @@ public struct ContractTokenBalance: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case contractType
-        case contractAddress
-        case accountAddress
-        case tokenID
-        case balance
-        case balanceUSD
-        case priceUSD
-        case priceUpdatedAt
-        case blockHash
-        case blockNumber
-        case chainId
-        case uniqueCollectibles
-        case isSummary
-        case contractInfo
-        case tokenMetadata
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.contractType = try container.decode(String.self, forKey: .contractType)
-        self.contractAddress = try container.decode(String.self, forKey: .contractAddress)
-        self.accountAddress = try container.decode(String.self, forKey: .accountAddress)
-        self.tokenId = try container.decode(String.self, forKey: .tokenID)
-        self.balance = try container.decode(String.self, forKey: .balance)
-        self.balanceUSD = try container.decodeIfPresent(String.self, forKey: .balanceUSD)
-        self.priceUSD = try container.decodeIfPresent(String.self, forKey: .priceUSD)
-        self.priceUpdatedAt = try container.decodeIfPresent(String.self, forKey: .priceUpdatedAt)
-        self.blockHash = try container.decode(String.self, forKey: .blockHash)
-        self.blockNumber = try container.decode(Int64.self, forKey: .blockNumber)
-        self.chainId = try container.decode(Int64.self, forKey: .chainId)
-        self.uniqueCollectibles = try container.decodeIfPresent(String.self, forKey: .uniqueCollectibles)
-        self.isSummary = try container.decodeIfPresent(Bool.self, forKey: .isSummary)
-        self.contractInfo = try container.decodeIfPresent(TokenContractInfo.self, forKey: .contractInfo)
-        self.tokenMetadata = try container.decodeIfPresent(TokenMetadata.self, forKey: .tokenMetadata)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(contractType, forKey: .contractType)
-        try container.encode(contractAddress, forKey: .contractAddress)
-        try container.encode(accountAddress, forKey: .accountAddress)
-        try container.encode(tokenId, forKey: .tokenID)
-        try container.encode(balance, forKey: .balance)
-        try container.encodeIfPresent(balanceUSD, forKey: .balanceUSD)
-        try container.encodeIfPresent(priceUSD, forKey: .priceUSD)
-        try container.encodeIfPresent(priceUpdatedAt, forKey: .priceUpdatedAt)
-        try container.encode(blockHash, forKey: .blockHash)
-        try container.encode(blockNumber, forKey: .blockNumber)
-        try container.encode(chainId, forKey: .chainId)
-        try container.encodeIfPresent(uniqueCollectibles, forKey: .uniqueCollectibles)
-        try container.encodeIfPresent(isSummary, forKey: .isSummary)
-        try container.encodeIfPresent(contractInfo, forKey: .contractInfo)
-        try container.encodeIfPresent(tokenMetadata, forKey: .tokenMetadata)
+        case contractType, contractAddress, accountAddress
+        case tokenId = "tokenID"
+        case balance, balanceUSD, priceUSD, priceUpdatedAt, blockHash, blockNumber, chainId
+        case uniqueCollectibles, isSummary, contractInfo, tokenMetadata
     }
 }
 

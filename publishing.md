@@ -22,7 +22,8 @@ such as `0.2.0`, not `v0.2.0`, matching the existing release tags.
 
 - Update the exact-version Swift Package Manager text (the literal text "with version" followed by the backticked version) in `README.md` to `$VERSION`. This is mandatory: `scripts/verify.sh` reads the release version from it.
 - Update the `Package.swift` example in `README.md` (`.upToNextMinor(from: "...")`) to the same version. `scripts/verify.sh` also fails without it.
-- If public APIs, behavior, setup, or examples changed, regenerate `API.md` with `scripts/generate-api.sh` and update the relevant README sections in the same PR.
+- If public APIs, behavior, setup, or examples changed, regenerate `API.md` with `scripts/generate-api.sh` and update `README.md` or the topic page in `docs/` in the same PR.
+- Remove the README sentences under Install about changes that are not released yet.
 - If the release contains breaking changes, update `MIGRATION.md` with steps from the previous
   published version.
 

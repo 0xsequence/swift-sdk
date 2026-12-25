@@ -53,17 +53,6 @@ private final class ProtectedDataTrigger: @unchecked Sendable {
 
 private let wallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-restored")
 
-private func credentialResponse(expiresAt: String) -> WaasAPI.GetCredential.Response {
-    WaasAPI.GetCredential.Response(
-        credential: WaasCredentialInfo(
-            credentialId: "0xmock-credential",
-            type: .direct,
-            expiresAt: expiresAt,
-            isCaller: true
-        )
-    )
-}
-
 private struct LockedLaunch {
     let fixture: MockWalletClientFixture
     let keychain: InMemoryKeychain
@@ -137,11 +126,6 @@ private func launch(
     )
 }
 
-/// The client's restored wallet without the retry a public `activeWallet` read makes.
-private func restoredWallet(_ client: WalletClient) -> Wallet? {
-    client.withSessionLock { client._activeWallet }
-}
-
 @Test @MainActor func TestLockedLaunchRestoresTheSameClientOnceProtectedDataIsAvailable() async throws {
     let launched = try launch { transport in
         try transport.enqueue(credentialResponse(expiresAt: "2099-01-01T00:00:00Z"), for: WaasAPI.GetCredential.urlPath)
@@ -149,7 +133,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     defer { launched.observation.cancel() }
 
     // Locked: nothing restored, nothing reported, and one wait registered.
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(launched.changes.withValue { $0.map(\.name) } == [])
     #expect(launched.trigger.immediateChecks == [true])
 
@@ -176,7 +160,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
 
     // A hint while still locked: the retry fails and waits again, without an immediate recheck.
     launched.trigger.fire()
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(launched.trigger.immediateChecks == [true, false])
     #expect(launched.trigger.pendingCount == 1)
 
@@ -186,9 +170,14 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     launched.trigger.fire()
     launched.fixture.client.retryDeferredRestore()
 
-    #expect(restoredWallet(launched.fixture.client)?.id == wallet.id)
+    #expect(launched.fixture.client.walletId == wallet.id)
+    let credentialReads = { launched.fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) }
+    for _ in 0..<40 where credentialReads() == 0 {
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    // Any further read the extra hints started would have been sent by now.
     try await Task.sleep(nanoseconds: 100_000_000)
-    #expect(launched.fixture.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 1)
+    #expect(credentialReads() == 1)
 }
 
 @Test @MainActor func TestReadingTheSessionRetriesADeferredRestore() async throws {
@@ -216,21 +205,28 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     #expect(launched.trigger.pendingCount == 0)
     launched.trigger.fire()
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(try launched.storedRecord == nil)
 }
 
 @Test @MainActor func TestDeferredRestoreDoesNotRunAfterTheSessionChanged() async throws {
-    // A sign-out or sign-in between the trigger's claim and the restore bumps the revision first.
+    // A sign-out or sign-in between the trigger's claim and the restore replaces the session first.
     let launched = try launch()
     defer { launched.observation.cancel() }
     launched.unlock()
-    let staleRevision = launched.fixture.client.withSessionLock { launched.fixture.client._sessionRevision }
-    launched.fixture.client.withSessionLock { launched.fixture.client._sessionRevision += 1 }
+    let deferredFor = launched.fixture.client.current
+    let record = try #require(try launched.storedRecord)
+    try launched.fixture.client.signOut()
+    // A record is there again, as after another sign-in.
+    try launched.keychain.set(record.jsonString(), forKey: Constants.credentialsStorageKey(
+        environment: launched.fixture.environment,
+        scope: launched.fixture.projectId
+    ))
+    launched.signer.resetClearCallCount()
 
-    launched.fixture.client.restoreStoredWalletSession(expectedRevision: staleRevision)
+    launched.fixture.client.restoreStoredWalletSession(expected: deferredFor)
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(try launched.storedRecord != nil)
     #expect(launched.signer.clearCallCount == 0)
 }
@@ -239,7 +235,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     let launched = try launch(lockRecord: false, lockKey: false, storeSession: false)
     defer { launched.observation.cancel() }
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(launched.trigger.immediateChecks.isEmpty)
 }
 
@@ -256,7 +252,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     }
     defer { launched.observation.cancel() }
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(launched.changes.withValue { $0.map(\.name) } == [])
     #expect(launched.signer.clearCallCount == 0)
     #expect(try launched.storedRecord != nil)
@@ -264,7 +260,7 @@ private func restoredWallet(_ client: WalletClient) -> Wallet? {
     launched.unlock()
     launched.trigger.fire()
 
-    #expect(restoredWallet(launched.fixture.client)?.id == wallet.id)
+    #expect(launched.fixture.client.walletId == wallet.id)
     try await waitForSessionExpiry(launched.fixture.client, "2026-01-11T04:00:00.000Z")
     // Restored once readable, then the restore read moved its expiry; never expired.
     try await waitForChanges(launched, ["restored", "expiryUpdated"])
@@ -294,12 +290,86 @@ private func waitForSessionExpiry(_ client: WalletClient, _ expiresAt: String) a
     }
     defer { launched.observation.cancel() }
 
-    #expect(restoredWallet(launched.fixture.client) == nil)
+    #expect(launched.fixture.client.walletId.isEmpty)
     #expect(try launched.storedRecord != nil)
     #expect(launched.trigger.immediateChecks == [true])
 
     launched.unlock()
     launched.trigger.fire()
 
-    #expect(restoredWallet(launched.fixture.client)?.id == wallet.id)
+    #expect(launched.fixture.client.walletId == wallet.id)
+}
+
+@Test @MainActor func TestUnreadableGuestKeyWaitsAndKeepsTheRecord() throws {
+    let guestSigner = MockCredentialSigner()
+    guestSigner.replaceKey(credentialId: "0xguest-key")
+    let keychain = InMemoryKeychain()
+    let trigger = ProtectedDataTrigger()
+    let projectId = "proj_\(UUID().uuidString)"
+    let storageKey = Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
+    _ = try keychain.set(
+        StorableCredentials(
+            wallet: wallet,
+            signerCredentialId: "0xguest-key",
+            alg: guestSigner.alg,
+            expiresAt: "2099-01-01T00:00:00Z",
+            auth: .guest,
+            expiryBounds: testExpiryBounds,
+            signerSlot: .guest
+        ).jsonString(),
+        forKey: storageKey
+    )
+    guestSigner.isLocked = true
+
+    let fixture = makeMockWalletClient(
+        projectId: projectId,
+        keychain: keychain,
+        guestSigner: guestSigner,
+        runWhenProtectedDataAvailable: trigger.run
+    )
+
+    #expect(fixture.client.walletId.isEmpty)
+    #expect(try keychain.string(forKey: storageKey) != nil)
+    #expect(guestSigner.clearCallCount == 0)
+
+    guestSigner.isLocked = false
+    trigger.fire()
+
+    #expect(fixture.client.walletId == wallet.id)
+    #expect(fixture.client.session?.auth.isGuest == true)
+    #expect(fixture.client.current.signerSlot == .guest)
+}
+
+@Test func TestDeletingTheGuestAccountBeforeARestoreKeepsTheUpgradedSessionsKey() throws {
+    let guestSigner = MockCredentialSigner()
+    let keychain = InMemoryKeychain()
+    let trigger = ProtectedDataTrigger()
+    // The session of a guest upgraded to an account: the guest key signs it.
+    _ = try keychain.set(
+        StorableCredentials(
+            wallet: wallet,
+            signerCredentialId: try guestSigner.credentialId(),
+            alg: guestSigner.alg,
+            expiresAt: "2099-01-01T00:00:00Z",
+            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+            expiryBounds: testExpiryBounds,
+            signerSlot: .guest
+        ).jsonString(),
+        forKey: Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
+    )
+    guestSigner.isLocked = true
+    let fixture = makeMockWalletClient(
+        projectId: projectId,
+        keychain: keychain,
+        guestSigner: guestSigner,
+        runWhenProtectedDataAvailable: trigger.run
+    )
+    #expect(fixture.client.walletId.isEmpty)
+    guestSigner.isLocked = false
+
+    try fixture.client.deleteGuestAccount()
+    trigger.fire()
+
+    #expect(guestSigner.hasStoredCredential)
+    #expect(fixture.client.walletId == wallet.id)
 }

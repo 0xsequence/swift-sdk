@@ -280,11 +280,16 @@ public struct WalletCredential: Codable, Equatable, Sendable {
     /// session's copy in `OMSWalletSession.expiresAt`.
     public let expiresAt: String
     public let isCaller: Bool
+    /// The identity accountable for the entry: for a direct credential the identity that obtained
+    /// the binding, for a remote session the owner that authorized it. `nil` on older entries and in
+    /// sign-in results.
+    public let identity: OMSWalletIdentity?
 
-    public init(credentialId: String, expiresAt: String, isCaller: Bool) {
+    public init(credentialId: String, expiresAt: String, isCaller: Bool, identity: OMSWalletIdentity? = nil) {
         self.credentialId = credentialId
         self.expiresAt = expiresAt
         self.isCaller = isCaller
+        self.identity = identity
     }
 }
 
@@ -300,11 +305,6 @@ public struct RemoteCredentialMetadata: Codable, Equatable, Sendable {
         self.appLogoUrl = appLogoUrl
         self.custom = custom
     }
-}
-
-public enum SmartSessionGrant: Equatable, Sendable {
-    case nativeTransfer(to: String, limit: String)
-    case erc20Transfer(token: String, to: String? = nil, limit: String, cumulative: Bool? = nil)
 }
 
 public enum AccessGrantType: String, Codable, Equatable, Sendable {
@@ -370,7 +370,39 @@ public struct RemoteAccessSession: Equatable, Sendable {
 
 public struct SmartSessionGrantUsage: Equatable, Sendable {
     public let grant: SmartSessionGrant
+    /// The cumulative amount used, for a grant with a cumulative limit or constraint.
     public let used: String?
+    /// Signatures made under a `typedDataSign` grant.
+    public let uses: UInt32?
+    /// The current window of a `typedDataSign` grant with one.
+    public let window: SmartSessionWindowUsage?
+
+    public init(
+        grant: SmartSessionGrant,
+        used: String? = nil,
+        uses: UInt32? = nil,
+        window: SmartSessionWindowUsage? = nil
+    ) {
+        self.grant = grant
+        self.used = used
+        self.uses = uses
+        self.window = window
+    }
+}
+
+/// Usage of a `typedDataSign` grant's current window.
+public struct SmartSessionWindowUsage: Equatable, Sendable {
+    /// The window's index, counted from the grant's `window.start`.
+    public let index: UInt64
+    public let uses: UInt32
+    /// The cumulative amount used in this window, for a grant with a cumulative field constraint.
+    public let used: String?
+
+    public init(index: UInt64, uses: UInt32, used: String? = nil) {
+        self.index = index
+        self.uses = uses
+        self.used = used
+    }
 }
 
 public struct TransactionStatusResponse: Codable, Equatable, Sendable {

@@ -15,9 +15,28 @@ public final class OMSWallet: Sendable {
     /// so instances cannot drift apart. A publishable key with another key ID for the same project
     /// (a rotated key) keeps that session and is used for later requests. Another project or
     /// environment is a separate session.
-    public convenience init(publishableKey: String) throws
+    public convenience init(publishableKey: String, attestationPolicy: OMSWalletAttestationPolicy = .pinned) throws
 }
 ```
+
+### `OMSWalletAttestationPolicy`
+
+```swift
+public enum OMSWalletAttestationPolicy: String, Sendable, CaseIterable {
+    /// The PCR0 must be one of the measurements this SDK version ships. The default.
+    case pinned
+    /// Enough of the trusted third parties whose keys this SDK version ships must have signed the
+    /// PCR0 for a release; the PCR0 need not be pinned. The wallet service sends the signatures in
+    /// the `X-Attestation-Endorsement` response header.
+    case council
+    /// Each of `pinned` and `council`.
+    case both
+    public init?(rawValue: String)
+}
+```
+
+What must accept the enclave measurement (PCR0) of an attested wallet service response, during
+sign-in, account linking, guest sign-in and wallet import.
 
 ### `WalletClient`
 
@@ -30,7 +49,7 @@ public final class WalletClient: @unchecked Sendable
 ### `WalletClient.activeWallet`
 
 ```swift
-public internal(set) var activeWallet: Wallet? { get set }
+public var activeWallet: Wallet? { get }
 ```
 
 The active wallet, or `nil` until auth completes or a session is restored, while a manual
@@ -113,8 +132,10 @@ Starts OIDC authorization-code redirect authentication.
 public func startOIDCRedirectAuth(provider: OMSRelayOIDCProvider, omsRelayReturnURI: String, walletType: WalletType = WalletType.ethereum, walletSelection: WalletSelectionBehavior? = nil, sessionLifetimeSeconds: UInt32? = nil, loginHint: String? = nil) async throws -> StartOIDCRedirectAuthResult
 ```
 
-Starts OIDC authorization-code redirect authentication through the built-in
-OMS relay for the fixed Google and Apple provider values.
+Starts OIDC authorization-code redirect authentication through the built-in OMS relay for
+the fixed Google and Apple provider values. Open the returned `authorizationURL`, then pass
+the callback URL to `handleOIDCRedirectCallback(_:)`. Throws as the custom-provider overload
+does.
 
 ### `WalletClient.handleOIDCRedirectCallback(_:walletSelection:sessionLifetimeSeconds:)`
 
@@ -123,6 +144,98 @@ public func handleOIDCRedirectCallback(_ callbackURL: String?, walletSelection: 
 ```
 
 Safely handles an incoming OIDC authorization-code redirect callback.
+
+### `WalletClient.signInAsGuest(walletType:)`
+
+```swift
+@discardableResult public func signInAsGuest(walletType: WalletType = WalletType.ethereum) async throws -> WalletActivationResult
+```
+
+Signs in as a guest with a key kept on this device, without an email or OIDC account.
+
+### `WalletClient.deleteGuestAccount()`
+
+```swift
+public func deleteGuestAccount() throws
+```
+
+Discards the guest account on this device: signs out a guest session or cancels a guest
+sign-in in progress, then deletes the guest key and the guest's saved wallet IDs. The guest
+wallet cannot be reached again afterwards, unless an account was linked to it. A session
+upgraded from a guest is kept: its key goes when that session ends.
+
+### `WalletClient.listAccounts()`
+
+```swift
+public func listAccounts() async throws -> [LinkedAccount]
+```
+
+The identities linked to the active wallet. Every linked identity has full owner rights on
+it.
+
+### `WalletClient.startEmailLink(email:)`
+
+```swift
+public func startEmailLink(email: String) async throws
+```
+
+Sends a one-time code to `email` to link it to the active wallet. Pass the code to
+`completeEmailLink(code:)`.
+
+### `WalletClient.completeEmailLink(code:)`
+
+```swift
+public func completeEmailLink(code: String) async throws
+```
+
+Links the email `startEmailLink(email:)` sent the code to.
+
+### `WalletClient.linkOidcIdToken(idToken:issuer:audience:provider:providerLabel:)`
+
+```swift
+public func linkOidcIdToken(idToken: String, issuer: String, audience: String, provider: String? = nil, providerLabel: String? = nil) async throws
+```
+
+Links the identity of an app-provided OIDC ID token to the active wallet.
+
+### `WalletClient.startOIDCRedirectLink(provider:loginHint:authorizeParams:)`
+
+```swift
+public func startOIDCRedirectLink(provider: CustomOIDCProviderConfiguration, loginHint: String? = nil, authorizeParams: [String : String] = [:]) async throws -> StartOIDCRedirectAuthResult
+```
+
+Starts a redirect that links the provider account to the active wallet. Open the returned
+URL, then pass the callback URL to `handleOIDCRedirectLinkCallback(_:)`;
+`handleOIDCRedirectCallback(_:walletSelection:sessionLifetimeSeconds:)` ignores it.
+
+### `WalletClient.startOIDCRedirectLink(provider:omsRelayReturnURI:loginHint:)`
+
+```swift
+public func startOIDCRedirectLink(provider: OMSRelayOIDCProvider, omsRelayReturnURI: String, loginHint: String? = nil) async throws -> StartOIDCRedirectAuthResult
+```
+
+Starts a redirect that links a Google or Apple account to the active wallet through the
+built-in OMS relay. Finish it with `handleOIDCRedirectLinkCallback(_:)`.
+
+### `WalletClient.handleOIDCRedirectLinkCallback(_:)`
+
+```swift
+@discardableResult public func handleOIDCRedirectLinkCallback(_ callbackURL: String?) async throws -> Bool
+```
+
+Completes a redirect `startOIDCRedirectLink` started. Returns `false`, doing nothing, when
+the URL is not that redirect's callback; safe to call for every incoming link.
+
+### `WalletClient.unlinkAccount(identity:)`
+
+```swift
+public func unlinkAccount(identity: OMSWalletIdentity) async throws
+```
+
+Removes an identity's access to the active wallet. The signed-in identity cannot unlink
+itself, and a guest cannot unlink anyone. Sign-ins of that identity already under way keep
+their access until they end; revoke them with `listAccess()` and
+`revokeAccess(credentialId:sessionId:)`.
 
 ### `WalletClient.listWallets()`
 
@@ -138,8 +251,8 @@ Lists all wallets available to the authenticated credential.
 @discardableResult public func useWallet(walletId: String) async throws -> WalletActivationResult
 ```
 
-Activates an existing wallet by its WaaS wallet ID and persists the wallet and
-signer metadata to the keychain.
+Activates an existing wallet by its wallet ID and persists the wallet and signer metadata to
+the keychain.
 
 ### `WalletClient.createWallet(walletType:reference:)`
 
@@ -181,7 +294,8 @@ Fetches an attested recipient key for advanced wallet-import encryption flows.
 @discardableResult public func importEncryptedWallet(walletType: WalletType, keyMaterial: EncryptedWalletImportKeyMaterial, reference: String? = nil) async throws -> WalletActivationResult
 ```
 
-Imports and activates key material encrypted by the caller for an attested WaaS recipient key.
+Imports and activates key material encrypted by the caller for an attested wallet service
+recipient key.
 
 ### `WalletClient.getIdToken(ttlSeconds:customClaims:)`
 
@@ -205,8 +319,8 @@ public func authorizeRemoteAccess(credentialId: String, network: Network, grants
 
 Authorizes owner-approved EVM smart-session grants for a remote credential. Omit `sessionId`
 to create a session; pass an existing session ID to replace that session's grants and
-requested expiry without changing its signer. WaaS caps the effective expiry at the remote
-credential's expiry.
+requested expiry without changing its signer. The wallet service caps the effective expiry
+at the remote credential's expiry.
 
 ### `WalletClient.listAccess(pageSize:type:)`
 
@@ -214,7 +328,7 @@ credential's expiry.
 public func listAccess(pageSize: UInt32? = nil, type: AccessGrantType? = nil) async throws -> [AccessGrant]
 ```
 
-Returns all wallet access grants, following WaaS cursors automatically.
+Returns all wallet access grants, following the service's cursors automatically.
 
 ### `WalletClient.listAccessPage(pageSize:cursor:type:)`
 
@@ -230,7 +344,9 @@ Returns one credential-access page for this wallet.
 public func listAccessPages(pageSize: UInt32? = nil, type: AccessGrantType? = nil) -> ListAccessPages
 ```
 
-Returns credential-access pages for this wallet until WaaS stops returning a cursor.
+Returns credential-access pages for this wallet until the wallet service stops returning a
+cursor. All pages are of the wallet active at the first one; if another wallet is active by
+then, the next page throws `sessionMissing`.
 
 ### `WalletClient.getRemoteAccessSession(sessionId:)`
 
@@ -376,6 +492,13 @@ public enum WalletImportCipherSuite: String, CaseIterable, Sendable {
     case x25519Sha256ChaCha20Poly1305 = "x25519-sha256-chacha20poly1305"
     case p256Sha256Aes256Gcm = "p256-sha256-aes256gcm"
     case p256Sha256ChaCha20Poly1305 = "p256-sha256-chacha20poly1305"
+    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, AES-256-GCM: post-quantum. Requires wallet
+    /// service v1.3.0. `importWallet(privateKey:reference:)` uses it on iOS 26 and macOS 26 or
+    /// later.
+    case mlkem768X25519Sha256Aes256Gcm = "mlkem768-x25519-sha256-aes256gcm"
+    /// HPKE X-Wing (ML-KEM-768 + X25519), HKDF-SHA256, ChaCha20-Poly1305. Requires wallet service
+    /// v1.3.0.
+    case mlkem768X25519Sha256ChaCha20Poly1305 = "mlkem768-x25519-sha256-chacha20poly1305"
     public init?(rawValue: String)
 }
 ```
@@ -411,6 +534,9 @@ public struct WalletImportRecipientKey: Equatable, Sendable {
 }
 ```
 
+The key to seal an imported private key to, with HPKE base mode and empty info and aad.
+`publicKey` is base64: SPKI DER for P-256, the raw key for X-Wing.
+
 ### `EncryptedWalletImportKeyMaterial`
 
 ```swift
@@ -433,7 +559,11 @@ public struct WalletCredential: Codable, Equatable, Sendable {
     /// session's copy in `OMSWalletSession.expiresAt`.
     public let expiresAt: String
     public let isCaller: Bool
-    public init(credentialId: String, expiresAt: String, isCaller: Bool)
+    /// The identity accountable for the entry: for a direct credential the identity that obtained
+    /// the binding, for a remote session the owner that authorized it. `nil` on older entries and in
+    /// sign-in results.
+    public let identity: OMSWalletIdentity?
+    public init(credentialId: String, expiresAt: String, isCaller: Bool, identity: OMSWalletIdentity? = nil)
     public init(from decoder: any Decoder) throws
 }
 ```
@@ -455,10 +585,126 @@ public struct RemoteCredentialMetadata: Codable, Equatable, Sendable {
 
 ```swift
 public enum SmartSessionGrant: Equatable, Sendable {
-    case nativeTransfer(to: String, limit: String)
+    /// Native token transfers up to `limit` (base units, decimal), shared by every recipient in
+    /// `to`. `nil` allows any recipient. Sessions read back always carry a list or `nil`.
+    case nativeTransfer(to: [String]?, limit: String)
     case erc20Transfer(token: String, to: String? = nil, limit: String, cumulative: Bool? = nil)
+    /// Calls to the method `signature` (an ABI signature such as
+    /// `transfer(address to,uint256 amount)`) on contract `to`, with optional parameter constraints.
+    case contractCall(to: String, signature: String, params: [ContractCallParamConstraint]? = nil)
+    /// EIP-712 signatures of `primaryType` messages under a pinned domain.
+    case typedDataSign(TypedDataSignGrant)
+    /// A grant kind this SDK version does not know, read from the wallet service. It cannot be
+    /// passed to `authorizeRemoteAccess`.
+    case unknown(kind: String)
+    /// Native token transfers to one recipient.
+    public static func nativeTransfer(to recipient: String, limit: String) -> SmartSessionGrant
 }
 ```
+
+A permission an owner grants a remote credential's smart session. The wallet service enforces
+each grant; the SDK checks only the shape of what it sends.
+
+### `SmartSessionRuleOperation`
+
+```swift
+public enum SmartSessionRuleOperation: Equatable, Hashable, Sendable {
+    case equal
+    case notEqual
+    case gte
+    case lte
+    case unknown(String)
+    public var wireValue: String { get }
+    public init(wireValue: String)
+}
+```
+
+How a constraint compares a value with the one it pins.
+
+### `ContractCallParamConstraint`
+
+```swift
+public struct ContractCallParamConstraint: Equatable, Sendable {
+    /// The parameter's name in the grant's `signature`.
+    public let name: String
+    /// Its ABI type: `address`, `bool`, `bytes32` or `uintN`.
+    public let type: String
+    public let operation: SmartSessionRuleOperation
+    /// Decimal for `uintN`, `0x` hex for `address` and `bytes32`, `true` or `false` for `bool`.
+    public let value: String
+    /// Sums the parameter over the session's calls instead of checking each call; `lte` only.
+    public let cumulative: Bool?
+    public init(name: String, type: String, operation: SmartSessionRuleOperation, value: String, cumulative: Bool? = nil)
+}
+```
+
+A constraint on one ABI parameter of a `contractCall` grant.
+
+### `TypedDataSignGrant`
+
+```swift
+public struct TypedDataSignGrant: Equatable, Sendable {
+    public let domain: TypedDataDomainPin
+    /// The EIP-712 `types` object, without `EIP712Domain`.
+    public let types: JSONValue
+    public let primaryType: String
+    public let fields: [TypedDataFieldConstraint]?
+    /// Lifetime signature count.
+    public let maxUses: UInt32?
+    public let window: SmartSessionUsageWindow?
+    public init(domain: TypedDataDomainPin, types: JSONValue, primaryType: String, fields: [TypedDataFieldConstraint]? = nil, maxUses: UInt32? = nil, window: SmartSessionUsageWindow? = nil)
+}
+```
+
+The terms of a `typedDataSign` grant.
+
+### `TypedDataDomainPin`
+
+```swift
+public struct TypedDataDomainPin: Equatable, Sendable {
+    public let name: String?
+    public let version: String?
+    public let chainId: UInt64
+    public let verifyingContract: String?
+    /// 32 bytes as `0x` hex.
+    public let salt: String?
+    public init(name: String? = nil, version: String? = nil, chainId: UInt64, verifyingContract: String? = nil, salt: String? = nil)
+}
+```
+
+The EIP-712 domain a `typedDataSign` grant pins. A `nil` field means the domain has no such
+field; it is not a wildcard.
+
+### `TypedDataFieldConstraint`
+
+```swift
+public struct TypedDataFieldConstraint: Equatable, Sendable {
+    /// Dotted path into the message.
+    public let path: String
+    public let operation: SmartSessionRuleOperation
+    public let value: String
+    /// Sums the field over the grant's signatures (per window, with one); `lte` only.
+    public let cumulative: Bool?
+    public init(path: String, operation: SmartSessionRuleOperation, value: String, cumulative: Bool? = nil)
+}
+```
+
+A constraint on one field of an EIP-712 message signed under a `typedDataSign` grant.
+
+### `SmartSessionUsageWindow`
+
+```swift
+public struct SmartSessionUsageWindow: Equatable, Sendable {
+    /// The first window's start (ISO-8601), which is also the earliest signing time.
+    public let start: String
+    /// Seconds.
+    public let duration: UInt32
+    public let maxUses: UInt32
+    public init(start: String, duration: UInt32, maxUses: UInt32)
+}
+```
+
+Anchored windows of `duration` seconds from `start`, each allowing `maxUses` signatures.
 
 ### `AccessGrantType`
 
@@ -530,9 +776,64 @@ public struct RemoteAccessSession: Equatable, Sendable {
 ```swift
 public struct SmartSessionGrantUsage: Equatable, Sendable {
     public let grant: SmartSessionGrant
+    /// The cumulative amount used, for a grant with a cumulative limit or constraint.
     public let used: String?
+    /// Signatures made under a `typedDataSign` grant.
+    public let uses: UInt32?
+    /// The current window of a `typedDataSign` grant with one.
+    public let window: SmartSessionWindowUsage?
+    public init(grant: SmartSessionGrant, used: String? = nil, uses: UInt32? = nil, window: SmartSessionWindowUsage? = nil)
 }
 ```
+
+### `SmartSessionWindowUsage`
+
+```swift
+public struct SmartSessionWindowUsage: Equatable, Sendable {
+    /// The window's index, counted from the grant's `window.start`.
+    public let index: UInt64
+    public let uses: UInt32
+    /// The cumulative amount used in this window, for a grant with a cumulative field constraint.
+    public let used: String?
+    public init(index: UInt64, uses: UInt32, used: String? = nil)
+}
+```
+
+Usage of a `typedDataSign` grant's current window.
+
+### `LinkedAccount`
+
+```swift
+public struct LinkedAccount: Equatable, Sendable {
+    public let identity: OMSWalletIdentity
+    public let walletId: String
+    public let email: String?
+    /// When the identity was linked (ISO-8601); the wallet service reports the zero time for
+    /// accounts older than the field.
+    public let linkedAt: String
+    /// Whether this is the signed-in identity.
+    public let isCaller: Bool
+    public init(identity: OMSWalletIdentity, walletId: String, email: String? = nil, linkedAt: String, isCaller: Bool)
+}
+```
+
+An identity linked to a wallet. Every linked identity has full owner rights on it.
+
+### `OMSWalletIdentity`
+
+```swift
+public struct OMSWalletIdentity: Codable, Equatable, Hashable, Sendable {
+    /// `email`, `oidc`, `oauth2`, `device`, or another type a newer wallet service reports.
+    public let type: String
+    /// The issuer of an `oidc` or `oauth2` identity.
+    public let issuer: String?
+    public let subject: String
+    public init(type: String, issuer: String? = nil, subject: String)
+    public init(from decoder: any Decoder) throws
+}
+```
+
+An identity OMS Wallet authenticates: an email, an OIDC or OAuth 2.0 subject, or a device key.
 
 ### `CustomOIDCProviderConfiguration`
 
@@ -547,11 +848,35 @@ public struct CustomOIDCProviderConfiguration: Sendable {
     public let providerRedirectURI: String
     public let authorizeParams: [String : String]
     public let authMode: OIDCAuthMode
-    public init(issuer: String, clientID: String, authorizationURL: String, providerRedirectURI: String, provider: String? = nil, providerLabel: String? = nil, scopes: [String] = [], authorizeParams: [String : String] = [:], authMode: OIDCAuthMode = .authCodePKCE)
+    /// `.oauth2` for a provider that issues no ID token, such as X: the wallet service reads the
+    /// identity from the provider's user endpoint.
+    public let providerType: OAuthProviderType
+    public init(issuer: String, clientID: String, authorizationURL: String, providerRedirectURI: String, provider: String? = nil, providerLabel: String? = nil, scopes: [String] = [], authorizeParams: [String : String] = [:], authMode: OIDCAuthMode = .authCodePKCE, providerType: OAuthProviderType = .oidc)
+    /// The issuer the wallet service reports for X identities.
+    public static let xIssuer: String
+    /// Sign in with X through your own X app. Register `providerRedirectURI` as the app's callback
+    /// URL, and configure the app's client ID and secret for the project. X expires the
+    /// authorization code 30 seconds after the redirect, so handle the callback as soon as it
+    /// arrives. X reports an email only for accounts with a confirmed one.
+    public static func x(clientID: String, providerRedirectURI: String) -> CustomOIDCProviderConfiguration
 }
 ```
 
 A caller-owned OIDC provider configuration for authorization-code redirect auth.
+
+### `OAuthProviderType`
+
+```swift
+public enum OAuthProviderType: String, Codable, Equatable, Sendable {
+    case oidc
+    /// A provider that issues no ID token, such as X.
+    case oauth2
+    public init?(rawValue: String)
+}
+```
+
+How OMS Wallet verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user
+endpoint.
 
 ### `OIDCAuthMode`
 
@@ -630,7 +955,13 @@ exactly when `WalletClient.activeWallet` is.
 public enum OMSWalletSessionAuth: Codable, Equatable, Sendable {
     case email(OMSWalletEmailSessionAuth)
     case oidc(OMSWalletOidcSessionAuth)
+    /// An OAuth 2.0 provider without ID tokens, such as X.
+    case oauth2(OMSWalletOAuth2SessionAuth)
+    /// A guest session from `signInAsGuest`, owned by this device's guest key.
+    case guest
     public var email: String? { get }
+    /// Whether this is a guest session.
+    public var isGuest: Bool { get }
     public init(from decoder: Decoder) throws
     public func encode(to encoder: Encoder) throws
 }
@@ -671,6 +1002,24 @@ public enum OMSWalletOidcSessionAuthFlow: String, Codable, Equatable, Sendable {
     public init?(rawValue: String)
 }
 ```
+
+### `OMSWalletOAuth2SessionAuth`
+
+```swift
+public struct OMSWalletOAuth2SessionAuth: Codable, Equatable, Sendable {
+    public let issuer: String
+    public let provider: String?
+    public let providerLabel: String?
+    public let email: String?
+    public init(issuer: String, provider: String? = nil, providerLabel: String? = nil, email: String? = nil)
+    public init(from decoder: Decoder) throws
+    public func encode(to encoder: Encoder) throws
+}
+```
+
+A session signed in through an OAuth 2.0 provider that issues no ID token, such as X. The wallet
+service reads the identity from the provider's user endpoint; the email is present only when the
+provider reports a confirmed one.
 
 ### `OMSWalletSessionChangeEvent`
 
@@ -760,6 +1109,8 @@ public func signSolanaMessage(message: String) async throws -> String
 public func signTypedData(network: Network, typedData: JSONValue) async throws -> String
 ```
 
+Signs EIP-712 typed data.
+
 ### `WalletClient.signTronMessage(message:)`
 
 ```swift
@@ -802,41 +1153,57 @@ public func isValidTronMessageSignature(walletAddress: String? = nil, message: S
 public func isValidTronTypedDataSignature(walletAddress: String? = nil, typedData: JSONValue, signature: String) async throws -> Bool
 ```
 
-### `WalletClient.sendTransaction(network:to:value:selectFeeOption:mode:waitForStatus:statusPolling:)`
+### `WalletClient.sendTransaction(network:to:value:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func sendTransaction(network: Network, to: String, value: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func sendTransaction(network: Network, to: String, value: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
-### `WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:)`
+Sends native token from the active Ethereum wallet. While the status is pending, follow up
+with `getTransactionStatus(txnId:)`.
+
+### `WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func sendTransaction(network: Network, request: SendTransactionRequest, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func sendTransaction(network: Network, request: SendTransactionRequest, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
-### `WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:)`
+Sends a transaction with calldata from the active Ethereum wallet. While the status is
+pending, follow up with `getTransactionStatus(txnId:)`.
+
+### `WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func sendSolanaTransfer(network: SolanaNetwork, asset: String, to: String, amount: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func sendSolanaTransfer(network: SolanaNetwork, asset: String, to: String, amount: String, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
-### `WalletClient.sendTronTransaction(network:to:value:data:selectFeeOption:waitForStatus:statusPolling:)`
+Sends SOL or an SPL token from the active Solana wallet. While the status is pending, follow
+up with `getTransactionStatus(txnId:)`.
+
+### `WalletClient.sendTronTransaction(network:to:value:data:maxBurn:selectFeeOption:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func sendTronTransaction(network: TronNetwork, to: String, value: String = "0", data: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func sendTronTransaction(network: TronNetwork, to: String, value: String = "0", data: String? = nil, maxBurn: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
-### `WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:)`
+Sends TRX or calls a Tron contract with raw `data`.
+
+### `WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func callContract(network: Network, contractAddress: String, method: String, args: [AbiArg]? = nil, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func callContract(network: Network, contractAddress: String, method: String, args: [AbiArg]? = nil, selectFeeOption: FeeOptionSelector? = nil, mode: TransactionMode = .relayer, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
 
-### `WalletClient.callTronContract(network:contractAddress:method:args:selectFeeOption:waitForStatus:statusPolling:)`
+Calls a contract method from the active Ethereum wallet. While the status is pending, follow
+up with `getTransactionStatus(txnId:)`.
+
+### `WalletClient.callTronContract(network:contractAddress:method:args:maxBurn:selectFeeOption:waitForStatus:statusPolling:onPrepared:)`
 
 ```swift
-public func callTronContract(network: TronNetwork, contractAddress: String, method: String, args: [AbiArg]? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions()) async throws -> SendTransactionResponse
+public func callTronContract(network: TronNetwork, contractAddress: String, method: String, args: [AbiArg]? = nil, maxBurn: String? = nil, selectFeeOption: FeeOptionSelector? = nil, waitForStatus: Bool = true, statusPolling: TransactionStatusPollingOptions = TransactionStatusPollingOptions(), onPrepared: (@Sendable (_ txnId: String) async throws -> Void)? = nil) async throws -> SendTransactionResponse
 ```
+
+Calls a Tron contract method. `maxBurn` caps the TRX burned, as for `sendTronTransaction`.
 
 ### `WalletClient.getTransactionStatus(txnId:)`
 
@@ -940,7 +1307,7 @@ public enum TransactionStatusResolution: String, Codable, Sendable, Equatable {
 ```swift
 public struct FeeOptionSelector: Sendable {
     /// Sponsored transactions pass an empty array. Returning `nil` acknowledges the free fee;
-    /// throw to stop execution.
+    /// throw to stop execution: the call fails with `validationError`, or the `CancellationError`.
     public typealias Select = @Sendable (_ options: [FeeOptionWithBalance]) async throws -> FeeOptionSelection?
     public init(_ select: @escaping Select)
     public func callAsFunction(_ options: [FeeOptionWithBalance]) async throws -> FeeOptionSelection?
@@ -1030,17 +1397,27 @@ public final class IndexerClient: Sendable
 public func getBalances(_ params: GetBalancesParams) async throws -> BalancesResult
 ```
 
+Returns native and token balances of an EVM address. Check `errors` for networks that did
+not answer. Throws `OMSWalletError` with `httpError`, `requestFailed` or `invalidResponse`.
+An address that is not `0x` and 40 hex digits throws `validationError`.
+
 ### `IndexerClient.getTransactionHistory(_:)`
 
 ```swift
 public func getTransactionHistory(_ params: GetTransactionHistoryParams) async throws -> TransactionHistoryResult
 ```
 
+Returns the transaction history of an EVM address. Check `errors` for networks that did not
+answer. Throws as `getBalances(_:)` does.
+
 ### `IndexerClient.getSolanaBalances(_:)`
 
 ```swift
 public func getSolanaBalances(_ params: GetSolanaBalancesParams) async throws -> SolanaBalancesResult
 ```
+
+Returns SOL and SPL balances of a Solana address. Throws `OMSWalletError` with `httpError`,
+`requestFailed` or `invalidResponse`.
 
 ### `GetSolanaBalancesParams`
 
@@ -1181,6 +1558,9 @@ public enum SolanaTokenProgram: String, Codable, Sendable {
 public func getTronBalances(_ params: GetTronBalancesParams) async throws -> TronBalancesResult
 ```
 
+Returns TRX and TRC-20 balances of a Tron address. Throws `OMSWalletError` with `httpError`,
+`requestFailed` or `invalidResponse`.
+
 ### `GetTronBalancesParams`
 
 ```swift
@@ -1310,6 +1690,19 @@ public enum TronTokenStandard: String, Codable, Sendable {
 }
 ```
 
+### `IndexerNetworkError`
+
+```swift
+public struct IndexerNetworkError: Codable, Sendable {
+    public let chainId: Int64
+    public let reason: String
+    public init(chainId: Int64, reason: String)
+    public init(from decoder: any Decoder) throws
+}
+```
+
+A network that did not answer a balance or transaction history request.
+
 ### `GetBalancesParams`
 
 ```swift
@@ -1335,7 +1728,9 @@ public struct BalancesResult: Sendable {
     public let page: TokenBalancesPage?
     public let nativeBalances: [NativeTokenBalance]
     public let balances: [ContractTokenBalance]
-    public init(status: Int, page: TokenBalancesPage?, nativeBalances: [NativeTokenBalance], balances: [ContractTokenBalance])
+    /// Networks that failed to answer. Their balances are missing from this result, not zero.
+    public let errors: [IndexerNetworkError]
+    public init(status: Int, page: TokenBalancesPage?, nativeBalances: [NativeTokenBalance], balances: [ContractTokenBalance], errors: [IndexerNetworkError] = [])
 }
 ```
 
@@ -1353,8 +1748,7 @@ public struct NativeTokenBalance: Codable, Sendable {
     public let priceUSD: String?
     public let priceUpdatedAt: String?
     public init(accountAddress: String, name: String, symbol: String, balance: String, chainId: Int64, balanceUSD: String? = nil, priceUSD: String? = nil, priceUpdatedAt: String? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1378,8 +1772,7 @@ public struct ContractTokenBalance: Codable, Sendable {
     public let contractInfo: TokenContractInfo?
     public let tokenMetadata: TokenMetadata?
     public init(contractType: String, contractAddress: String, accountAddress: String, tokenId: String, balance: String, blockHash: String, blockNumber: Int64, chainId: Int64, balanceUSD: String? = nil, priceUSD: String? = nil, priceUpdatedAt: String? = nil, uniqueCollectibles: String? = nil, isSummary: Bool? = nil, contractInfo: TokenContractInfo? = nil, tokenMetadata: TokenMetadata? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1479,8 +1872,7 @@ public struct TokenMetadata: Codable, Sendable {
     public let queuedAt: String?
     public let lastFetched: String?
     public init(chainId: Int64? = nil, contractAddress: String? = nil, tokenId: String, source: String, name: String, description: String? = nil, image: String? = nil, video: String? = nil, audio: String? = nil, properties: [String : JSONValue]? = nil, attributes: [[String : JSONValue]], imageData: String? = nil, externalUrl: String? = nil, backgroundColor: String? = nil, animationUrl: String? = nil, decimals: Int? = nil, updatedAt: String? = nil, assets: [TokenMetadataAsset]? = nil, status: String, queuedAt: String? = nil, lastFetched: String? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1500,8 +1892,7 @@ public struct TokenMetadataAsset: Codable, Sendable {
     public let height: Int?
     public let updatedAt: String?
     public init(id: Int64? = nil, collectionId: Int64? = nil, tokenId: String? = nil, url: String? = nil, metadataField: String? = nil, name: String? = nil, filesize: Int64? = nil, mimeType: String? = nil, width: Int? = nil, height: Int? = nil, updatedAt: String? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1533,7 +1924,9 @@ public struct TransactionHistoryResult: Sendable {
     public let status: Int
     public let page: TokenBalancesPage?
     public let transactions: [Transaction]
-    public init(status: Int, page: TokenBalancesPage?, transactions: [Transaction])
+    /// Networks that failed to answer. Their transactions are missing from this result.
+    public let errors: [IndexerNetworkError]
+    public init(status: Int, page: TokenBalancesPage?, transactions: [Transaction], errors: [IndexerNetworkError] = [])
 }
 ```
 
@@ -1549,8 +1942,7 @@ public struct Transaction: Codable, Sendable {
     public let transfers: [TransactionTransfer]
     public let timestamp: String
     public init(txnHash: String, blockNumber: Int64, blockHash: String, chainId: Int64, metaTxnId: String? = nil, transfers: [TransactionTransfer] = [], timestamp: String)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1571,8 +1963,7 @@ public struct TransactionTransfer: Codable, Sendable {
     public let contractInfo: TokenContractInfo?
     public let tokenMetadata: [String : TokenMetadata]?
     public init(transferType: String, contractAddress: String, contractType: String, from: String, to: String, tokenIds: [String]? = nil, amounts: [String], logIndex: Int, amountsUSD: [String]? = nil, pricesUSD: [String]? = nil, contractInfo: TokenContractInfo? = nil, tokenMetadata: [String : TokenMetadata]? = nil)
-    public init(from decoder: Decoder) throws
-    public func encode(to encoder: Encoder) throws
+    public init(from decoder: any Decoder) throws
 }
 ```
 
@@ -1771,6 +2162,31 @@ public enum OMSWalletErrorCode: String, Sendable {
     case storageError = "OMS_STORAGE_ERROR"
     case attestationVerificationFailed = "OMS_ATTESTATION_VERIFICATION_FAILED"
     case walletAddressAlreadyImported = "OMS_WALLET_ADDRESS_ALREADY_IMPORTED"
+    /// `createWallet`, `claimWallet`, an import or `authorizeRemoteAccess` failed after the request
+    /// may have reached the wallet service, so the wallet or access may exist. Check with
+    /// `listWallets()` or `listAccess()` before trying again.
+    case walletOutcomeUnconfirmed = "OMS_WALLET_OUTCOME_UNCONFIRMED"
+    /// Linking or unlinking an account needs a sign-in less than 10 minutes old. Sign in again,
+    /// then retry.
+    case stepUpRequired = "OMS_STEP_UP_REQUIRED"
+    /// The project's guard co-signer refused the transaction or signature.
+    case guardRejected = "OMS_GUARD_REJECTED"
+    /// The project's guard co-signer could not be reached; nothing was signed or sent.
+    case guardUnavailable = "OMS_GUARD_UNAVAILABLE"
+    /// The wallet service answered that the guest's saved wallet is gone or no longer owned by this
+    /// device's guest key, for example after the guest was upgraded on another device. An account
+    /// may own the wallet already, so offer account sign-in first; `deleteGuestAccount()` starts a
+    /// new guest.
+    case guestWalletUnreachable = "OMS_GUEST_WALLET_UNREACHABLE"
+    /// No fee option was chosen for an unsponsored transaction, or `.firstAvailable` found none
+    /// covered by the wallet's balance. Nothing was sent.
+    case feeOptionNotSelected = "OMS_FEE_OPTION_NOT_SELECTED"
+    /// The emailed code is wrong. The pending sign-in or link stays: try the code again.
+    case codeIncorrect = "OMS_CODE_INCORRECT"
+    /// The emailed code expired or had too many attempts: send a new one.
+    case codeExpired = "OMS_CODE_EXPIRED"
+    /// The user cancelled at the sign-in provider.
+    case signInCancelled = "OMS_SIGN_IN_CANCELLED"
     public init?(rawValue: String)
 }
 ```
@@ -1796,6 +2212,15 @@ public enum OMSWalletOperation: String, Sendable {
     case walletImportEncryptedWallet = "wallet.importEncryptedWallet"
     case walletListWallets = "wallet.listWallets"
     case walletSignOut = "wallet.signOut"
+    case walletSignInAsGuest = "wallet.signInAsGuest"
+    case walletDeleteGuestAccount = "wallet.deleteGuestAccount"
+    case walletListAccounts = "wallet.listAccounts"
+    case walletStartEmailLink = "wallet.startEmailLink"
+    case walletCompleteEmailLink = "wallet.completeEmailLink"
+    case walletLinkOidcIdToken = "wallet.linkOidcIdToken"
+    case walletStartOIDCRedirectLink = "wallet.startOidcRedirectLink"
+    case walletHandleOIDCRedirectLinkCallback = "wallet.handleOidcRedirectLinkCallback"
+    case walletUnlinkAccount = "wallet.unlinkAccount"
     case walletListAccess = "wallet.listAccess"
     case walletListAccessPage = "wallet.listAccessPage"
     case walletListAccessPages = "wallet.listAccessPages"
@@ -1862,6 +2287,7 @@ public enum UnitConversionError: Error, Equatable {
     case invalidDecimals(Int)
     case invalidValue(String)
     case fractionalComponentExceedsDecimals(value: String, decimals: Int)
+    public var errorDescription: String? { get }
 }
 ```
 

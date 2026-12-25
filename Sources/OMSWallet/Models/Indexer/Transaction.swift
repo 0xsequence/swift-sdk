@@ -39,53 +39,6 @@ public struct TransactionTransfer: Codable, Sendable {
         self.contractInfo = contractInfo
         self.tokenMetadata = tokenMetadata
     }
-
-    enum CodingKeys: String, CodingKey {
-        case transferType
-        case contractAddress
-        case contractType
-        case from
-        case to
-        case tokenIds
-        case amounts
-        case logIndex
-        case amountsUSD
-        case pricesUSD
-        case contractInfo
-        case tokenMetadata
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.transferType = try container.decode(String.self, forKey: .transferType)
-        self.contractAddress = try container.decode(String.self, forKey: .contractAddress)
-        self.contractType = try container.decode(String.self, forKey: .contractType)
-        self.from = try container.decode(String.self, forKey: .from)
-        self.to = try container.decode(String.self, forKey: .to)
-        self.tokenIds = try container.decodeIfPresent([String].self, forKey: .tokenIds)
-        self.amounts = try container.decode([String].self, forKey: .amounts)
-        self.logIndex = try container.decode(Int.self, forKey: .logIndex)
-        self.amountsUSD = try container.decodeIfPresent([String].self, forKey: .amountsUSD)
-        self.pricesUSD = try container.decodeIfPresent([String].self, forKey: .pricesUSD)
-        self.contractInfo = try container.decodeIfPresent(TokenContractInfo.self, forKey: .contractInfo)
-        self.tokenMetadata = try container.decodeIfPresent([String: TokenMetadata].self, forKey: .tokenMetadata)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(transferType, forKey: .transferType)
-        try container.encode(contractAddress, forKey: .contractAddress)
-        try container.encode(contractType, forKey: .contractType)
-        try container.encode(from, forKey: .from)
-        try container.encode(to, forKey: .to)
-        try container.encodeIfPresent(tokenIds, forKey: .tokenIds)
-        try container.encode(amounts, forKey: .amounts)
-        try container.encode(logIndex, forKey: .logIndex)
-        try container.encodeIfPresent(amountsUSD, forKey: .amountsUSD)
-        try container.encodeIfPresent(pricesUSD, forKey: .pricesUSD)
-        try container.encodeIfPresent(contractInfo, forKey: .contractInfo)
-        try container.encodeIfPresent(tokenMetadata, forKey: .tokenMetadata)
-    }
 }
 
 public struct Transaction: Codable, Sendable {
@@ -116,34 +69,8 @@ public struct Transaction: Codable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case txnHash
-        case blockNumber
-        case blockHash
-        case chainId
-        case metaTxnID
-        case transfers
-        case timestamp
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.txnHash = try container.decode(String.self, forKey: .txnHash)
-        self.blockNumber = try container.decode(Int64.self, forKey: .blockNumber)
-        self.blockHash = try container.decode(String.self, forKey: .blockHash)
-        self.chainId = try container.decode(Int64.self, forKey: .chainId)
-        self.metaTxnId = try container.decodeIfPresent(String.self, forKey: .metaTxnID)
-        self.transfers = try container.decode([TransactionTransfer].self, forKey: .transfers)
-        self.timestamp = try container.decode(String.self, forKey: .timestamp)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(txnHash, forKey: .txnHash)
-        try container.encode(blockNumber, forKey: .blockNumber)
-        try container.encode(blockHash, forKey: .blockHash)
-        try container.encode(chainId, forKey: .chainId)
-        try container.encodeIfPresent(metaTxnId, forKey: .metaTxnID)
-        try container.encode(transfers, forKey: .transfers)
-        try container.encode(timestamp, forKey: .timestamp)
+        case txnHash, blockNumber, blockHash, chainId
+        case metaTxnId = "metaTxnID"
+        case transfers, timestamp
     }
 }

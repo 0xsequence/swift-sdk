@@ -72,18 +72,9 @@ final class Keccak256 {
         }
     }
 
-    // MARK: - Public API
+    // MARK: - Hash
 
-    /// Computes the Keccak-256 hash of the input string.
-    /// Returns a `0x`-prefixed lowercase hex string (66 characters: `0x` plus 64 hex digits).
-    static func Keccak256(data: String) -> String {
-        let input = Array(data.utf8)
-        let hash = keccak256Bytes(input)
-        return "0x" + hash.map { String(format: "%02x", $0) }.joined()
-    }
-
-    // MARK: - Core Hash
-
+    /// The 32-byte Keccak-256 hash of `input`.
     internal static func keccak256Bytes(_ input: [UInt8]) -> [UInt8] {
         let rate = 136
         var st = [UInt64](repeating: 0, count: 25)

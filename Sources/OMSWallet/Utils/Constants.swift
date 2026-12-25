@@ -14,6 +14,20 @@ class Constants {
         "oms-wallet-credential-nonce-\(environmentScopedSuffix(environment: environment, scope: scope))"
     }
 
+    /// The guest key's tag and nonce, and the guest's wallet IDs: separate from the session key's,
+    /// so a normal sign-in or sign-out never deletes them.
+    static func guestCredentialApplicationTag(environment: OMSWalletEnvironment, scope: String) -> String {
+        "oms-wallet-guest-credential-\(environmentScopedSuffix(environment: environment, scope: scope))"
+    }
+
+    static func guestCredentialNonceStorageKey(environment: OMSWalletEnvironment, scope: String) -> String {
+        "oms-wallet-guest-credential-nonce-\(environmentScopedSuffix(environment: environment, scope: scope))"
+    }
+
+    static func guestStorageKey(environment: OMSWalletEnvironment, scope: String) -> String {
+        "oms-wallet-guest-\(environmentScopedSuffix(environment: environment, scope: scope))"
+    }
+
     static func oidcRedirectAuthStorageKey(environment: OMSWalletEnvironment, scope: String) -> String {
         "oms-wallet-oidc-redirect-auth-\(environmentScopedSuffix(environment: environment, scope: scope))"
     }
@@ -28,7 +42,7 @@ class Constants {
     private static func environmentScopedSuffix(environment: OMSWalletEnvironment, scope: String) -> String {
         let source = "\(normalizedWalletApiOrigin(environment.walletApiUrl))\u{0}\(scope)"
         let digest = SHA256.hash(data: Data(source.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return ByteUtils.bytesToHex(data: Array(digest))
     }
 
     private static func normalizedWalletApiOrigin(_ walletApiUrl: String) -> String {

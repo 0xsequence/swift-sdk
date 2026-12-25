@@ -331,7 +331,7 @@ private let staleNonceBody = Data(
                 session: URLSession(configuration: configuration)
             ),
             gate: SignedRequestGate(),
-            activeSessionRevision: { nil },
+            activeSession: { nil },
             onResponse: { _, _, _ in }
         )
     )
@@ -351,15 +351,9 @@ private let staleNonceBody = Data(
 @Test func TestStaleNonceExecuteIsResentAndCompletes() async throws {
     // WaaS rejects a stale nonce in its credential middleware, before the Execute handler runs.
     let fixture = makeMockWalletClient()
-    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-stale-nonce",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2099-01-01T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-stale-nonce"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueRawHTTPError(statusCode: 412, body: staleNonceBody, for: WaasAPI.Execute.urlPath)

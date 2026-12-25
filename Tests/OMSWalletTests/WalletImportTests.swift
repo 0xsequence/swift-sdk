@@ -92,7 +92,7 @@ import Testing
             now: now
         )
     }
-    expectAttestationFailure("freshness window") {
+    expectAttestationFailure("freshness window: it differs from the device clock by 360 seconds") {
         try verifySyntheticAttestation(
             timestamp: now.addingTimeInterval(-6 * 60),
             pcr0: trustedPcr0,
@@ -191,7 +191,10 @@ private func syntheticAttestationDocument(
     timestamp: Date,
     pcr0: Data,
     nonce: String,
-    userData: Data
+    userData: Data,
+    certificate: Data = Data([1]),
+    root: Data = Data([2]),
+    sign: (Data) throws -> Data = { _ in Data(repeating: 0, count: 96) }
 ) throws -> String {
     let protectedHeader = try AttestationCBOR.encode(.map([
         (.unsigned(1), .negative(34))
@@ -200,10 +203,16 @@ private func syntheticAttestationDocument(
         (.textString("digest"), .textString("SHA384")),
         (.textString("timestamp"), .unsigned(UInt64(timestamp.timeIntervalSince1970 * 1_000))),
         (.textString("pcrs"), .map([(.unsigned(0), .byteString(pcr0))])),
-        (.textString("certificate"), .byteString(Data([1]))),
-        (.textString("cabundle"), .array([.byteString(Data([2]))])),
+        (.textString("certificate"), .byteString(certificate)),
+        (.textString("cabundle"), .array([.byteString(root)])),
         (.textString("user_data"), .byteString(userData)),
         (.textString("nonce"), .byteString(Data(nonce.utf8)))
+    ]))
+    let signatureInput = try AttestationCBOR.encode(.array([
+        .textString("Signature1"),
+        .byteString(protectedHeader),
+        .byteString(Data()),
+        .byteString(payload)
     ]))
     let document = AttestationCBOR.Value.tagged(
         18,
@@ -211,10 +220,65 @@ private func syntheticAttestationDocument(
             .byteString(protectedHeader),
             .map([]),
             .byteString(payload),
-            .byteString(Data(repeating: 0, count: 96))
+            .byteString(try sign(signatureInput))
         ])
     )
     return try AttestationCBOR.encode(document).base64EncodedString()
+}
+
+@Test(arguments: [256, 384])
+func TestAttestationVerifierRequiresAP384LeafKey(leafBits: Int) throws {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let root = try #require(Data(base64Encoded: TestAttestationChain.root))
+    let pcr0 = Data(repeating: 0xaa, count: 48)
+    let document = try syntheticAttestationDocument(
+        timestamp: now,
+        pcr0: pcr0,
+        nonce: "test-nonce",
+        userData: attestationUserData("Sequence/1", "POST /v1/Waas/GetRecipientKey\n{}\n{}"),
+        certificate: try #require(Data(base64Encoded: leafBits == 256 ? TestAttestationChain.p256Leaf : TestAttestationChain.p384Leaf)),
+        root: root,
+        sign: { input in
+            // ES384 is 48 bytes each of r and s; a shorter key's are padded to the same length.
+            let key = try #require(Data(base64Encoded: leafBits == 256 ? TestAttestationChain.p256Key : TestAttestationChain.p384Key))
+            if leafBits == 384 {
+                return try P384.Signing.PrivateKey(derRepresentation: key).signature(for: input).rawRepresentation
+            }
+            let raw = try P256.Signing.PrivateKey(derRepresentation: key)
+                .signature(for: SHA384.hash(data: input)).rawRepresentation
+            let padding = Data(repeating: 0, count: 16)
+            return padding + raw.prefix(32) + padding + raw.suffix(32)
+        }
+    )
+    func verify() throws {
+        try AttestationVerifier.verify(
+            encodedDocument: document,
+            method: "POST",
+            path: "/v1/Waas/GetRecipientKey",
+            requestSignature: "",
+            requestBody: "{}",
+            responseBody: "{}",
+            nonce: "test-nonce",
+            trustedPcr0s: [String(repeating: "a", count: 96)],
+            rootSha256: SHA256.hash(data: root).map { String(format: "%02x", $0) }.joined(),
+            now: now
+        )
+    }
+
+    if leafBits == 384 {
+        try verify()
+    } else {
+        expectAttestationFailure("leaf key is not P-384") { try verify() }
+    }
+}
+
+/// A test certificate chain valid from 2026 to 2081, with one leaf per curve.
+private enum TestAttestationChain {
+    static let root = "MIIBwzCCAUmgAwIBAgIUCZhRwCxH97F2STgsUB/x65u9ZxcwCgYIKoZIzj0EAwMwIDEeMBwGA1UEAwwVVGVzdCBBdHRlc3RhdGlvbiBSb290MCAXDTI2MTIyMzEyNTAwMFoYDzIwODEwOTI1MTI1MDAwWjAgMR4wHAYDVQQDDBVUZXN0IEF0dGVzdGF0aW9uIFJvb3QwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQ2QevIg348joK1C+zYGl6yuV5OeN3Fn8jMkEqNt8oDtnP5C7dhc9yNgsjBncooSGFdbCIYNySF9tvtueZJla2M0Q/aBxl4FfCu2ifs6j5OQoqu3EABEg4qUGhTHWl8CFejQjBAMB0GA1UdDgQWBBSP4zdkoRhgFAjKIGVJbKnFxrCiJTAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAKBggqhkjOPQQDAwNoADBlAjEA1aOUysPqISlOBCApSY5xhH4Scg04A1IS+Fia++SUkpilFiEQq9oJHwAOSmbfnkRNAjAIwD6U2UlFOa1jcQPJKEjNm8jTm3ILNv7MOLaGOwcK42uZmN/QUYYSCpPkrxDy9DM="
+    static let p256Leaf = "MIIBcTCB+KADAgECAgIBADAKBggqhkjOPQQDAzAgMR4wHAYDVQQDDBVUZXN0IEF0dGVzdGF0aW9uIFJvb3QwIBcNMjYxMjIzMTI1MDAwWhgPMjA4MTA5MjUxMjUwMDBaMCYxJDAiBgNVBAMMG1Rlc3QgQXR0ZXN0YXRpb24gTGVhZiBQLTI1NjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCWAkohybeBLnTvHwumbjub1gLEjPGaNMo7k9f7aMRhYqugHk4yF2T7DaipWrD4GwyCsDKYoo+SfOX20YFUfJOyjGjAYMAkGA1UdEwQCMAAwCwYDVR0PBAQDAgeAMAoGCCqGSM49BAMDA2gAMGUCMANJiXOfqxrD7VLBzpg47TiEOA2lLFVx8N9jCfHgT93j7NbvnnKYzhry8RPuuOPnlQIxANv7rFtx6twBLcleMd8epR01PMq2S1R8LoYkw3gUI64LzM7NXY/W4PVaP7Ed5G8t1Q=="
+    static let p256Key = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgdBlpnuZL6T8N6BcjNu0C8tNsvdumia7RSA7rpWUqL7ahRANCAAQlgJKIcm3gS507x8Lpm47m9YCxIzxmjTKO5PX+2jEYWKroB5OMhdk+w2oqVqw+BsMgrAymKKPknzl9tGBVHyTs"
+    static let p384Leaf = "MIIBjzCCARWgAwIBAgICAYAwCgYIKoZIzj0EAwMwIDEeMBwGA1UEAwwVVGVzdCBBdHRlc3RhdGlvbiBSb290MCAXDTI2MTIyMzEyNTAwMFoYDzIwODEwOTI1MTI1MDAwWjAmMSQwIgYDVQQDDBtUZXN0IEF0dGVzdGF0aW9uIExlYWYgUC0zODQwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAR3hFtuYoBZ5URYlaOypzr1SgLoIgodklbUFJhR127banSEvgS3HtnIw/8hqSU/FcdHWMqLXDW8xWaOEGtFJxvjoWI0DhplLRB4SX4xvAXqyAwJr0NegpPYmOOTHCzZr7CjGjAYMAkGA1UdEwQCMAAwCwYDVR0PBAQDAgeAMAoGCCqGSM49BAMDA2gAMGUCMDcysfNpV9n4D0owBYXIS4/g3r8+5rj2WjRdSgukHsiMYhA/GGUg+pzFEeL++eiQaQIxANvqwU4/6V7WlSp3+9DaPPSO1Q5TnLp9YZ0o6fA7NrM5skF/bAYMlR23AjXTTifDEA=="
+    static let p384Key = "MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDC0Z/nbEQ5HCtXSjSdEnLmeKKyUsN7a9gP2f+1LthYMXbXrpwIb1yJxM1SUxn9lVAahZANiAAR3hFtuYoBZ5URYlaOypzr1SgLoIgodklbUFJhR127banSEvgS3HtnIw/8hqSU/FcdHWMqLXDW8xWaOEGtFJxvjoWI0DhplLRB4SX4xvAXqyAwJr0NegpPYmOOTHCzZr7A="
 }
 
 @Test func TestAttestationUserDataVersion2BindsTheRequestSignatureHeader() throws {
@@ -259,7 +323,7 @@ private func syntheticAttestationDocument(
     let signer = MockCredentialSigner()
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [Version1AttestationURLProtocol.self]
-    let transport = AttestedSignedWaasTransport(
+    let transport = SignedWaasTransport(
         publishableKey: "test-publishable-key",
         scope: "test-project-id",
         signer: signer,
@@ -279,16 +343,15 @@ private func syntheticAttestationDocument(
         #expect(error.operation == .walletStartEmailAuth)
         #expect(error.errorDescription?.contains("version 1 is older than this request requires") == true)
     }
-    #expect(fixture.client.pendingEmailAuth == nil)
-    #expect(fixture.client.verifier.isEmpty)
     #expect(fixture.transport.requestCount(for: WaasAPI.CompleteAuth.urlPath) == 0)
 }
 
-@Test func TestCompleteEmailAuthEndsTheAttemptWhenItsAttestationFails() async throws {
+@Test func TestWalletImportRejectsVersion1Attestation() async throws {
+    // WaaS v1.3.0 binds the signature header on every attested route, wallet import included.
     let signer = MockCredentialSigner()
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [Version1AttestationURLProtocol.self]
-    let transport = AttestedSignedWaasTransport(
+    let transport = SignedWaasTransport(
         publishableKey: "test-publishable-key",
         scope: "test-project-id",
         signer: signer,
@@ -297,14 +360,41 @@ private func syntheticAttestationDocument(
     )
     let fixture = makeMockWalletClient(
         signer: signer,
-        authClient: WaasClient(baseURL: "https://wallet-auth.test", transport: transport)
+        authClient: WaasClient(baseURL: "https://wallet-import.test", transport: transport)
     )
-    fixture.client.verifier = "verifier"
-    fixture.client.challenge = "challenge"
-    fixture.client.pendingEmailAuth = PendingEmailAuth(
-        email: "user@example.com",
-        sessionLifetimeSeconds: WalletClient.defaultSessionLifetimeSeconds
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+
+    do {
+        _ = try await fixture.client.getWalletImportRecipientKey(cipherSuite: .mlkem768X25519Sha256Aes256Gcm)
+        Issue.record("Expected wallet import to reject a version 1 attestation")
+    } catch let error as OMSWalletError {
+        #expect(error.code == .attestationVerificationFailed)
+        #expect(error.errorDescription?.contains("version 1 is older than this request requires") == true)
+    }
+}
+
+@Test func TestCompleteEmailAuthEndsTheAttemptWhenItsAttestationFails() async throws {
+    let signer = MockCredentialSigner()
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [Version1AttestationURLProtocol.self]
+    let transport = SignedWaasTransport(
+        publishableKey: "test-publishable-key",
+        scope: "test-project-id",
+        signer: signer,
+        trustedPcr0s: Set([Version1AttestationURLProtocol.pcr0.map { String(format: "%02x", $0) }.joined()]),
+        session: URLSession(configuration: configuration)
     )
+    // The sign-in starts as usual; only its completion is answered without a usable attestation.
+    let commits = MockWaasTransport()
+    try commits.enqueueCommit(verifier: "verifier", challenge: "challenge")
+    let fixture = makeMockWalletClient(
+        signer: signer,
+        authClient: WaasClient(
+            baseURL: "https://wallet-auth.test",
+            transport: RoutingTransport(paths: [WaasAPI.CompleteAuth.urlPath: transport], fallback: commits)
+        )
+    )
+    try await fixture.client.startEmailAuth(email: "user@example.com")
 
     do {
         try await fixture.client.completeEmailAuth(code: "123456")
@@ -313,14 +403,21 @@ private func syntheticAttestationDocument(
         #expect(error.code == .attestationVerificationFailed)
         #expect(error.operation == .walletCompleteEmailAuth)
     }
-    #expect(fixture.client.pendingEmailAuth == nil)
-    #expect(fixture.client.verifier.isEmpty)
 
     do {
         try await fixture.client.completeEmailAuth(code: "123456")
         Issue.record("Expected the ended attempt to require a new sign-in")
     } catch let error as OMSWalletError {
         #expect(error.code == .sessionMissing)
+    }
+}
+
+private struct RoutingTransport: WebRPCTransport {
+    let paths: [String: any WebRPCTransport]
+    let fallback: any WebRPCTransport
+
+    func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
+        try await (paths[path] ?? fallback).post(baseURL: baseURL, path: path, body: body, headers: headers)
     }
 }
 

@@ -6,136 +6,8 @@ enum WalletImportAttestationError {
     static let transportPrefix = "WaaS attestation verification failed: "
 }
 
-@available(macOS 12.0, iOS 15.0, *)
-struct AttestedSignedWaasTransport: WebRPCTransport, ReportsSendStart {
-    let session: URLSession
-    private let client: HttpClient
-    private let publishableKey: PublishableKeyHolder
-    private let scope: String
-    private let signer: any CredentialSigner
-    private let trustedPcr0s: Set<String>
-    private static let signInPaths: Set<String> = [WaasAPI.CommitVerifier.urlPath, WaasAPI.CompleteAuth.urlPath]
-
-    init(
-        publishableKey: String,
-        scope: String,
-        signer: any CredentialSigner,
-        trustedPcr0s: Set<String>,
-        session: URLSession = .shared
-    ) {
-        self.init(
-            publishableKey: PublishableKeyHolder(publishableKey),
-            scope: scope,
-            signer: signer,
-            trustedPcr0s: trustedPcr0s,
-            session: session
-        )
-    }
-
-    init(
-        publishableKey: PublishableKeyHolder,
-        scope: String,
-        signer: any CredentialSigner,
-        trustedPcr0s: Set<String>,
-        session: URLSession = .shared
-    ) {
-        self.publishableKey = publishableKey
-        self.scope = scope
-        self.signer = signer
-        self.trustedPcr0s = trustedPcr0s
-        self.session = session
-        self.client = HttpClient(session: session)
-    }
-
-    func post(baseURL: String, path: String, body: Data, headers: [String: String]) async throws -> WebRPCHTTPResponse {
-        do {
-            let endpoint = resolveEndpoint(path)
-            let payload = String(data: body, encoding: .utf8) ?? ""
-            let nonce = try randomNonce()
-            let authHeader: String
-            do {
-                authHeader = try await SignerWork.run { [self] in
-                    try buildAuthHeader(endpoint: endpoint, payload: payload)
-                }
-            } catch {
-                throw RequestNotSentError(underlying: error)
-            }
-            // As for `SignedWaasTransport`: a request whose deadline passed while it was signed is
-            // not sent.
-            try Task.checkCancellation()
-            guard SignedRequestAttempt.current?.markSending() ?? true else {
-                throw RequestNotSentError(underlying: CancellationError())
-            }
-            var requestHeaders = [
-                "Api-Key": publishableKey.current,
-                "OMS-Wallet-Signature": authHeader,
-                "X-Attestation-Nonce": nonce
-            ]
-            headers.forEach { requestHeaders[$0.key] = $0.value }
-            let response = try await client.postJson(
-                baseUrl: baseURL,
-                path: path,
-                body: payload,
-                headers: requestHeaders
-            )
-            guard let encodedDocument = response.headers["x-attestation-document"] else {
-                throw attestationError("WaaS response is missing its attestation document")
-            }
-            let attestedPath = path.hasPrefix("/") ? path : "/\(path)"
-            try AttestationVerifier.verify(
-                encodedDocument: encodedDocument,
-                method: "POST",
-                path: attestedPath,
-                requestSignature: authHeader,
-                requestBody: payload,
-                responseBody: String(data: response.body, encoding: .utf8) ?? "",
-                nonce: nonce,
-                trustedPcr0s: trustedPcr0s,
-                minimumUserDataVersion: Self.signInPaths.contains(attestedPath) ? 2 : 1
-            )
-            return WebRPCHTTPResponse(statusCode: response.statusCode, body: response.body)
-        } catch let error as OMSWalletError where error.code == .attestationVerificationFailed {
-            throw WebRPCTransportError(
-                message: WalletImportAttestationError.transportPrefix
-                    + (error.errorDescription ?? "WaaS attestation verification failed"),
-                underlyingDescription: error.errorDescription
-            )
-        }
-    }
-
-    private func buildAuthHeader(endpoint: String, payload: String) throws -> String {
-        let nonce = try signer.nextNonce()
-        let preimage = RequestUtils.buildWalletRequestPreimage(
-            endpoint: endpoint,
-            nonce: nonce,
-            scope: scope,
-            payload: payload
-        )
-        return try RequestUtils.buildWalletSignatureHeader(
-            alg: signer.alg,
-            scope: scope,
-            cred: signer.credentialId(),
-            nonce: nonce,
-            sig: signer.sign(preimage: preimage)
-        )
-    }
-
-    private func resolveEndpoint(_ path: String) -> String {
-        if path.hasPrefix(WaasAPI.basePath) { return String(path.dropFirst(WaasAPI.basePath.count)) }
-        return path.hasPrefix("/") ? path : "/\(path)"
-    }
-
-    private func randomNonce() throws -> String {
-        var bytes = [UInt8](repeating: 0, count: 18)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw attestationError("Unable to generate an attestation nonce")
-        }
-        return Data(bytes).base64EncodedString()
-    }
-}
-
 enum AttestationVerifier {
-    private static let rootSha256 = "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b"
+    static let awsNitroRootSha256 = "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b"
     private static let maxAge: TimeInterval = 5 * 60
 
     static func verify(
@@ -148,6 +20,10 @@ enum AttestationVerifier {
         nonce: String,
         trustedPcr0s: Set<String>,
         minimumUserDataVersion: Int = 1,
+        policy: OMSWalletAttestationPolicy = .pinned,
+        endorsementHeader: String? = nil,
+        endorsement: EndorsementConfig? = nil,
+        rootSha256: String = awsNitroRootSha256,
         now: Date = Date()
     ) throws {
         guard let documentBytes = Data(base64Encoded: encodedDocument),
@@ -203,8 +79,12 @@ enum AttestationVerifier {
             throw attestationError("WaaS attestation payload is missing required fields")
         }
         let timestampDate = Date(timeIntervalSince1970: TimeInterval(timestamp) / 1_000)
-        guard abs(timestampDate.timeIntervalSince(now)) <= maxAge else {
-            throw attestationError("WaaS attestation timestamp is outside the accepted freshness window")
+        let age = abs(timestampDate.timeIntervalSince(now))
+        guard age <= maxAge else {
+            throw attestationError(
+                "WaaS attestation timestamp is outside the accepted freshness window: it differs from the "
+                    + "device clock by \(Int(age)) seconds. Check the device's date and time."
+            )
         }
         guard !pcrs.isEmpty, pcrs.count <= 32 else {
             throw attestationError("WaaS attestation contains an invalid PCR measurement")
@@ -220,8 +100,9 @@ enum AttestationVerifier {
             guard case .unsigned(0) = entry.0 else { return false }
             return true
         }?.1
+        // `council` trusts an endorsed PCR0 in place of the pinned list; `both` needs each.
         guard case .byteString(let pcr0)? = pcr0,
-              trustedPcr0s.contains(pcr0.hexString) else {
+              policy == .council || trustedPcr0s.contains(pcr0.hexString) else {
             throw attestationError("WaaS attestation PCR0 is not trusted")
         }
         guard documentNonce == Data(nonce.utf8) else {
@@ -242,7 +123,7 @@ enum AttestationVerifier {
             }
             return bytes
         }
-        let leafKey = try verifyCertificateChain(leaf: certificate, bundle: bundle, now: now)
+        let leafKey = try verifyCertificateChain(leaf: certificate, bundle: bundle, rootSha256: rootSha256, now: now)
         let signatureInput = try AttestationCBOR.encode(.array([
             .textString("Signature1"),
             .byteString(protectedHeader),
@@ -258,6 +139,14 @@ enum AttestationVerifier {
             nil
         ) else {
             throw attestationError("WaaS attestation signature is invalid")
+        }
+        // Last, so the PCR0 an endorsement is checked against comes from a document that verified.
+        if policy != .pinned {
+            try AttestationEndorsement.verify(
+                header: endorsementHeader,
+                pcr0: pcr0.hexString,
+                config: endorsement
+            )
         }
     }
 
@@ -298,7 +187,12 @@ enum AttestationVerifier {
         return version
     }
 
-    private static func verifyCertificateChain(leaf: Data, bundle: [Data], now: Date) throws -> SecKey {
+    private static func verifyCertificateChain(
+        leaf: Data,
+        bundle: [Data],
+        rootSha256: String,
+        now: Date
+    ) throws -> SecKey {
         // AWS specifies cabundle as [ROOT_CERT, INTERM_1, ..., INTERM_N].
         // https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html
         guard let rootData = bundle.first,
@@ -328,6 +222,12 @@ enum AttestationVerifier {
               SecCertificateCopyData(trustedRoot) as Data == rootData,
               let key = SecCertificateCopyKey(leafCertificate) else {
             throw attestationError("WaaS attestation certificate chain is incomplete")
+        }
+        // The signature check accepts any curve; ES384 means P-384.
+        let attributes = SecKeyCopyAttributes(key) as? [String: Any]
+        guard attributes?[kSecAttrKeyType as String] as? String == kSecAttrKeyTypeECSECPrimeRandom as String,
+              attributes?[kSecAttrKeySizeInBits as String] as? Int == 384 else {
+            throw attestationError("WaaS attestation leaf key is not P-384")
         }
         return key
     }

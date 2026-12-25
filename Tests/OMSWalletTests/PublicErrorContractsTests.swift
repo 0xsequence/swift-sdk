@@ -26,40 +26,92 @@ import Testing
     )
 }
 
-@Test func TestPublicErrorContractsAttestationFailuresRemainNonRetryable() async throws {
+/// Calls that trust only an attested answer, made where no answer is attested.
+enum UnattestedCall: CaseIterable, Sendable {
+    case listWallets, createWallet, getImportRecipientKey, startEmailAuth
+
+    var operation: OMSWalletOperation {
+        switch self {
+        case .listWallets: .walletListWallets
+        case .createWallet: .walletCreateWallet
+        case .getImportRecipientKey: .walletGetImportRecipientKey
+        case .startEmailAuth: .walletStartEmailAuth
+        }
+    }
+
+    func run(_ client: WalletClient) async throws {
+        switch self {
+        case .listWallets: _ = try await client.listWallets()
+        case .createWallet: _ = try await client.createWallet()
+        case .getImportRecipientKey:
+            _ = try await client.getWalletImportRecipientKey(cipherSuite: .p256Sha256Aes256Gcm)
+        case .startEmailAuth: try await client.startEmailAuth(email: "user@example.com")
+        }
+    }
+}
+
+@Test(arguments: UnattestedCall.allCases, [200, 401, 403, 429, 502])
+func TestPublicErrorContractsUnattestedAnswers(_ call: UnattestedCall, _ status: Int) async throws {
     let signer = MockCredentialSigner()
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [MissingAttestationURLProtocol.self]
-    let session = URLSession(configuration: configuration)
-    let transport = AttestedSignedWaasTransport(
+    configuration.httpAdditionalHeaders = ["X-Test-Status": String(status)]
+    let transport = SignedWaasTransport(
         publishableKey: "test-publishable-key",
         scope: "test-project-id",
         signer: signer,
         trustedPcr0s: Set([String(repeating: "a", count: 96)]),
-        session: session
+        session: URLSession(configuration: configuration)
     )
     let fixture = makeMockWalletClient(
         signer: signer,
-        walletImportClient: WaasClient(
-            baseURL: "https://wallet-import.test",
-            transport: transport
-        )
+        authClient: WaasClient(baseURL: "https://wallet-import.test", transport: transport)
     )
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
 
-    await expectPublicError(
-        try await fixture.client.getWalletImportRecipientKey(cipherSuite: .p256Sha256Aes256Gcm),
-        equals: error(
+    let keyHint = status == 401 || status == 403
+        ? " Check the publishable key in the OMS Dashboard. It must have no allowed origins, "
+            + "because this SDK sends no origin."
+        : ""
+    let failed = "WaaS request failed (HTTP \(status)).\(keyHint)"
+    let answer = upstream(service: .waas, name: "WebrpcRequestFailed", code: "-1", message: failed, status: status)
+    let expected: PublicErrorContract
+    if status == 200 {
+        expected = error(
             code: .attestationVerificationFailed,
-            operation: .walletGetImportRecipientKey,
+            operation: call.operation,
             message: "WaaS response is missing its attestation document",
             retryable: false
         )
-    )
+    } else if call == .createWallet && status >= 500 {
+        expected = error(
+            code: .walletOutcomeUnconfirmed,
+            operation: call.operation,
+            message: "WaaS may have created the wallet. Call listWallets() before creating another, "
+                + "or sign in again if this happened during sign-in.",
+            status: status,
+            retryable: false,
+            upstreamError: answer
+        )
+    } else {
+        expected = error(
+            code: .requestFailed,
+            operation: call.operation,
+            message: failed,
+            status: status,
+            retryable: status == 429 || status >= 500,
+            upstreamError: answer
+        )
+    }
+
+    await expectPublicError(try await call.run(fixture.client), equals: expected)
+    // The body names an expired key, which an unattested answer cannot make true.
+    #expect((fixture.client.session == nil) == (call == .startEmailAuth))
 }
 
 @Test func TestPublicErrorContractsWaasDomainErrorsHaveUpstreamDetails() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     fixture.transport.enqueueRawHTTPError(
         statusCode: 400,
         body: Data(
@@ -92,11 +144,9 @@ import Testing
 @Test func TestPublicErrorContractsWalletImportAddressAlreadyImported() async throws {
     let importTransport = MockWaasTransport()
     let fixture = makeMockWalletClient(
-        walletImportClient: WaasClient(baseURL: "https://wallet-import.test", transport: importTransport)
+        authClient: WaasClient(baseURL: "https://wallet-import.test", transport: importTransport)
     )
-    fixture.client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
-    fixture.client.sessionExpiresAt = "2099-01-01T00:00:00Z"
-    fixture.client.sessionAuth = .email(OMSWalletEmailSessionAuth(email: "user@example.com"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     importTransport.enqueueRawHTTPError(
         statusCode: 400,
         body: Data(
@@ -136,7 +186,7 @@ import Testing
 }
 
 @Test func TestPublicErrorContractsWaasHttpAndBadResponsesHaveUpstreamDetails() async throws {
-    let httpFixture = makeRestoredWalletClient()
+    let httpFixture = try makeRestoredWalletClient()
     httpFixture.transport.enqueueRawHTTPError(
         statusCode: 500,
         body: Data(
@@ -165,7 +215,7 @@ import Testing
         )
     )
 
-    let serverPanicFixture = makeRestoredWalletClient()
+    let serverPanicFixture = try makeRestoredWalletClient()
     serverPanicFixture.transport.enqueueRawHTTPError(
         statusCode: 500,
         body: Data(
@@ -194,7 +244,7 @@ import Testing
         )
     )
 
-    let nonJsonFixture = makeRestoredWalletClient()
+    let nonJsonFixture = try makeRestoredWalletClient()
     nonJsonFixture.transport.enqueueRawHTTPError(
         statusCode: 502,
         body: Data("<html>Bad Gateway</html>".utf8),
@@ -207,7 +257,7 @@ import Testing
     #expect(failure == error(
         code: .httpError,
         operation: .walletSignMessage,
-        message: "bad response",
+        message: "Unreadable response from the wallet service (HTTP 502). If this repeats, check the publishable key.",
         status: 502,
         retryable: true,
         upstreamError: upstream(
@@ -222,17 +272,89 @@ import Testing
     #expect(failure.upstreamError?.message?.contains("Bad Gateway") == false)
 }
 
+@Test(arguments: [
+    (
+        400, #"{"error":"InvalidRequest","code":7200,"msg":"The request was invalid","cause":"invalid to address: 0x12","status":400}"#,
+        "The request was invalid: invalid to address: 0x12"
+    ),
+    (
+        401, #"{"error":"AccessError","code":7007,"msg":"Access error","status":401}"#,
+        "Access error. Check the publishable key in the OMS Dashboard. It must have no allowed origins, "
+            + "because this SDK sends no origin."
+    ),
+    (401, #"{"error":"Unauthorized","code":7207,"msg":"Unauthorized","status":401}"#, "Unauthorized"),
+    (
+        500, "<html>oops</html>",
+        "Unreadable response from the wallet service (HTTP 500). If this repeats, check the publishable key."
+    ),
+])
+func TestPublicErrorContractsMessagesSayWhatToDo(status: Int, body: String, message: String) async throws {
+    let fixture = try makeRestoredWalletClient()
+    fixture.transport.enqueueRawHTTPError(statusCode: status, body: Data(body.utf8), for: WaasAPI.SignMessage.urlPath)
+
+    let failure = await publicError {
+        try await fixture.client.signMessage(network: .polygon, message: "hello")
+    }
+    #expect(failure.message == message)
+}
+
+@Test(arguments: [
+    (
+        "AnswerIncorrect", 7003, OMSWalletErrorCode.codeIncorrect,
+        "The code is incorrect. Check it and try again."
+    ),
+    (
+        "ChallengeExpired", 7004, .codeExpired,
+        "This code can no longer be used. Call startEmailAuth(email:) to send a new one."
+    ),
+    (
+        "TooManyAttempts", 7005, .codeExpired,
+        "This code can no longer be used. Call startEmailAuth(email:) to send a new one."
+    ),
+])
+func TestPublicErrorContractsEmailCodeRefusals(
+    name: String,
+    serviceCode: Int,
+    code: OMSWalletErrorCode,
+    message: String
+) async throws {
+    let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture, lifetimeSeconds: 60)
+    fixture.transport.enqueueRawHTTPError(
+        statusCode: 400,
+        body: Data(#"{"error":"\#(name)","code":\#(serviceCode),"msg":"refused","status":400}"#.utf8),
+        for: WaasAPI.CompleteAuth.urlPath
+    )
+
+    let failure = await publicError { try await fixture.client.completeEmailAuth(code: "123456") }
+
+    #expect(failure.code == code)
+    #expect(failure.message == message)
+    #expect(failure.retryable == false)
+    #expect(failure.upstreamError?.code == String(serviceCode))
+    // The attempt stays: another code is sent for it.
+    _ = await publicError { try await fixture.client.completeEmailAuth(code: "654321") }
+    #expect(fixture.transport.requestCount(for: WaasAPI.CompleteAuth.urlPath) == 2)
+}
+
 @Test func TestPublicErrorContractsLocalAuthAndSelectionErrorsHaveNoUpstreamDetails() async throws {
     let emailFixture = makeMockWalletClient()
-    emailFixture.client.verifier = ""
-    emailFixture.client.challenge = ""
 
     await expectPublicError(
         try await emailFixture.client.completeEmailAuth(code: "123456"),
         equals: error(
             code: .sessionMissing,
             operation: .walletCompleteEmailAuth,
-            message: "No authenticated wallet session."
+            message: "No email sign-in in progress. Call startEmailAuth(email:) first."
+        )
+    )
+
+    await expectPublicError(
+        try await emailFixture.client.completeEmailLink(code: "123456"),
+        equals: error(
+            code: .sessionMissing,
+            operation: .walletCompleteEmailLink,
+            message: "No email link in progress. Call startEmailLink(email:) first."
         )
     )
 
@@ -250,6 +372,7 @@ import Testing
     )
 
     let selectionFixture = makeMockWalletClient()
+    try await startTestEmailSignIn(selectionFixture)
     let availableWallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
     try selectionFixture.transport.enqueue(
         completeAuthResponse(wallets: [availableWallet]),
@@ -273,7 +396,7 @@ import Testing
         )
     )
 
-    selectionFixture.client.activePendingWalletSelection = nil
+    try selectionFixture.client.signOut()
     await expectPublicError(
         try await pendingSelection.createAndSelectWallet(),
         equals: error(
@@ -286,6 +409,7 @@ import Testing
 
 @Test func TestPublicErrorContractsPendingSelectionBackendErrorsAreNormalized() async throws {
     let fixture = makeMockWalletClient()
+    try await startTestEmailSignIn(fixture)
     let availableWallet = testWallet(id: "wallet-1", address: "0x1111111111111111111111111111111111111111")
     try fixture.transport.enqueue(
         completeAuthResponse(wallets: [availableWallet]),
@@ -333,7 +457,7 @@ import Testing
         equals: error(
             code: .sessionMissing,
             operation: .walletSignMessage,
-            message: "No authenticated wallet session."
+            message: "No authenticated wallet session. Sign in first with startEmailAuth(email:) or signInAsGuest()."
         )
     )
 
@@ -342,7 +466,7 @@ import Testing
         equals: error(
             code: .sessionMissing,
             operation: .walletSignSolanaMessage,
-            message: "No authenticated wallet session."
+            message: "No authenticated wallet session. Sign in first with startEmailAuth(email:) or signInAsGuest()."
         )
     )
 
@@ -351,7 +475,7 @@ import Testing
         equals: error(
             code: .sessionMissing,
             operation: .walletGetTransactionStatus,
-            message: "No authenticated wallet session."
+            message: "No authenticated wallet session. Sign in first with startEmailAuth(email:) or signInAsGuest()."
         )
     )
 
@@ -361,16 +485,18 @@ import Testing
         equals: error(
             code: .sessionMissing,
             operation: .walletListAccessPages,
-            message: "No authenticated wallet session."
+            message: "No authenticated wallet session. Sign in first with startEmailAuth(email:) or signInAsGuest()."
         )
     )
 
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     let expiredFixture = makeMockWalletClient(currentDate: { now })
-    expiredFixture.client.activeWallet = activeTestWallet("0xwallet", id: "wallet-main")
-    expiredFixture.client.sessionExpiresAt = "2025-01-01T00:00:00Z"
-    expiredFixture.client.sessionAuth = .email(OMSWalletEmailSessionAuth(email: "user@example.com"))
-    expiredFixture.transport.enqueueWebRPCBadRoute(for: WaasAPI.GetCredential.urlPath)
+    try seedSession(expiredFixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"), expiresAt: "2025-01-01T00:00:00Z")
+    expiredFixture.transport.enqueueRawHTTPError(
+        statusCode: 400,
+        body: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8),
+        for: WaasAPI.GetCredential.urlPath
+    )
 
     await expectPublicError(
         try await expiredFixture.client.signMessage(network: .polygon, message: "hello"),
@@ -381,7 +507,12 @@ import Testing
         )
     )
 
-    let missingCredentialFixture = makeRestoredWalletClient()
+    let missingCredentialFixture = try makeRestoredWalletClient()
+    // Signed out by another client: the stored record and the key are both gone.
+    try missingCredentialFixture.keychain.delete(forKey: Constants.credentialsStorageKey(
+        environment: missingCredentialFixture.environment,
+        scope: missingCredentialFixture.projectId
+    ))
     try missingCredentialFixture.signer.clear()
 
     await expectPublicError(
@@ -389,7 +520,7 @@ import Testing
         equals: error(
             code: .sessionMissing,
             operation: .walletSignMessage,
-            message: "No authenticated wallet session."
+            message: "No authenticated wallet session. Sign in first with startEmailAuth(email:) or signInAsGuest()."
         )
     )
 }
@@ -403,7 +534,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
     name: String,
     code: Int
 ) async throws {
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     for _ in 0..<2 {
         fixture.transport.enqueueRawHTTPError(
             statusCode: statusCode,
@@ -421,13 +552,13 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
     }
     defer { observation.cancel() }
 
-    // Two calls are rejected while both are in flight; the session ends only once.
+    // The second call waits behind the first: the rejection ends both, and only the first is sent.
     let gate = fixture.transport.holdResponses(for: WaasAPI.SignMessage.urlPath)
     let client = fixture.client
     let first = Task { try await client.signMessage(network: .polygon, message: "first") }
     let second = Task { try await client.signMessage(network: .polygon, message: "second") }
-    for _ in 0..<40 where fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) < 2 {
-        try await Task.sleep(nanoseconds: 10_000_000)
+    while !client.signedRequestGate.hasWaiters {
+        await Task.yield()
     }
     gate.open()
 
@@ -447,7 +578,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
     try await Task.sleep(nanoseconds: 50_000_000)
 
     let events = changes.withValue { $0 }
-    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 2)
+    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 1)
     #expect(events.map(\.name) == ["expired"])
     #expect(events.last?.expiredSession?.wallet?.id == "wallet-main")
     #expect(fixture.client.session == nil)
@@ -457,7 +588,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
 @Test func TestPublicErrorContractsPublicKeyNotFoundKeepsSession() async throws {
     // WaasPublic.InspectCredential reports an unknown remote credential as 7202; that is about the
     // remote credential, not the signed-in session.
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     fixture.transport.enqueueRawHTTPError(
         statusCode: 404,
         body: Data(
@@ -495,7 +626,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
     // A wallet call's 7207 is not specific to the credential (for example, no access to that
     // wallet), so only GetCredential's 7207 ends the session. The background read it starts finds
     // the credential valid here.
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     fixture.transport.enqueueRawHTTPError(
         statusCode: 401,
         body: Data(
@@ -539,7 +670,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
 }
 
 @Test func TestPublicErrorContractsStaleNonceSurfacesAfterTwoResends() async throws {
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     for _ in 0..<3 {
         fixture.transport.enqueueRawHTTPError(
             statusCode: 412,
@@ -557,7 +688,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
             operation: .walletSignMessage,
             message: "Precondition failed; try again with a higher nonce value",
             status: 412,
-            retryable: false,
+            retryable: true,
             upstreamError: upstream(
                 service: .waas,
                 name: "PreconditionFailed",
@@ -573,7 +704,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
 }
 
 @Test func TestPublicErrorContractsAuthorizeRemoteAccessSessionCapExceeded() async throws {
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     let message = "Too many active sessions for this wallet; revoke one before authorizing another"
     fixture.transport.enqueueRawHTTPError(
         statusCode: 409,
@@ -593,7 +724,7 @@ func TestPublicErrorContractsServerRejectedCredentialEndsSessionOnce(
         equals: error(
             code: .requestFailed,
             operation: .walletAuthorizeRemoteAccess,
-            message: message,
+            message: "\(message): limit is 100 active sessions per wallet",
             status: 409,
             retryable: false,
             upstreamError: upstream(
@@ -621,12 +752,12 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
     override func startLoading() {
         let response = HTTPURLResponse(
             url: request.url!,
-            statusCode: 200,
+            statusCode: request.value(forHTTPHeaderField: "X-Test-Status").flatMap(Int.init) ?? 200,
             httpVersion: nil,
             headerFields: ["Content-Type": "application/json"]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(#"{"keyId":"key-id"}"#.utf8))
+        client?.urlProtocol(self, didLoad: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired"}"#.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 
@@ -635,22 +766,10 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
 
 @Test func TestPublicErrorContractsOidcLocalErrorsHaveNoUpstreamDetails() async throws {
     let fixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-123" })
-    try fixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier",
-            loginHint: nil,
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try fixture.transport.enqueueCommit(verifier: "oidc-verifier", challenge: "pkce-challenge")
 
     let started = try await fixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example.test",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example.test/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: publicErrorOIDCProvider
     )
 
     await expectPublicError(
@@ -658,28 +777,17 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
             "omsclientswiftdemo://auth/callback?error=access_denied&error_description=User%20cancelled&state=\(try oidcState(started))"
         ),
         equals: error(
-            code: .validationError,
+            code: .signInCancelled,
             operation: .walletHandleOIDCRedirectCallback,
-            message: "User cancelled"
+            message: "The sign-in was cancelled.",
+            retryable: false
         )
     )
 
     let invalidLifetimeFixture = makeMockWalletClient(oidcNonceGenerator: { "nonce-789" })
-    try invalidLifetimeFixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier",
-            loginHint: nil,
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try invalidLifetimeFixture.transport.enqueueCommit(verifier: "oidc-verifier", challenge: "pkce-challenge")
     let invalidLifetimeStart = try await invalidLifetimeFixture.client.startOIDCRedirectAuth(
-        provider: CustomOIDCProviderConfiguration(
-            issuer: "https://issuer.example.test",
-            clientID: "client-123",
-            authorizationURL: "https://issuer.example.test/authorize",
-            providerRedirectURI: "omsclientswiftdemo://auth/callback"
-        )
+        provider: publicErrorOIDCProvider
     )
     await expectPublicError(
         try await invalidLifetimeFixture.client.handleOIDCRedirectCallback(
@@ -697,23 +805,11 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
         oidcRedirectAuthStoreOverride: ThrowingOIDCRedirectAuthStore(),
         oidcNonceGenerator: { "nonce-456" }
     )
-    try storageFixture.transport.enqueue(
-        CommitVerifierResponse(
-            verifier: "oidc-verifier",
-            loginHint: nil,
-            challenge: "pkce-challenge"
-        ),
-        for: WaasAPI.CommitVerifier.urlPath
-    )
+    try storageFixture.transport.enqueueCommit(verifier: "oidc-verifier", challenge: "pkce-challenge")
 
     await expectPublicError(
         try await storageFixture.client.startOIDCRedirectAuth(
-            provider: CustomOIDCProviderConfiguration(
-                issuer: "https://issuer.example.test",
-                clientID: "client-123",
-                authorizationURL: "https://issuer.example.test/authorize",
-                providerRedirectURI: "omsclientswiftdemo://auth/callback"
-            )
+            provider: publicErrorOIDCProvider
         ),
         equals: error(
             code: .storageError,
@@ -738,7 +834,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
 }
 
 @Test func TestPublicErrorContractsLocalTransactionValidationErrorsHaveNoUpstreamDetails() async throws {
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     try fixture.transport.enqueue(
         PrepareResponse(
             txnId: "txn-no-fees",
@@ -764,7 +860,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
 }
 
 @Test func TestPublicErrorContractsBackendFailuresOnWalletReadMethodsHaveUpstreamDetails() async throws {
-    let signatureFixture = makeRestoredWalletClient()
+    let signatureFixture = try makeRestoredWalletClient()
     signatureFixture.transport.enqueueRawHTTPError(
         statusCode: 500,
         body: Data(#"{"error":"WebrpcBadRequest","code":-4,"msg":"signature backend failed","status":500}"#.utf8),
@@ -774,7 +870,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
     await expectPublicError(
         try await signatureFixture.client.isValidMessageSignature(
             network: .polygon,
-            walletAddress: "0xwallet",
+            walletAddress: "0x1111111111111111111111111111111111111111",
             message: "hello",
             signature: "0xsig"
         ),
@@ -794,7 +890,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
         )
     )
 
-    let solanaSignatureFixture = makeRestoredWalletClient()
+    let solanaSignatureFixture = try makeRestoredWalletClient()
     solanaSignatureFixture.transport.enqueueRawHTTPError(
         statusCode: 500,
         body: Data(#"{"error":"WebrpcBadRequest","code":-4,"msg":"signature backend failed","status":500}"#.utf8),
@@ -823,7 +919,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
         )
     )
 
-    let accessFixture = makeRestoredWalletClient()
+    let accessFixture = try makeRestoredWalletClient()
     accessFixture.transport.enqueueRawHTTPError(
         statusCode: 500,
         body: Data(#"{"error":"WebrpcBadRequest","code":-4,"msg":"access backend failed","status":500}"#.utf8),
@@ -850,7 +946,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
 }
 
 @Test func TestPublicErrorContractsDirectTransactionStatusBackendFailuresUsePublicOperation() async throws {
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     fixture.transport.enqueueRawHTTPError(
         statusCode: 404,
         body: Data(#"{"error":"TransactionNotFound","code":7308,"msg":"Transaction not found","status":404}"#.utf8),
@@ -877,22 +973,20 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
 }
 
 @Test func TestPublicErrorContractsTransactionExecuteFailuresAreUnconfirmedWrites() async throws {
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-execute",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-execute"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
-    fixture.transport.enqueueRawHTTPError(
-        statusCode: 502,
-        body: Data("<html>Bad Gateway</html>".utf8),
-        for: WaasAPI.Execute.urlPath
-    )
+    // No answer WaaS could have sent: the same txnId is sent again three times, then left
+    // unconfirmed.
+    for _ in 0..<4 {
+        fixture.transport.enqueueRawHTTPError(
+            statusCode: 502,
+            body: Data("<html>Bad Gateway</html>".utf8),
+            for: WaasAPI.Execute.urlPath
+        )
+    }
 
     await expectPublicError(
         try await fixture.client.sendTransaction(
@@ -915,20 +1009,18 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
             )
         )
     )
+    #expect(fixture.transport.requestCount(for: WaasAPI.Execute.urlPath) == 4)
+    for index in 0..<4 {
+        #expect(try fixture.transport.requestObject(for: WaasAPI.Execute.urlPath, at: index)["txnId"] as? String == "txn-execute")
+    }
 }
 
 @Test func TestPublicErrorContractsSimulationRevertedExecuteIsRequestFailure() async throws {
     // WaaS answers Execute with 7314 when the relayer refuses to dispatch a reverting transaction:
     // it closes the transaction as failed and never sends it, so the write is not unconfirmed.
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-reverted",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-reverted"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueRawHTTPError(
@@ -964,15 +1056,9 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
 @Test func TestPublicErrorContractsStaleNonceExecuteIsRequestFailure() async throws {
     // WaaS rejects a stale nonce (7206) in its credential middleware before Execute runs, so an
     // Execute still rejected after the resends was never submitted.
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-stale-nonce",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-stale-nonce"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     for _ in 0..<3 {
@@ -995,7 +1081,7 @@ private final class MissingAttestationURLProtocol: URLProtocol, @unchecked Senda
             operation: .walletSendTransaction,
             message: "Precondition failed; try again with a higher nonce value",
             status: 412,
-            retryable: false,
+            retryable: true,
             upstreamError: upstream(
                 service: .waas,
                 name: "PreconditionFailed",
@@ -1018,15 +1104,9 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
 ) async throws {
     // WaaS refuses these before Execute submits anything (in its credential middleware, or for
     // 7207 also in Execute's access checks), so the write is not unconfirmed.
-    let fixture = makeRestoredWalletClient()
+    let fixture = try makeRestoredWalletClient()
     try fixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-refused",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-refused"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueRawHTTPError(
@@ -1076,7 +1156,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     let keyExpired = Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8)
     let request = SendTransactionRequest(to: "0x1111111111111111111111111111111111111111", value: "0")
     func preparedFixture(txnId: String) throws -> MockWalletClientFixture {
-        let fixture = makeRestoredWalletClient()
+        let fixture = try makeRestoredWalletClient()
         try fixture.transport.enqueue(
             PrepareResponse(
                 txnId: txnId,
@@ -1133,15 +1213,9 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
 }
 
 @Test func TestPublicErrorContractsTransactionStatusPollingFailuresPreserveTxnAndUpstreamDetails() async throws {
-    let backendFixture = makeRestoredWalletClient()
+    let backendFixture = try makeRestoredWalletClient()
     try backendFixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-status",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-status"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     try backendFixture.transport.enqueue(
@@ -1176,15 +1250,9 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
         )
     )
 
-    let transportFixture = makeRestoredWalletClient()
+    let transportFixture = try makeRestoredWalletClient()
     try transportFixture.transport.enqueue(
-        PrepareResponse(
-            txnId: "txn-transport",
-            status: .quoted,
-            feeOptions: [],
-            sponsored: true,
-            expiresAt: "2026-04-27T00:00:00Z"
-        ),
+        sponsoredPrepareResponse("txn-transport"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     try transportFixture.transport.enqueue(
@@ -1227,7 +1295,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
 
     await expectPublicError(
         try await backendClient.getBalances(
-            GetBalancesParams(walletAddress: "0xwallet", networks: [.polygon])
+            GetBalancesParams(walletAddress: "0x1111111111111111111111111111111111111111", networks: [.polygon])
         ),
         equals: error(
             code: .httpError,
@@ -1254,7 +1322,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     )
     await expectPublicError(
         try await msgFieldClient.getBalances(
-            GetBalancesParams(walletAddress: "0xwallet", networks: [.polygon], includeMetadata: true)
+            GetBalancesParams(walletAddress: "0x1111111111111111111111111111111111111111", networks: [.polygon], includeMetadata: true)
         ),
         equals: error(
             code: .httpError,
@@ -1279,7 +1347,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     )
     await expectPublicError(
         try await notFoundClient.getTransactionHistory(
-            GetTransactionHistoryParams(walletAddress: "0xwallet", networks: [.polygon])
+            GetTransactionHistoryParams(walletAddress: "0x1111111111111111111111111111111111111111", networks: [.polygon])
         ),
         equals: error(
             code: .httpError,
@@ -1304,13 +1372,13 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     )
     let nonJsonFailure = await publicError {
         try await nonJsonClient.getBalances(
-            GetBalancesParams(walletAddress: "0xwallet", networks: [.polygon])
+            GetBalancesParams(walletAddress: "0x1111111111111111111111111111111111111111", networks: [.polygon])
         )
     }
     #expect(nonJsonFailure == error(
         code: .httpError,
         operation: .indexerGetBalances,
-        message: "indexer.getBalances failed with HTTP 502",
+        message: "Unreadable response from the wallet service (HTTP 502). If this repeats, check the publishable key.",
         status: 502,
         retryable: true,
         upstreamError: upstream(
@@ -1327,7 +1395,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     )
     await expectPublicError(
         try await transportClient.getBalances(
-            GetBalancesParams(walletAddress: "0xwallet", networks: [.polygon])
+            GetBalancesParams(walletAddress: "0x1111111111111111111111111111111111111111", networks: [.polygon])
         ),
         equals: error(
             code: .requestFailed,
@@ -1350,7 +1418,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     )
     await expectPublicError(
         try await malformedClient.getTransactionHistory(
-            GetTransactionHistoryParams(walletAddress: "0xwallet", networks: [.polygon])
+            GetTransactionHistoryParams(walletAddress: "0x1111111111111111111111111111111111111111", networks: [.polygon])
         ),
         equals: error(
             code: .invalidResponse,
@@ -1374,7 +1442,7 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     )
     let invalidUrlFailure = await publicError {
         try await invalidUrlClient.getBalances(
-            GetBalancesParams(walletAddress: "0xwallet", networks: [.polygon])
+            GetBalancesParams(walletAddress: "0x1111111111111111111111111111111111111111", networks: [.polygon])
         )
     }
     #expect(invalidUrlFailure.code == .validationError)
@@ -1384,9 +1452,16 @@ func TestPublicErrorContractsExecuteRefusedBeforeSubmissionIsRequestFailure(
     #expect(invalidUrlFailure.upstreamError == nil)
 }
 
-private func makeRestoredWalletClient() -> MockWalletClientFixture {
+private let publicErrorOIDCProvider = CustomOIDCProviderConfiguration(
+    issuer: "https://issuer.example.test",
+    clientID: "client-123",
+    authorizationURL: "https://issuer.example.test/authorize",
+    providerRedirectURI: "omsclientswiftdemo://auth/callback"
+)
+
+private func makeRestoredWalletClient() throws -> MockWalletClientFixture {
     let fixture = makeMockWalletClient()
-    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     return fixture
 }
 
@@ -1536,7 +1611,7 @@ private final class LoadThrowingOIDCRedirectAuthStore: OIDCRedirectAuthStore, @u
     func clear() throws {}
 }
 
-private enum TestStorageError: LocalizedError {
+enum TestStorageError: LocalizedError {
     case loadFailed
     case saveFailed
 

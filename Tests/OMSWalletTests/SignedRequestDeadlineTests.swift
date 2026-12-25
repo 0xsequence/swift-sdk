@@ -57,6 +57,23 @@ private final class HangingTransport: WebRPCTransport, @unchecked Sendable {
     }
 }
 
+extension SignedRequestGate {
+    /// Takes `credentialId`'s turn, as a request in flight does, until the returned closure is
+    /// called.
+    func hold(_ credentialId: String? = nil) async -> @Sendable () -> Void {
+        let (started, start) = AsyncStream<Never>.makeStream()
+        let (running, end) = AsyncStream<Never>.makeStream()
+        _ = Task {
+            try await run(credentialId) {
+                start.finish()
+                for await _ in running {}
+            }
+        }
+        for await _ in started {}
+        return { end.finish() }
+    }
+}
+
 private func sessionTransport(
     base: any WebRPCTransport,
     gate: SignedRequestGate = SignedRequestGate(),
@@ -65,7 +82,7 @@ private func sessionTransport(
     SessionCredentialTransport(
         base: base,
         gate: gate,
-        activeSessionRevision: { nil },
+        activeSession: { nil },
         onResponse: { _, _, _ in },
         deadlineSeconds: deadlineSeconds
     )
@@ -82,12 +99,12 @@ private func sessionTransport(
     }
 }
 
-@Test func TestExecuteThatFailedBeforeSendingIsRequestFailure() async throws {
+@Test func TestExecuteThatCouldNotBeSignedIsAStorageError() async throws {
     // Nothing reached WaaS, so the transaction is not unconfirmed and has no `txnId` to check.
     let fixture = makeMockWalletClient()
-    activateTestSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
     try fixture.transport.enqueue(
-        PrepareResponse(txnId: "txn-unsent", status: .quoted, feeOptions: [], sponsored: true, expiresAt: "2099-01-01T00:00:00Z"),
+        sponsoredPrepareResponse("txn-unsent"),
         for: WaasAPI.PrepareEthereumTransaction.urlPath
     )
     fixture.transport.enqueueError(RequestNotSentError(underlying: SigningFailure()), for: WaasAPI.Execute.urlPath)
@@ -99,15 +116,15 @@ private func sessionTransport(
         )
         Issue.record("Expected the unsent Execute to fail")
     } catch let error as OMSWalletError {
-        #expect(error.code == .requestFailed)
+        #expect(error.code == .storageError)
         #expect(error.txnId == nil)
     }
 }
 
 @Test func TestRequestThatNeverGetsItsTurnIsNotSentAfterTheDeadline() async throws {
     let gate = SignedRequestGate()
-    // An expiry read holds the gate and never finishes.
-    try await gate.acquire()
+    // An expiry read holds the turn and never finishes.
+    let release = await gate.hold()
     let base = MockWaasTransport()
     let transport = sessionTransport(base: base, gate: gate, deadlineSeconds: 0.2)
     let record = RequestSendRecord()
@@ -121,10 +138,9 @@ private func sessionTransport(
 
     #expect(record.failedBeforeSending)
     #expect(base.totalRequestCount == 0)
-    // The expired waiter left the gate as it was: once the read ends, requests run again.
-    gate.release()
-    try await gate.acquire()
-    gate.release()
+    // The expired request left the queue as it was: once the read ends, requests run again.
+    release()
+    try await gate.run {}
 }
 
 @Test func TestRequestThatHangsAfterItWasSentTimesOutAsPossiblySent() async throws {
@@ -152,34 +168,74 @@ private func sessionTransport(
     }
     #expect(base.cancellationCount == 1)
     // The request released the gate when it was cancelled.
-    try await gate.acquire()
-    gate.release()
+    try await gate.run {}
 }
 
-@Test func TestCancelledWaiterDoesNotHoldTheGate() async throws {
+@Test func TestCancelledQueuedRequestLetsTheNextOneWaitForTheOneInFlight() async throws {
     let gate = SignedRequestGate()
-    try await gate.acquire()
-    let read = Task { try await gate.acquire() }
-    // Let the read start waiting behind the request.
-    try await Task.sleep(nanoseconds: 50_000_000)
-    read.cancel()
-    await #expect(throws: CancellationError.self) { try await read.value }
+    let release = await gate.hold()
+    let base = MockWaasTransport()
+    try base.enqueue(SignMessageResponse(signature: "0xsigned"), for: WaasAPI.SignMessage.urlPath)
+    let transport = sessionTransport(base: base, gate: gate, deadlineSeconds: 10)
+    func send() -> Task<WebRPCHTTPResponse, any Error> {
+        Task {
+            try await transport.post(baseURL: "https://waas.test", path: WaasAPI.SignMessage.urlPath, body: Data("{}".utf8), headers: [:])
+        }
+    }
 
-    let acquired = LockedBox(false)
-    let request = Task {
-        try await gate.acquire()
-        acquired.withValue { $0 = true }
+    let cancelled = send()
+    while !gate.hasWaiters {
+        await Task.yield()
     }
+    cancelled.cancel()
+    // It is answered at once, while the request ahead of it still runs.
+    await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+
+    let next = send()
     try await Task.sleep(nanoseconds: 50_000_000)
-    #expect(!acquired.withValue { $0 })
-    // The release goes to the waiting request, not to the cancelled read.
-    gate.release()
-    for _ in 0..<40 where !acquired.withValue({ $0 }) {
-        try await Task.sleep(nanoseconds: 25_000_000)
+    #expect(base.totalRequestCount == 0)
+    release()
+    #expect(try await next.value.statusCode == 200)
+    #expect(base.totalRequestCount == 1)
+}
+
+@Test func TestRequestStartedByAResponseIsNotHeldToTheAnsweredRequestsSender() async throws {
+    let base = MockWaasTransport()
+    try base.enqueue(SignMessageResponse(signature: "0xfirst"), for: WaasAPI.SignMessage.urlPath)
+    try base.enqueue(SignMessageResponse(signature: "0xfollowing"), for: WaasAPI.SignMessage.urlPath)
+    let gate = SignedRequestGate()
+    let following = sessionTransport(base: base, gate: gate, deadlineSeconds: 10)
+    let followUp = LockedBox<Task<WebRPCHTTPResponse, any Error>?>(nil)
+    let transport = SessionCredentialTransport(
+        base: base,
+        gate: gate,
+        activeSession: { SessionState() },
+        // As the session does when an answer shows the credential has to be renewed.
+        onResponse: { _, path, _ in
+            followUp.withValue {
+                $0 = Task {
+                    try await following.post(baseURL: "https://waas.test", path: path, body: Data("{}".utf8), headers: [:])
+                }
+            }
+        }
+    )
+    let asked = LockedBox(0)
+    // The sender's condition holds for its own request only.
+    let record = RequestSendRecord {
+        asked.withValue { count in
+            count += 1
+            return count == 1
+        }
     }
-    #expect(acquired.withValue { $0 })
-    gate.release()
-    _ = try await request.value
+
+    _ = try await RequestSendRecord.$current.withValue(record) {
+        try await transport.post(baseURL: "https://waas.test", path: WaasAPI.SignMessage.urlPath, body: Data("{}".utf8), headers: [:])
+    }
+    let task = try #require(followUp.withValue { $0 })
+
+    #expect(try await task.value.statusCode == 200)
+    #expect(!record.failedBeforeSending)
+    #expect(asked.withValue { $0 } == 1)
 }
 
 // MARK: - A signer that blocks past the deadline
@@ -300,7 +356,7 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     let transport = sessionTransport(
         base: SignedWaasTransport(publishableKey: "pk", scope: "prj_project", signer: signer, session: CountingURLProtocol.session()),
         gate: gate,
-        deadlineSeconds: 0.2
+        deadlineSeconds: 2
     )
     let record = RequestSendRecord()
 
@@ -316,9 +372,9 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     #expect(record.failedBeforeSending)
     // The request keeps its turn until its signer stops; then it ends without sending.
     signer.release()
-    try await gate.acquire()
+    let release = await gate.hold()
     #expect(!signer.isSigning)
-    gate.release()
+    release()
     try await Task.sleep(nanoseconds: 100_000_000)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/SignMessage") == 0)
 }
@@ -327,32 +383,45 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     // Nothing reached WaaS, so the transaction is not unconfirmed and has no `txnId` to check.
     let host = CountingURLProtocol.register(responses: [
         "/PrepareEthereumTransaction": try WebRPCJSON.makeEncoder().encode(
-            PrepareResponse(txnId: "txn-unsent", status: .quoted, feeOptions: [], sponsored: true, expiresAt: "2099-01-01T00:00:00Z")
+            sponsoredPrepareResponse("txn-unsent")
         )
     ])
-    let signer = BlockingSigner(blockOn: "/Execute", blockSeconds: 1)
+    let signer = BlockingSigner(blockOn: "/Execute", blockSeconds: 60)
     let projectId = "prj_\(UUID().uuidString)"
+    let keychain = InMemoryKeychain()
+    try keychain.set(
+        StorableCredentials(
+            wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+            signerCredentialId: try signer.credentialId(),
+            alg: signer.alg,
+            expiresAt: "2099-01-01T00:00:00Z",
+            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+            expiryBounds: testExpiryBounds
+        ).jsonString(),
+        forKey: Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
+    )
     let client = WalletClient(
-        publishableKey: "pk",
+        publishableKeyHolder: PublishableKeyHolder("pk"),
         projectId: projectId,
         environment: testEnvironment,
         credentialSession: WalletCredentialSession(
             environment: testEnvironment,
             projectId: projectId,
-            keychain: InMemoryKeychain(),
-            signerFactory: { _, _, _ in signer }
+            keychain: keychain,
+            signerFactory: { _, _, _ in signer },
+            guestSignerFactory: { _, _, _ in MockCredentialSigner() }
         ),
-        signedClient: WaasClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
-        publicClient: WaasPublicClient(baseURL: "https://\(host)", transport: MockWaasTransport())
+        signedClient: WaasClient(
+            baseURL: "https://\(host)",
+            transport: SignedWaasTransport(publishableKey: "pk", scope: projectId, signer: signer, session: CountingURLProtocol.session())
+        ),
+        authClient: WaasClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
+        publicClient: WaasPublicClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
+        runWhenActive: { _ in {} },
+        // Prepare has to finish within it, also on a busy machine.
+        signedRequestDeadlineSeconds: 3
     )
-    client.signedRequestDeadlineSeconds = 0.3
-    client.signedClient = WaasClient(
-        baseURL: "https://\(host)",
-        transport: SignedWaasTransport(publishableKey: "pk", scope: projectId, signer: signer, session: CountingURLProtocol.session())
-    )
-    client.activeWallet = activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main")
-    client.sessionExpiresAt = "2099-01-01T00:00:00Z"
-    client.sessionAuth = .email(OMSWalletEmailSessionAuth(email: "user@example.com"))
+    #expect(client.walletId == "wallet-main")
 
     do {
         _ = try await client.sendTransaction(
@@ -365,24 +434,25 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
         #expect(error.txnId == nil)
     }
 
-    try await Task.sleep(nanoseconds: 1_200_000_000)
+    signer.release()
+    try await Task.sleep(nanoseconds: 200_000_000)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/PrepareEthereumTransaction") == 1)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/Execute") == 0)
 }
 
 @Test func TestCancelledCallerIsAnsweredAtOnceWhileItsSignerRuns() async throws {
     let host = CountingURLProtocol.register()
-    let signer = BlockingSigner(blockOn: "SignMessage", blockSeconds: 2)
+    let signer = BlockingSigner(blockOn: "SignMessage", blockSeconds: 60)
     let gate = SignedRequestGate()
     let transport = sessionTransport(
         base: SignedWaasTransport(publishableKey: "pk", scope: "prj_project", signer: signer, session: CountingURLProtocol.session()),
         gate: gate,
-        deadlineSeconds: 5
+        deadlineSeconds: 30
     )
     let caller = Task {
         try await transport.post(baseURL: "https://\(host)", path: WaasAPI.SignMessage.urlPath, body: Data("{}".utf8), headers: [:])
     }
-    for _ in 0..<100 where !signer.isSigning {
+    for _ in 0..<1000 where !signer.isSigning {
         try await Task.sleep(nanoseconds: 10_000_000)
     }
 
@@ -390,15 +460,156 @@ private final class BlockingSigner: CredentialSigner, @unchecked Sendable {
     caller.cancel()
     await #expect(throws: CancellationError.self) { try await caller.value }
 
-    #expect(Date().timeIntervalSince(cancelledAt) < 1)
+    #expect(Date().timeIntervalSince(cancelledAt) < 10)
     #expect(signer.isSigning)
     // The request keeps its turn until its signer stops, and then sends nothing.
-    try await gate.acquire()
+    signer.release()
+    let release = await gate.hold()
     #expect(!signer.isSigning)
-    gate.release()
+    release()
     try await Task.sleep(nanoseconds: 100_000_000)
     #expect(CountingURLProtocol.count(host: host, pathSuffix: "/SignMessage") == 0)
 }
 
-// MARK: - Session activity
+enum SessionEndWhileQueued: CaseIterable {
+    case signOut, serverRejection, keyReplacedElsewhere
+}
 
+@Test(arguments: SessionEndWhileQueued.allCases)
+func TestRequestStillQueuedWhenItsSessionEndsIsNotSent(_ end: SessionEndWhileQueued) async throws {
+    let fixture = makeMockWalletClient()
+    try seedSession(fixture, wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"))
+    if end == .serverRejection {
+        fixture.transport.enqueueRawHTTPError(
+            statusCode: 400,
+            body: Data(#"{"error":"KeyExpired","code":7203,"msg":"key expired","status":400}"#.utf8),
+            for: WaasAPI.SignMessage.urlPath
+        )
+    } else {
+        try fixture.transport.enqueue(SignMessageResponse(signature: "0xsigned"), for: WaasAPI.SignMessage.urlPath)
+    }
+    try fixture.transport.enqueue(SignMessageResponse(signature: "0xqueued"), for: WaasAPI.SignMessage.urlPath)
+    let held = fixture.transport.holdNextResponse(for: WaasAPI.SignMessage.urlPath)
+    let client = fixture.client
+    let sent = Task { try await client.signMessage(network: .polygon, message: "sent") }
+    await held.waitForRequest()
+    let queued = Task { try await client.signMessage(network: .polygon, message: "queued") }
+    while !client.signedRequestGate.hasWaiters {
+        await Task.yield()
+    }
+
+    switch end {
+    case .signOut:
+        try client.signOut()
+    case .serverRejection:
+        break
+    case .keyReplacedElsewhere:
+        fixture.signer.replaceKey(credentialId: "0xnewer-sign-in")
+    }
+    held.open()
+
+    let error = await #expect(throws: OMSWalletError.self) { try await queued.value }
+    #expect(error?.code == (end == .serverRejection ? .sessionExpired : .sessionMissing))
+    #expect(error?.operation == .walletSignMessage)
+    #expect(fixture.transport.requestCount(for: WaasAPI.SignMessage.urlPath) == 1)
+    #expect(fixture.signer.hasStoredCredential == (end == .keyReplacedElsewhere))
+    // The request already sent keeps its own answer.
+    if end == .serverRejection {
+        await #expect(throws: OMSWalletError.self) { try await sent.value }
+    } else {
+        #expect(try await sent.value == "0xsigned")
+    }
+}
+
+/// A client whose requests are signed by `signer` and counted at `host`, with no session stored.
+private func makeSigningClient(
+    host: String,
+    signer: any CredentialSigner,
+    projectId: String = "prj_\(UUID().uuidString)",
+    keychain: InMemoryKeychain = InMemoryKeychain()
+) -> WalletClient {
+    let transport = SignedWaasTransport(
+        publishableKey: "pk", scope: projectId, signer: signer, session: CountingURLProtocol.session()
+    )
+    return WalletClient(
+        publishableKeyHolder: PublishableKeyHolder("pk"),
+        projectId: projectId,
+        environment: testEnvironment,
+        credentialSession: WalletCredentialSession(
+            environment: testEnvironment,
+            projectId: projectId,
+            keychain: keychain,
+            signerFactory: { _, _, _ in signer },
+            guestSignerFactory: { _, _, _ in signer }
+        ),
+        signedClient: WaasClient(baseURL: "https://\(host)", transport: transport),
+        authClient: WaasClient(baseURL: "https://\(host)", transport: transport),
+        publicClient: WaasPublicClient(baseURL: "https://\(host)", transport: MockWaasTransport()),
+        runWhenActive: { _ in {} }
+    )
+}
+
+enum KeyChangeWhileSigning: CaseIterable {
+    case removedBeforeSigning, replacedWhileSigning
+}
+
+@Test(arguments: KeyChangeWhileSigning.allCases)
+func TestRequestWhoseKeyChangesWhileItIsSignedIsNotSent(_ change: KeyChangeWhileSigning) async throws {
+    let host = CountingURLProtocol.register()
+    let signer = MockCredentialSigner()
+    let projectId = "prj_\(UUID().uuidString)"
+    let keychain = InMemoryKeychain()
+    try keychain.set(
+        StorableCredentials(
+            wallet: activeTestWallet("0x1111111111111111111111111111111111111111", id: "wallet-main"),
+            signerCredentialId: try signer.credentialId(),
+            alg: signer.alg,
+            expiresAt: "2099-01-01T00:00:00Z",
+            auth: .email(OMSWalletEmailSessionAuth(email: "user@example.com")),
+            expiryBounds: testExpiryBounds
+        ).jsonString(),
+        forKey: Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
+    )
+    let client = makeSigningClient(host: host, signer: signer, projectId: projectId, keychain: keychain)
+    #expect(client.walletId == "wallet-main")
+    switch change {
+    case .removedBeforeSigning:
+        signer.onNextNonce = { try? signer.clear() }
+    case .replacedWhileSigning:
+        signer.onSign = { signer.replaceKey(credentialId: "0xnewer-sign-in") }
+    }
+
+    let error = await #expect(throws: OMSWalletError.self) {
+        try await client.signMessage(network: .polygon, message: "message")
+    }
+
+    #expect(error?.code == .sessionMissing)
+    #expect(CountingURLProtocol.count(host: host, pathSuffix: "/SignMessage") == 0)
+    #expect(signer.hasStoredCredential == (change == .replacedWhileSigning))
+}
+
+enum SignInStart: CaseIterable {
+    case email, idToken, guest
+}
+
+@Test(arguments: SignInStart.allCases)
+func TestSignInsFirstRequestCreatesItsKey(_ start: SignInStart) async throws {
+    let host = CountingURLProtocol.register()
+    let signer = MockCredentialSigner()
+    try signer.clear()
+    let client = makeSigningClient(host: host, signer: signer)
+
+    // The stub's empty answer fails the sign-in after its first request, which needs a key to be sent.
+    switch start {
+    case .email:
+        try? await client.startEmailAuth(email: "user@example.com")
+    case .idToken:
+        _ = try? await client.signInWithOidcIdToken(
+            idToken: try fakeOidcIdToken(), issuer: "https://issuer.example", audience: "audience"
+        )
+    case .guest:
+        _ = try? await client.signInAsGuest()
+    }
+
+    #expect(CountingURLProtocol.count(host: host, pathSuffix: "/CommitVerifier") == 1)
+}

@@ -6,6 +6,9 @@
         "path": "OMSWallet"
       },
       {
+        "path": "OMSWalletAttestationPolicy"
+      },
+      {
         "path": "WalletClient"
       }
     ]
@@ -45,6 +48,36 @@
       },
       {
         "path": "WalletClient.handleOIDCRedirectCallback(_:walletSelection:sessionLifetimeSeconds:)"
+      },
+      {
+        "path": "WalletClient.signInAsGuest(walletType:)"
+      },
+      {
+        "path": "WalletClient.deleteGuestAccount()"
+      },
+      {
+        "path": "WalletClient.listAccounts()"
+      },
+      {
+        "path": "WalletClient.startEmailLink(email:)"
+      },
+      {
+        "path": "WalletClient.completeEmailLink(code:)"
+      },
+      {
+        "path": "WalletClient.linkOidcIdToken(idToken:issuer:audience:provider:providerLabel:)"
+      },
+      {
+        "path": "WalletClient.startOIDCRedirectLink(provider:loginHint:authorizeParams:)"
+      },
+      {
+        "path": "WalletClient.startOIDCRedirectLink(provider:omsRelayReturnURI:loginHint:)"
+      },
+      {
+        "path": "WalletClient.handleOIDCRedirectLinkCallback(_:)"
+      },
+      {
+        "path": "WalletClient.unlinkAccount(identity:)"
       },
       {
         "path": "WalletClient.listWallets()"
@@ -140,6 +173,24 @@
         "path": "SmartSessionGrant"
       },
       {
+        "path": "SmartSessionRuleOperation"
+      },
+      {
+        "path": "ContractCallParamConstraint"
+      },
+      {
+        "path": "TypedDataSignGrant"
+      },
+      {
+        "path": "TypedDataDomainPin"
+      },
+      {
+        "path": "TypedDataFieldConstraint"
+      },
+      {
+        "path": "SmartSessionUsageWindow"
+      },
+      {
         "path": "AccessGrantType"
       },
       {
@@ -161,7 +212,19 @@
         "path": "SmartSessionGrantUsage"
       },
       {
+        "path": "SmartSessionWindowUsage"
+      },
+      {
+        "path": "LinkedAccount"
+      },
+      {
+        "path": "OMSWalletIdentity"
+      },
+      {
         "path": "CustomOIDCProviderConfiguration"
+      },
+      {
+        "path": "OAuthProviderType"
       },
       {
         "path": "OIDCAuthMode"
@@ -192,6 +255,9 @@
       },
       {
         "path": "OMSWalletOidcSessionAuthFlow"
+      },
+      {
+        "path": "OMSWalletOAuth2SessionAuth"
       },
       {
         "path": "OMSWalletSessionChangeEvent"
@@ -241,22 +307,22 @@
         "path": "WalletClient.isValidTronTypedDataSignature(walletAddress:typedData:signature:)"
       },
       {
-        "path": "WalletClient.sendTransaction(network:to:value:selectFeeOption:mode:waitForStatus:statusPolling:)"
+        "path": "WalletClient.sendTransaction(network:to:value:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:)"
+        "path": "WalletClient.sendTransaction(network:request:selectFeeOption:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:)"
+        "path": "WalletClient.sendSolanaTransfer(network:asset:to:amount:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.sendTronTransaction(network:to:value:data:selectFeeOption:waitForStatus:statusPolling:)"
+        "path": "WalletClient.sendTronTransaction(network:to:value:data:maxBurn:selectFeeOption:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:)"
+        "path": "WalletClient.callContract(network:contractAddress:method:args:selectFeeOption:mode:waitForStatus:statusPolling:onPrepared:)"
       },
       {
-        "path": "WalletClient.callTronContract(network:contractAddress:method:args:selectFeeOption:waitForStatus:statusPolling:)"
+        "path": "WalletClient.callTronContract(network:contractAddress:method:args:maxBurn:selectFeeOption:waitForStatus:statusPolling:onPrepared:)"
       },
       {
         "path": "WalletClient.getTransactionStatus(txnId:)"
@@ -370,6 +436,9 @@
       },
       {
         "path": "TronTokenStandard"
+      },
+      {
+        "path": "IndexerNetworkError"
       },
       {
         "path": "GetBalancesParams"

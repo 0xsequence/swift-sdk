@@ -34,30 +34,54 @@ private struct GetTronBalancesResponse: Decodable {
     let errors: [TronNetworkError]
 }
 
-private struct GatewayNativeTokenBalances: Decodable {
+/// One network's part of an IndexerGateway answer. Only a network that failed, with an
+/// `errorReason`, may leave out its `results`.
+private struct GatewayGroup<Result: Decodable>: Decodable {
     let chainId: Int64
-    let results: [NativeTokenBalance]
+    let results: [Result]
+    let errorReason: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case chainId
+        case results
+        case errorReason
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        chainId = try container.decode(Int64.self, forKey: .chainId)
+        errorReason = try container.decodeIfPresent(String.self, forKey: .errorReason)
+        results = (errorReason ?? "").isEmpty
+            ? try container.decode([Result].self, forKey: .results)
+            : try container.decodeIfPresent([Result].self, forKey: .results) ?? []
+    }
 }
 
-private struct GatewayTokenBalances: Decodable {
-    let chainId: Int64
-    let results: [ContractTokenBalance]
-}
+/// A native balance row, or the reason the gateway could not read it.
+private struct GatewayNativeRow: Decodable {
+    let balance: NativeTokenBalance?
+    let errorReason: String?
 
-private struct GatewayTransactions: Decodable {
-    let chainId: Int64
-    let results: [Transaction]
+    private enum CodingKeys: String, CodingKey {
+        case errorReason
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        errorReason = try container.decodeIfPresent(String.self, forKey: .errorReason)
+        balance = (errorReason ?? "").isEmpty ? try NativeTokenBalance(from: decoder) : nil
+    }
 }
 
 private struct GetTokenBalancesDetailsResponse: Decodable {
     let page: TokenBalancesPage?
-    let nativeBalances: [GatewayNativeTokenBalances]
-    let balances: [GatewayTokenBalances]
+    let nativeBalances: [GatewayGroup<GatewayNativeRow>]
+    let balances: [GatewayGroup<ContractTokenBalance>]
 }
 
 private struct GetTransactionHistoryResponse: Decodable {
     let page: TokenBalancesPage?
-    let transactions: [GatewayTransactions]
+    let transactions: [GatewayGroup<Transaction>]
 }
 
 @available(macOS 12.0, iOS 15.0, *)
@@ -88,8 +112,12 @@ public final class IndexerClient: Sendable {
         self.decoder = JSONDecoder()
     }
 
+    /// Returns native and token balances of an EVM address. Check `errors` for networks that did
+    /// not answer. Throws `OMSWalletError` with `httpError`, `requestFailed` or `invalidResponse`.
+    /// An address that is not `0x` and 40 hex digits throws `validationError`.
     public func getBalances(_ params: GetBalancesParams) async throws -> BalancesResult {
         try await runOMSWalletOperation(.indexerGetBalances) {
+            try requireEvmWalletAddress(params.walletAddress)
             let chainScope = chainScope(networks: params.networks, networkType: params.networkType)
             let request = GetTokenBalancesDetailsRequest(
                 chainIds: chainScope.chainIds,
@@ -116,14 +144,21 @@ public final class IndexerClient: Sendable {
             return BalancesResult(
                 status: response.statusCode,
                 page: response.payload.page,
-                nativeBalances: flatten(response.payload.nativeBalances),
-                balances: flatten(response.payload.balances)
+                nativeBalances: flatten(response.payload.nativeBalances).compactMap(\.balance),
+                balances: flatten(response.payload.balances),
+                errors: networkErrors(
+                    failures(response.payload.nativeBalances, rowReason: \.errorReason)
+                        + failures(response.payload.balances)
+                )
             )
         }
     }
 
+    /// Returns the transaction history of an EVM address. Check `errors` for networks that did not
+    /// answer. Throws as `getBalances(_:)` does.
     public func getTransactionHistory(_ params: GetTransactionHistoryParams) async throws -> TransactionHistoryResult {
         try await runOMSWalletOperation(.indexerGetTransactionHistory) {
+            try requireEvmWalletAddress(params.walletAddress)
             let chainScope = chainScope(networks: params.networks, networkType: params.networkType)
             let request = GetTransactionHistoryRequest(
                 chainIds: chainScope.chainIds,
@@ -153,11 +188,14 @@ public final class IndexerClient: Sendable {
             return TransactionHistoryResult(
                 status: response.statusCode,
                 page: response.payload.page,
-                transactions: flatten(response.payload.transactions)
+                transactions: flatten(response.payload.transactions),
+                errors: networkErrors(failures(response.payload.transactions))
             )
         }
     }
 
+    /// Returns SOL and SPL balances of a Solana address. Throws `OMSWalletError` with `httpError`,
+    /// `requestFailed` or `invalidResponse`.
     public func getSolanaBalances(_ params: GetSolanaBalancesParams) async throws -> SolanaBalancesResult {
         try await runOMSWalletOperation(.indexerGetSolanaBalances) {
             let request = GetSolanaBalancesRequest(
@@ -186,6 +224,8 @@ public final class IndexerClient: Sendable {
         }
     }
 
+    /// Returns TRX and TRC-20 balances of a Tron address. Throws `OMSWalletError` with `httpError`,
+    /// `requestFailed` or `invalidResponse`.
     public func getTronBalances(_ params: GetTronBalancesParams) async throws -> TronBalancesResult {
         try await runOMSWalletOperation(.indexerGetTronBalances) {
             let request = GetTronBalancesRequest(
@@ -225,40 +265,12 @@ public final class IndexerClient: Sendable {
         let bodyData = try encoder.encode(request)
         let bodyString = String(data: bodyData, encoding: .utf8) ?? "{}"
 
-        let response: HttpResponse
-        do {
-            response = try await client.postJson(
-                baseUrl: baseUrl ?? environment.indexerGatewayUrl,
-                path: path,
-                body: bodyString,
-                headers: defaultHeaders(webRPCHeaderValue: webRPCHeaderValue)
-            )
-        } catch let error as CancellationError {
-            throw error
-        } catch let error as HttpError {
-            guard case .transport = error else {
-                throw error
-            }
-            let upstreamError = indexerTransportUpstreamError(error)
-            throw OMSWalletError(
-                code: .requestFailed,
-                message: upstreamError.message ?? error.localizedDescription,
-                operation: operation,
-                retryable: true,
-                upstreamError: upstreamError,
-                underlyingError: error
-            )
-        } catch {
-            let upstreamError = indexerTransportUpstreamError(error)
-            throw OMSWalletError(
-                code: .requestFailed,
-                message: upstreamError.message ?? error.localizedDescription,
-                operation: operation,
-                retryable: true,
-                upstreamError: upstreamError,
-                underlyingError: error
-            )
-        }
+        let response = try await client.postJson(
+            baseUrl: baseUrl ?? environment.indexerGatewayUrl,
+            path: path,
+            body: bodyString,
+            headers: defaultHeaders(webRPCHeaderValue: webRPCHeaderValue)
+        )
         try validateSuccessResponse(response, operation: operation)
 
         do {
@@ -323,9 +335,14 @@ public final class IndexerClient: Sendable {
                 status: response.statusCode,
                 fallbackMessage: fallbackMessage
             )
+            let isUnreadable = response.statusCode >= 500
+                && (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any] == nil
+            let message = isUnreadable
+                ? unreadableResponseMessage(status: response.statusCode)
+                : upstreamError.message ?? fallbackMessage
             throw OMSWalletError(
                 code: .httpError,
-                message: upstreamError.message ?? fallbackMessage,
+                message: messageWithKeyHint(message, status: response.statusCode),
                 operation: operation,
                 status: response.statusCode,
                 retryable: response.statusCode >= 500,
@@ -333,23 +350,6 @@ public final class IndexerClient: Sendable {
             )
         }
     }
-}
-
-private func indexerTransportUpstreamError(_ error: any Error) -> OMSWalletUpstreamError {
-    if let httpError = error as? HttpError,
-       case .transport(let underlyingError) = httpError {
-        return OMSWalletUpstreamError(
-            service: .indexer,
-            name: String(describing: type(of: underlyingError)),
-            message: underlyingError.localizedDescription
-        )
-    }
-
-    return OMSWalletUpstreamError(
-        service: .indexer,
-        name: String(describing: type(of: error)),
-        message: error.localizedDescription
-    )
 }
 
 private func indexerResponseUpstreamError(
@@ -414,16 +414,29 @@ private struct GetTransactionHistoryRequest: Encodable {
     let page: TokenBalancesPageRequest
 }
 
-private func flatten(_ groups: [GatewayNativeTokenBalances]) -> [NativeTokenBalance] {
+private func flatten<Result>(_ groups: [GatewayGroup<Result>]) -> [Result] {
     groups.flatMap(\.results)
 }
 
-private func flatten(_ groups: [GatewayTokenBalances]) -> [ContractTokenBalance] {
-    groups.flatMap(\.results)
+/// The reasons one group reports: its own, then those of its rows.
+private func failures<Result>(
+    _ groups: [GatewayGroup<Result>],
+    rowReason: (Result) -> String? = { _ in nil }
+) -> [(chainId: Int64, reason: String?)] {
+    groups.flatMap { group in
+        ([group.errorReason] + group.results.map(rowReason)).map { (group.chainId, $0) }
+    }
 }
 
-private func flatten(_ groups: [GatewayTransactions]) -> [Transaction] {
-    groups.flatMap(\.results)
+/// One error for each distinct network and reason, in response order.
+private func networkErrors(_ failures: [(chainId: Int64, reason: String?)]) -> [IndexerNetworkError] {
+    var errors: [IndexerNetworkError] = []
+    for case let (chainId, reason?) in failures where !reason.isEmpty {
+        if !errors.contains(where: { $0.chainId == chainId && $0.reason == reason }) {
+            errors.append(IndexerNetworkError(chainId: chainId, reason: reason))
+        }
+    }
+    return errors
 }
 
 private func nonEmpty<T>(_ values: [T]?) -> [T]? {

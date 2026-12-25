@@ -36,48 +36,4 @@ public struct TokenMetadataAsset: Codable, Sendable {
         self.height = height
         self.updatedAt = updatedAt
     }
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case collectionId
-        case tokenId
-        case url
-        case metadataField
-        case name
-        case filesize
-        case mimeType
-        case width
-        case height
-        case updatedAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decodeIfPresent(Int64.self, forKey: .id)
-        self.collectionId = try container.decodeIfPresent(Int64.self, forKey: .collectionId)
-        self.tokenId = try container.decodeIfPresent(String.self, forKey: .tokenId)
-        self.url = try container.decodeIfPresent(String.self, forKey: .url)
-        self.metadataField = try container.decodeIfPresent(String.self, forKey: .metadataField)
-        self.name = try container.decodeIfPresent(String.self, forKey: .name)
-        self.filesize = try container.decodeIfPresent(Int64.self, forKey: .filesize)
-        self.mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
-        self.width = try container.decodeIfPresent(Int.self, forKey: .width)
-        self.height = try container.decodeIfPresent(Int.self, forKey: .height)
-        self.updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(id, forKey: .id)
-        try container.encodeIfPresent(collectionId, forKey: .collectionId)
-        try container.encodeIfPresent(tokenId, forKey: .tokenId)
-        try container.encodeIfPresent(url, forKey: .url)
-        try container.encodeIfPresent(metadataField, forKey: .metadataField)
-        try container.encodeIfPresent(name, forKey: .name)
-        try container.encodeIfPresent(filesize, forKey: .filesize)
-        try container.encodeIfPresent(mimeType, forKey: .mimeType)
-        try container.encodeIfPresent(width, forKey: .width)
-        try container.encodeIfPresent(height, forKey: .height)
-        try container.encodeIfPresent(updatedAt, forKey: .updatedAt)
-    }
 }

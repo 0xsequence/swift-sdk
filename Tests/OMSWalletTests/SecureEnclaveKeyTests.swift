@@ -16,14 +16,16 @@ private func restore(
     keychain: InMemoryKeychain,
     signer: MockCredentialSigner,
     projectId: String,
-    storedCredentials: StorableCredentials? = nil
+    storedCredentials: StorableCredentials? = nil,
+    runWhenProtectedDataAvailable: @escaping (Bool, @escaping @Sendable () -> Void) -> ForegroundActivation.Cancel = { _, _ in {} }
 ) -> MockWalletClientFixture {
     makeMockWalletClient(
         projectId: projectId,
         keychain: keychain,
         signer: signer,
         currentDate: { restoredAt },
-        storedCredentials: storedCredentials
+        storedCredentials: storedCredentials,
+        runWhenProtectedDataAvailable: runWhenProtectedDataAvailable
     )
 }
 
@@ -72,6 +74,37 @@ private func replayedExpiry(_ client: WalletClient) async throws -> OMSWalletExp
     #expect(relaunched.client.session == nil)
     #expect(try await replayedExpiry(relaunched.client)?.expiredAt == "2026-01-01T00:00:00Z")
     #expect(relaunched.transport.requestCount(for: WaasAPI.GetCredential.urlPath) == 0)
+}
+
+@Test @MainActor func TestSoftwareKeyIsKeptUntilItsSessionRecordCanBeRewritten() async throws {
+    let keychain = InMemoryKeychain()
+    let signer = MockCredentialSigner()
+    let projectId = "proj_\(UUID().uuidString)"
+    let stored = try record(signer)
+    signer.holdOnlyUnusableKey()
+    keychain.unreadableKey = Constants.credentialsStorageKey(environment: testEnvironment, scope: projectId)
+
+    let retry = LockedBox<(@Sendable () -> Void)?>(nil)
+
+    let fixture = restore(
+        keychain: keychain,
+        signer: signer,
+        projectId: projectId,
+        storedCredentials: stored,
+        runWhenProtectedDataAvailable: { _, body in
+            retry.withValue { $0 = body }
+            return {}
+        }
+    )
+
+    #expect(signer.unusableKeyCredentialId != nil)
+
+    keychain.unreadableKey = nil
+    let restoreAgain = try #require(retry.withValue { $0 })
+    restoreAgain()
+
+    let expired = try #require(try await replayedExpiry(fixture.client))
+    #expect(expired.expiredAt == "2026-01-01T00:00:00Z")
 }
 
 @Test func TestLeftoverSoftwareKeyIsDeletedWithoutEndingTheSessionItDoesNotSign() throws {

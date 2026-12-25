@@ -3,6 +3,137 @@
 This document records breaking changes and the steps to migrate between published
 versions of `oms-wallet-swift-sdk`.
 
+## Unreleased (WaaS v1.3.0)
+
+### WaaS v1.3.0 is required
+
+This release targets WaaS v1.3.0 and does not work with earlier WaaS deployments:
+
+- Sign-in, account linking, wallet import, and listing, selecting, creating and claiming wallets
+  require `Sequence/2` attestations, which bind the request's `OMS-Wallet-Signature` header. Staging and Production trust only the v1.3.0 enclave
+  measurements.
+  A non-2xx answer to these calls that carries no attestation is `.requestFailed` with its HTTP
+  status, not `.attestationVerificationFailed`.
+- The `GetCredential` fallback for WaaS deployments without it was removed: a failed expiry read is
+  now always a failure, never "unsupported".
+
+Release apps on this version only after WaaS v1.3.0 runs in the environments they use.
+
+### Attestation policy
+
+`OMSWallet(publishableKey:)` gains `attestationPolicy: OMSWalletAttestationPolicy = .pinned`. The
+default keeps today's PCR0 pinning. `.council` (trusted third party endorsements in the
+`X-Attestation-Endorsement` header) and `.both` throw `.validationError` in every environment until
+a release ships trusted third party keys; they never fall back to `.pinned`. No change is needed
+for code that does not pass the argument.
+
+### New enum cases
+
+Add cases to exhaustive `switch` statements over these public enums:
+
+- `OMSWalletSessionAuth`: `.oauth2(OMSWalletOAuth2SessionAuth)` (X sign-in) and `.guest`.
+- `SmartSessionGrant`: `.contractCall(to:signature:params:)`, `.typedDataSign(_:)` and
+  `.unknown(kind:)`, a grant kind this SDK version does not know.
+- `WalletImportCipherSuite`: `.mlkem768X25519Sha256Aes256Gcm` and
+  `.mlkem768X25519Sha256ChaCha20Poly1305`.
+- `OMSWalletErrorCode`: `.walletOutcomeUnconfirmed`, `.stepUpRequired`, `.guardRejected`,
+  `.guardUnavailable`, `.guestWalletUnreachable`, `.feeOptionNotSelected`, `.codeIncorrect`,
+  `.codeExpired` and `.signInCancelled`.
+- `OMSWalletOperation`: the guest and account-linking operations.
+
+### `SmartSessionGrant.nativeTransfer` recipients are optional
+
+`.nativeTransfer` is now `.nativeTransfer(to: [String]?, limit:)`: `nil` allows any recipient, a
+list allows those recipients. `SmartSessionGrant.nativeTransfer(to: "0x…", limit:)` with one
+recipient still compiles; pattern matches need the new shape:
+
+```swift
+// 0.4.x
+case .nativeTransfer(let to, let limit):   // to: String
+
+// Unreleased
+case .nativeTransfer(let to, let limit):   // to: [String]?
+```
+
+### Fee balances
+
+`FeeOptionWithBalance.available` is `nil` when the token's decimals are unknown (previously the
+amount in base units). `availableRaw` is unchanged.
+
+### `onPrepared`
+
+Every send and contract call takes an optional `onPrepared`, awaited with the `txnId` before
+anything is submitted. If it throws, nothing is sent.
+
+### Errors
+
+- `createWallet`, `claimWallet`, `importWallet`, `importEncryptedWallet`, the wallet a sign-in
+  creates or claims, and `authorizeRemoteAccess` throw `.walletOutcomeUnconfirmed`, not retryable,
+  when the request may have reached WaaS without a definite answer: a timeout, a lost connection, a
+  5xx, an unreadable `2xx` answer, or `7206` (previously `.requestFailed` or `.httpError`). An HTTP
+  4xx stays the ordinary request error, and an answer that fails attestation is
+  `.attestationVerificationFailed`.
+  Call `listWallets()` (from a sign-in call, sign in again) or `listAccess()` before trying again. A
+  stale nonce (`7206`) is no longer resent for creating, claiming or importing.
+- Any other request still rejected for its nonce (`7206`) after the resends now has `retryable == true`:
+  WaaS answers `7206` before the method runs.
+- A first `Execute` WaaS refuses with `InvalidRequest` (`7200`), `TransactionNotFound` (`7308`),
+  `InvalidFeeOption` (`7310`), `GuardRejected` (`7315`) or `GuardUnavailable` (`7316`) is now a
+  request failure on every chain, without `txnId`: WaaS v1.3.0 returns these before submitting.
+  An `Execute` with no answer, a 5xx or `TransactionBroadcastFailed` (`7311`) is sent again with
+  the same `txnId` up to three times before it is reported as `.transactionExecutionUnconfirmed`.
+- A session key that cannot be created or used to sign throws `.storageError` (previously
+  `.requestFailed`). An error thrown by a fee option selector or `onPrepared` throws `.validationError`, with that
+  error as `underlyingError`.
+- `signMessage` refuses messages starting with `OMS Wallet reserved message:`, and the active
+  wallet cannot call itself (`sendTransaction` with `data`, contract calls and token transfers to
+  its own address). Both throw `.validationError`.
+- A send whose session or active wallet changes before its `Execute` goes out (during preparation
+  or fee selection) now throws `.sessionMissing` and submits nothing. Before, the transaction was
+  still submitted.
+- A selector that returns `nil` for an unsponsored transaction, and `.firstAvailable` finding no
+  option covered by the wallet's balance, throw `.feeOptionNotSelected` (previously `.validationError`).
+- A wrong emailed code throws `.codeIncorrect`, and an expired or exhausted one `.codeExpired`
+  (previously `.requestFailed`).
+- A redirect the user cancelled at the provider throws `.signInCancelled` (previously
+  `.validationError`).
+- Messages changed: WaaS errors append their reason, and `Invalid publishableKey.` now says which
+  key is expected. A key containing whitespace is refused.
+- `getBalances`, `getTransactionHistory` and the EVM signature checks refuse a `walletAddress` that
+  is not `0x` and 40 hex digits with `.validationError`, before any request.
+
+### EVM address checksums
+
+A mixed-case EVM address whose EIP-55 checksum does not match now throws `.validationError` before
+any request, when it is a `sendTransaction` recipient, a `callContract` `contractAddress` or
+`address` argument, or the token, recipient, contract or `address` parameter constraint value of an
+`authorizeRemoteAccess` grant. All-lowercase and all-uppercase addresses are accepted as before.
+
+### Indexer network errors
+
+`BalancesResult` and `TransactionHistoryResult` gain `errors: [IndexerNetworkError]`, the networks
+that failed to answer. Their balances or transactions are missing from the result, not zero. Both
+initializers default it to `[]`.
+
+### Typed data numbers
+
+The typed data signing and verification methods send `typedData` as JSON text, so integers are
+signed exactly. A `.number` of 2^53 or more, which may already be rounded, now throws
+`.validationError`. Pass such an integer as a decimal `.string`.
+
+### Tron `maxBurn`
+
+`sendTronTransaction` and `callTronContract` gain an optional `maxBurn: String? = nil`, the most
+TRX in sun the transaction may burn. Existing calls compile unchanged. With a cap, WaaS refuses a
+transaction that could burn more (`.requestFailed`, `status == 400`, `upstreamError.code ==
+"7200"`) and nothing is sent.
+
+### Wallet import uses X-Wing on iOS 26 and macOS 26
+
+`importWallet(privateKey:reference:)` seals keys with HPKE X-Wing
+(`mlkem768-x25519-sha256-aes256gcm`) on iOS 26 and macOS 26 or later, and with P-256 below. Nothing
+changes for callers.
+
 ## 0.4.0
 
 ### Install with Swift Package Manager
@@ -10,7 +141,7 @@ versions of `oms-wallet-swift-sdk`.
 `0.4.0` and later are published only through Swift Package Manager; the last CocoaPods release is
 `0.3.1`. Remove `pod 'oms-wallet-swift-sdk'` from your `Podfile`, run `pod install`, and add the
 package `https://github.com/0xsequence/swift-sdk.git` with the `OMSWallet` product, as described
-in the [README](README.md#installation).
+in the [README](README.md#install).
 
 ### Active wallet replaces `walletAddress`
 
@@ -245,8 +376,8 @@ for wallet in result.claimableWallets {
 `OMSWalletSession.expiresAt` and `OMSWalletExpiredSession.expiredAt` are now ISO-8601
 `String`s instead of `Date`s. `expiresAt` starts as the sign-in's `WalletCredential.expiresAt` and
 follows the wallet API's sliding expiry as the SDK refreshes it (see Sliding session expiry);
-`expiredAt` is the session's expiry, or the time the SDK found its keychain key replaced by another
-process when that came first. `OMSWalletSession.init(expiresAt:auth:)` and `OMSWalletExpiredSession.init` take a
+`expiredAt` is the session's expiry, or the time the SDK found that the session had ended when that
+came first. `OMSWalletSession.init(expiresAt:auth:)` and `OMSWalletExpiredSession.init` take a
 `String`. Parse the value when you need a `Date`; the wallet API may include fractional seconds:
 
 ```swift
@@ -272,7 +403,7 @@ requested lifetime has run out it is restored and the expiry refresh after the r
 session active in memory that reaches its local expiry ends at once if its lifetime has run out, and
 is otherwise checked with the wallet API before it is treated as ended. The check (`GetCredential`)
 counts as use, so on iOS it runs once the app is active (right away when it already is): a background
-launch or an app extension does not extend an idle session.
+launch does not extend an idle session.
 
 An idle session ends about 10 days after its last use, and never after the requested lifetime. With
 an accurate device clock and an app that keeps running, an ended session is noticed at its expiry.

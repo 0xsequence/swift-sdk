@@ -28,34 +28,7 @@ final class RequestUtils {
     ) -> String {
         let inputData = Data("\(challenge)\(code)".utf8)
         let hashed = SHA256.hash(data: inputData)
-        let base64Hash = Data(hashed).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        
-        return base64Hash
-    }
-}
-
-enum OidcIdTokenError: Error, Equatable, Sendable {
-    case missingPayload
-    case invalidPayload
-    case missingExpiration
-    case invalidExpiration
-}
-
-extension OidcIdTokenError: LocalizedError {
-    var errorDescription: String? {
-        switch self {
-        case .missingPayload:
-            return "OIDC ID token must contain header and payload sections."
-        case .invalidPayload:
-            return "OIDC ID token payload is invalid."
-        case .missingExpiration:
-            return "OIDC ID token is missing an exp claim."
-        case .invalidExpiration:
-            return "OIDC ID token exp claim is invalid."
-        }
+        return base64UrlEncode(Data(hashed))
     }
 }
 
@@ -63,12 +36,16 @@ enum OidcIdToken {
     static func expiresAtEpochSeconds(_ idToken: String) throws -> Int64 {
         let payload = try parsePayload(idToken)
         guard let value = payload["exp"] else {
-            throw OidcIdTokenError.missingExpiration
+            throw invalid("OIDC ID token is missing an exp claim.")
         }
         guard let expiration = epochSeconds(from: value) else {
-            throw OidcIdTokenError.invalidExpiration
+            throw invalid("OIDC ID token exp claim is invalid.")
         }
         return expiration
+    }
+
+    private static func invalid(_ message: String) -> OMSWalletError {
+        OMSWalletError(code: .validationError, message: message)
     }
 
     static func handleHash(_ idToken: String) -> String {
@@ -79,12 +56,12 @@ enum OidcIdToken {
     private static func parsePayload(_ idToken: String) throws -> [String: Any] {
         let parts = idToken.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count >= 2 else {
-            throw OidcIdTokenError.missingPayload
+            throw invalid("OIDC ID token must contain header and payload sections.")
         }
         guard let data = base64UrlDecode(String(parts[1])),
               let object = try? JSONSerialization.jsonObject(with: data),
               let payload = object as? [String: Any] else {
-            throw OidcIdTokenError.invalidPayload
+            throw invalid("OIDC ID token payload is invalid.")
         }
         return payload
     }
@@ -110,21 +87,5 @@ enum OidcIdToken {
             return Int64(value)
         }
         return nil
-    }
-
-    private static func base64UrlEncode(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    private static func base64UrlDecode(_ value: String) -> Data? {
-        var base64 = value
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let padding = (4 - base64.count % 4) % 4
-        base64.append(String(repeating: "=", count: padding))
-        return Data(base64Encoded: base64)
     }
 }

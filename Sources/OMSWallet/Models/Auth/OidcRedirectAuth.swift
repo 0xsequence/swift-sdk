@@ -16,6 +16,21 @@ public enum OIDCAuthMode: String, Codable, Equatable, Sendable {
     }
 }
 
+/// How OMS Wallet verifies a redirect sign-in: an OIDC ID token, or a provider's OAuth 2.0 user
+/// endpoint.
+public enum OAuthProviderType: String, Codable, Equatable, Sendable {
+    case oidc
+    /// A provider that issues no ID token, such as X.
+    case oauth2
+
+    var waasValue: IdentityType {
+        switch self {
+        case .oidc: .oidc
+        case .oauth2: .oauth2
+        }
+    }
+}
+
 /// A caller-owned OIDC provider configuration for authorization-code redirect auth.
 public struct CustomOIDCProviderConfiguration: Sendable {
     public let issuer: String
@@ -27,6 +42,9 @@ public struct CustomOIDCProviderConfiguration: Sendable {
     public let providerRedirectURI: String
     public let authorizeParams: [String: String]
     public let authMode: OIDCAuthMode
+    /// `.oauth2` for a provider that issues no ID token, such as X: the wallet service reads the
+    /// identity from the provider's user endpoint.
+    public let providerType: OAuthProviderType
 
     public init(
         issuer: String,
@@ -37,7 +55,8 @@ public struct CustomOIDCProviderConfiguration: Sendable {
         providerLabel: String? = nil,
         scopes: [String] = [],
         authorizeParams: [String: String] = [:],
-        authMode: OIDCAuthMode = .authCodePKCE
+        authMode: OIDCAuthMode = .authCodePKCE,
+        providerType: OAuthProviderType = .oidc
     ) {
         self.issuer = issuer
         self.clientID = clientID
@@ -48,6 +67,28 @@ public struct CustomOIDCProviderConfiguration: Sendable {
         self.providerRedirectURI = providerRedirectURI
         self.authorizeParams = authorizeParams
         self.authMode = authMode
+        self.providerType = providerType
+    }
+
+    /// The issuer the wallet service reports for X identities.
+    public static let xIssuer = "https://x.com"
+
+    /// Sign in with X through your own X app. Register `providerRedirectURI` as the app's callback
+    /// URL, and configure the app's client ID and secret for the project. X expires the
+    /// authorization code 30 seconds after the redirect, so handle the callback as soon as it
+    /// arrives. X reports an email only for accounts with a confirmed one.
+    public static func x(clientID: String, providerRedirectURI: String) -> CustomOIDCProviderConfiguration {
+        CustomOIDCProviderConfiguration(
+            issuer: xIssuer,
+            clientID: clientID,
+            authorizationURL: "https://x.com/i/oauth2/authorize",
+            providerRedirectURI: providerRedirectURI,
+            provider: "x",
+            providerLabel: "X",
+            scopes: ["users.read", "tweet.read", "users.email"],
+            authMode: .authCodePKCE,
+            providerType: .oauth2
+        )
     }
 }
 
@@ -71,44 +112,35 @@ public enum OMSRelayOIDCProviders {
     public static let apple = OMSRelayOIDCProvider(kind: .apple)
 }
 
-struct ResolvedOIDCProviderConfiguration: Sendable {
-    let issuer: String
-    let clientID: String
-    let authorizationURL: String
-    let provider: String?
-    let providerLabel: String?
-    let scopes: [String]
-    let authorizeParams: [String: String]
-    let authMode: OIDCAuthMode
-}
-
 extension OMSRelayOIDCProvider {
-    var resolvedConfiguration: ResolvedOIDCProviderConfiguration {
+    /// The provider as the OMS relay is registered with it, which receives its callback at
+    /// `providerRedirectURI`.
+    func configuration(providerRedirectURI: String) -> CustomOIDCProviderConfiguration {
         switch kind {
         case .google:
-            return ResolvedOIDCProviderConfiguration(
+            return CustomOIDCProviderConfiguration(
                 issuer: "https://accounts.google.com",
                 clientID: "913882656162-7l4ofa0ou2hqo90umlkenhdop1f5inba.apps.googleusercontent.com",
                 authorizationURL: "https://accounts.google.com/o/oauth2/v2/auth",
+                providerRedirectURI: providerRedirectURI,
                 provider: "google",
                 providerLabel: "Google",
                 scopes: ["openid", "email", "profile"],
                 authorizeParams: [
                     "access_type": "offline",
                     "prompt": "consent"
-                ],
-                authMode: .authCodePKCE
+                ]
             )
         case .apple:
-            return ResolvedOIDCProviderConfiguration(
+            return CustomOIDCProviderConfiguration(
                 issuer: "https://appleid.apple.com",
                 clientID: "service.oms.polygon.technology",
                 authorizationURL: "https://appleid.apple.com/auth/authorize",
+                providerRedirectURI: providerRedirectURI,
                 provider: "apple",
                 providerLabel: "Apple",
                 scopes: ["openid", "email"],
-                authorizeParams: ["response_mode": "form_post"],
-                authMode: .authCodePKCE
+                authorizeParams: ["response_mode": "form_post"]
             )
         }
     }
@@ -120,21 +152,6 @@ extension OMSRelayOIDCProvider {
         case .apple:
             return "apple"
         }
-    }
-}
-
-extension CustomOIDCProviderConfiguration {
-    var resolvedConfiguration: ResolvedOIDCProviderConfiguration {
-        ResolvedOIDCProviderConfiguration(
-            issuer: issuer,
-            clientID: clientID,
-            authorizationURL: authorizationURL,
-            provider: provider,
-            providerLabel: providerLabel,
-            scopes: scopes,
-            authorizeParams: authorizeParams,
-            authMode: authMode
-        )
     }
 }
 
@@ -155,6 +172,14 @@ public enum OIDCRedirectAuthResult: Sendable {
     case completed(CompleteAuthResult)
     case notOIDCRedirectCallback
     case noPendingAuth
+}
+
+/// The error for a redirect callback that carries the provider's `error`.
+func oidcProviderError(_ error: String, description: String?) -> any Error {
+    if error == "access_denied" || error == "user_cancelled_authorize" {
+        return OMSWalletError(code: .signInCancelled, message: "The sign-in was cancelled.", retryable: false)
+    }
+    return OIDCRedirectAuthError.providerError(description ?? "OIDC provider returned error: \(error)")
 }
 
 enum OIDCRedirectAuthError: Error, Equatable, Sendable {
@@ -219,6 +244,14 @@ struct PendingOIDCRedirectAuth: Codable, Sendable {
     let signerCredentialId: String
     let signerKeyType: SigningAlgorithm
     var consumed: Bool? = nil
+    /// `nil` for an OIDC provider.
+    var identityType: OAuthProviderType? = nil
+    /// Set when the redirect links an account to these wallets instead of signing in.
+    var linkWalletIds: [String]? = nil
+
+    var waasIdentityType: IdentityType {
+        (identityType ?? .oidc).waasValue
+    }
 
     var isConsumed: Bool {
         consumed == true
@@ -241,21 +274,6 @@ protocol OIDCRedirectAuthStore: Sendable {
     func clear() throws
 }
 
-enum OIDCRedirectAuthLockRegistry {
-    private static let registryLock = NSLock()
-    nonisolated(unsafe) private static var locks: [String: NSRecursiveLock] = [:]
-
-    static func lock(for key: String) -> NSRecursiveLock {
-        registryLock.lock()
-        defer { registryLock.unlock() }
-        if let existing = locks[key] {
-            return existing
-        }
-        let lock = NSRecursiveLock()
-        locks[key] = lock
-        return lock
-    }
-}
 
 @available(macOS 12.0, iOS 15.0, *)
 final class KeychainOIDCRedirectAuthStore: OIDCRedirectAuthStore, @unchecked Sendable {
@@ -334,7 +352,7 @@ enum OIDCRedirectAuth {
     }
 
     static func buildAuthorizationURL(
-        provider: ResolvedOIDCProviderConfiguration,
+        provider: CustomOIDCProviderConfiguration,
         redirectURI: String,
         state: String,
         challenge: String,
@@ -483,22 +501,6 @@ enum OIDCRedirectAuth {
         value
             .replacingOccurrences(of: "+", with: " ")
             .removingPercentEncoding ?? value
-    }
-
-    private static func base64UrlEncode(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    private static func base64UrlDecode(_ value: String) -> Data? {
-        var base64 = value
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let padding = (4 - base64.count % 4) % 4
-        base64.append(String(repeating: "=", count: padding))
-        return Data(base64Encoded: base64)
     }
 }
 

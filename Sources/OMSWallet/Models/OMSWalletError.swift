@@ -16,6 +16,31 @@ public enum OMSWalletErrorCode: String, Sendable {
     case storageError = "OMS_STORAGE_ERROR"
     case attestationVerificationFailed = "OMS_ATTESTATION_VERIFICATION_FAILED"
     case walletAddressAlreadyImported = "OMS_WALLET_ADDRESS_ALREADY_IMPORTED"
+    /// `createWallet`, `claimWallet`, an import or `authorizeRemoteAccess` failed after the request
+    /// may have reached the wallet service, so the wallet or access may exist. Check with
+    /// `listWallets()` or `listAccess()` before trying again.
+    case walletOutcomeUnconfirmed = "OMS_WALLET_OUTCOME_UNCONFIRMED"
+    /// Linking or unlinking an account needs a sign-in less than 10 minutes old. Sign in again,
+    /// then retry.
+    case stepUpRequired = "OMS_STEP_UP_REQUIRED"
+    /// The project's guard co-signer refused the transaction or signature.
+    case guardRejected = "OMS_GUARD_REJECTED"
+    /// The project's guard co-signer could not be reached; nothing was signed or sent.
+    case guardUnavailable = "OMS_GUARD_UNAVAILABLE"
+    /// The wallet service answered that the guest's saved wallet is gone or no longer owned by this
+    /// device's guest key, for example after the guest was upgraded on another device. An account
+    /// may own the wallet already, so offer account sign-in first; `deleteGuestAccount()` starts a
+    /// new guest.
+    case guestWalletUnreachable = "OMS_GUEST_WALLET_UNREACHABLE"
+    /// No fee option was chosen for an unsponsored transaction, or `.firstAvailable` found none
+    /// covered by the wallet's balance. Nothing was sent.
+    case feeOptionNotSelected = "OMS_FEE_OPTION_NOT_SELECTED"
+    /// The emailed code is wrong. The pending sign-in or link stays: try the code again.
+    case codeIncorrect = "OMS_CODE_INCORRECT"
+    /// The emailed code expired or had too many attempts: send a new one.
+    case codeExpired = "OMS_CODE_EXPIRED"
+    /// The user cancelled at the sign-in provider.
+    case signInCancelled = "OMS_SIGN_IN_CANCELLED"
 }
 
 public enum OMSWalletOperation: String, Sendable {
@@ -36,6 +61,15 @@ public enum OMSWalletOperation: String, Sendable {
     case walletImportEncryptedWallet = "wallet.importEncryptedWallet"
     case walletListWallets = "wallet.listWallets"
     case walletSignOut = "wallet.signOut"
+    case walletSignInAsGuest = "wallet.signInAsGuest"
+    case walletDeleteGuestAccount = "wallet.deleteGuestAccount"
+    case walletListAccounts = "wallet.listAccounts"
+    case walletStartEmailLink = "wallet.startEmailLink"
+    case walletCompleteEmailLink = "wallet.completeEmailLink"
+    case walletLinkOidcIdToken = "wallet.linkOidcIdToken"
+    case walletStartOIDCRedirectLink = "wallet.startOidcRedirectLink"
+    case walletHandleOIDCRedirectLinkCallback = "wallet.handleOidcRedirectLinkCallback"
+    case walletUnlinkAccount = "wallet.unlinkAccount"
     case walletListAccess = "wallet.listAccess"
     case walletListAccessPage = "wallet.listAccessPage"
     case walletListAccessPages = "wallet.listAccessPages"
@@ -135,6 +169,21 @@ public struct OMSWalletError: Error, LocalizedError, @unchecked Sendable {
     }
 }
 
+private let publishableKeyHint = "Check the publishable key in the OMS Dashboard. It must have no allowed origins, "
+    + "because this SDK sends no origin."
+
+/// `message`, followed for HTTP 401 by what to check.
+func messageWithKeyHint(_ message: String, status: Int?) -> String {
+    guard status == 401 else {
+        return message
+    }
+    return "\(message)\(message.hasSuffix(".") ? "" : ".") \(publishableKeyHint)"
+}
+
+func unreadableResponseMessage(status: Int) -> String {
+    "Unreadable response from the wallet service (HTTP \(status)). If this repeats, check the publishable key."
+}
+
 extension OMSWalletError {
     static func walletSelectionUnavailable(
         operation: OMSWalletOperation? = nil
@@ -161,8 +210,15 @@ extension OMSWalletError {
     ) -> OMSWalletError {
         OMSWalletError(
             code: .sessionMissing,
-            message: "No authenticated wallet session.",
+            message: "No authenticated wallet session. Sign in first with startEmailAuth(email:) or signInAsGuest().",
             operation: operation
+        )
+    }
+
+    static func noEmailSignInInProgress() -> OMSWalletError {
+        OMSWalletError(
+            code: .sessionMissing,
+            message: "No email sign-in in progress. Call startEmailAuth(email:) first."
         )
     }
 
@@ -197,6 +253,18 @@ extension OMSWalletError {
             operation: operation,
             underlyingError: underlyingError
         )
+    }
+}
+
+/// Runs a callback the app passed in. An error it throws is a `validationError` with that error as
+/// `underlyingError`; cancellation passes through.
+func runAppCallback<T>(_ callback: () async throws -> T) async throws -> T {
+    do {
+        return try await callback()
+    } catch let error as CancellationError {
+        throw error
+    } catch {
+        throw OMSWalletError(code: .validationError, message: error.localizedDescription, underlyingError: error)
     }
 }
 
@@ -239,7 +307,8 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
             txnId: omsError.txnId,
             retryable: omsError.retryable,
             upstreamError: omsError.upstreamError,
-            underlyingError: omsError
+            // A local error has no operation yet: naming it must not nest a copy of itself.
+            underlyingError: omsError.operation == nil ? omsError.underlyingError : omsError
         )
     }
 
@@ -247,7 +316,30 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
         return webRPCError.toOMSWalletError(operation: operation)
     }
 
+    if let unconfirmed = error as? WalletOutcomeUnconfirmedError {
+        let upstream = toOMSWalletError(unconfirmed.underlying, operation: operation)
+        return OMSWalletError(
+            code: .walletOutcomeUnconfirmed,
+            message: unconfirmed.message,
+            operation: operation,
+            status: upstream.status,
+            retryable: false,
+            upstreamError: upstream.upstreamError,
+            underlyingError: unconfirmed.underlying
+        )
+    }
+
     if let transportError = error as? WebRPCTransportError {
+        if let end = SessionEndedBeforeSending(rawValue: transportError.message) {
+            return toOMSWalletError(end.error, operation: operation)
+        }
+        if transportError.message.hasPrefix(SigningFailedBeforeSending.transportPrefix) {
+            return .storageError(
+                message: transportError.message,
+                operation: operation,
+                underlyingError: transportError
+            )
+        }
         if let attestationMessage = transportError.attestationVerificationMessage {
             return OMSWalletError(
                 code: .attestationVerificationFailed,
@@ -257,18 +349,16 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
                 underlyingError: transportError
             )
         }
+        let status = UnattestedFailure.status(of: transportError)
         return OMSWalletError(
             code: .requestFailed,
             message: transportError.message,
             operation: operation,
-            retryable: true,
-            upstreamError: transportError.toWaasUpstreamError(),
+            status: status,
+            retryable: status.map { $0 == 429 || $0 >= 500 } ?? true,
+            upstreamError: transportError.toWaasUpstreamError(status: status),
             underlyingError: transportError
         )
-    }
-
-    if let transactionError = error as? TransactionError {
-        return transactionError.toOMSWalletError(operation: operation)
     }
 
     if let httpError = error as? HttpError {
@@ -300,68 +390,77 @@ func toOMSWalletError(_ error: any Error, operation: OMSWalletOperation) -> OMSW
     )
 }
 
+/// Names WaaS's refusals of an emailed code; any other error is returned as it is. `startCall` is
+/// the method that sends a new code.
+func emailCodeError(_ error: any Error, operation: OMSWalletOperation, startCall: String) -> any Error {
+    guard let webRPCError = error as? WebRPCError else {
+        return error
+    }
+    let code: OMSWalletErrorCode
+    let message: String
+    switch webRPCError.kind {
+    case .answerIncorrect:
+        code = .codeIncorrect
+        message = "The code is incorrect. Check it and try again."
+    case .challengeExpired, .tooManyAttempts:
+        code = .codeExpired
+        message = "This code can no longer be used. Call \(startCall) to send a new one."
+    default:
+        return error
+    }
+    let failure = toOMSWalletError(webRPCError, operation: operation)
+    return OMSWalletError(
+        code: code,
+        message: message,
+        operation: operation,
+        status: failure.status,
+        retryable: false,
+        upstreamError: failure.upstreamError,
+        underlyingError: webRPCError
+    )
+}
+
 private extension WebRPCError {
     func toOMSWalletError(operation: OMSWalletOperation) -> OMSWalletError {
         let normalizedStatus = normalizedStatus
-        let upstreamError = toWaasUpstreamError(status: normalizedStatus)
-        let normalizedMessage = normalizedMessage
-
-        if kind == .addressAlreadyImported || error == "AddressAlreadyImported" {
-            return OMSWalletError(
-                code: .walletAddressAlreadyImported,
-                message: normalizedMessage,
-                operation: operation,
-                status: 409,
-                retryable: false,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
-        if kind == .commitmentConsumed {
-            return OMSWalletError(
-                code: .authCommitmentConsumed,
-                message: normalizedMessage,
-                operation: operation,
-                status: normalizedStatus,
-                retryable: false,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
-        if isHttpWebRPCError(status: normalizedStatus) {
-            return OMSWalletError(
-                code: .httpError,
-                message: normalizedMessage,
-                operation: operation,
-                status: normalizedStatus,
-                retryable: normalizedStatus.map { $0 >= 500 } ?? false,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
-        if kind == .webrpcBadResponse || (kind == .unknown && code == WebRPCErrorKind.unknown.code) {
-            return OMSWalletError(
-                code: .invalidResponse,
-                message: normalizedMessage,
-                operation: operation,
-                status: normalizedStatus,
-                upstreamError: upstreamError,
-                underlyingError: self
-            )
-        }
-
+        let (code, status, retryable) = classification(status: normalizedStatus)
         return OMSWalletError(
-            code: .requestFailed,
-            message: normalizedMessage,
+            code: code,
+            message: detailedMessage(status: normalizedStatus),
             operation: operation,
-            status: normalizedStatus,
-            retryable: normalizedStatus.map { $0 >= 500 } ?? true,
-            upstreamError: upstreamError,
+            status: status,
+            retryable: retryable,
+            upstreamError: toWaasUpstreamError(status: normalizedStatus),
             underlyingError: self
         )
+    }
+
+    private func classification(
+        status: Int?
+    ) -> (code: OMSWalletErrorCode, status: Int?, retryable: Bool?) {
+        if kind == .addressAlreadyImported || error == "AddressAlreadyImported" {
+            return (.walletAddressAlreadyImported, 409, false)
+        }
+        if kind == .commitmentConsumed {
+            return (.authCommitmentConsumed, status, false)
+        }
+        if kind == .stepUpRequired {
+            return (.stepUpRequired, status, false)
+        }
+        if kind == .guardRejected {
+            return (.guardRejected, status, false)
+        }
+        if kind == .guardUnavailable {
+            return (.guardUnavailable, status, true)
+        }
+        if isHttpWebRPCError(status: status) {
+            return (.httpError, status, status.map { $0 >= 500 } ?? false)
+        }
+        if kind == .webrpcBadResponse || (kind == .unknown && code == WebRPCErrorKind.unknown.code) {
+            return (.invalidResponse, status, nil)
+        }
+        // 7206 after the SDK's own resends: a nonce or account conflict a later attempt can clear.
+        return (.requestFailed, status, kind == .preconditionFailed || (status.map { $0 >= 500 } ?? true))
     }
 
     private var normalizedStatus: Int? {
@@ -385,6 +484,22 @@ private extension WebRPCError {
             return "bad response"
         }
         return message
+    }
+
+    /// The message apps see: the service's generic text with its reason. `upstreamError` keeps the
+    /// two apart.
+    private func detailedMessage(status: Int?) -> String {
+        if error == "WebrpcBadResponse", let status, status >= 500 {
+            return unreadableResponseMessage(status: status)
+        }
+        var message = normalizedMessage
+        if let serviceCause, serviceCause != message {
+            message += ": \(serviceCause)"
+        }
+        // These are about the session credential, not the publishable key.
+        return (7201...7207).contains(code) || kind == .stepUpRequired
+            ? message
+            : messageWithKeyHint(message, status: status)
     }
 
     private func toWaasUpstreamError(status: Int?) -> OMSWalletUpstreamError {
@@ -419,28 +534,6 @@ private extension WebRPCError {
             return true
         default:
             return error == "WebrpcBadResponse"
-        }
-    }
-}
-
-private extension TransactionError {
-    func toOMSWalletError(operation: OMSWalletOperation) -> OMSWalletError {
-        switch self {
-        case .noFeeOptionsAvailable, .noFeeOptionSelected, .invalidPollingOption:
-            return OMSWalletError(
-                code: .validationError,
-                message: localizedDescription,
-                operation: operation,
-                underlyingError: self
-            )
-        case .transactionFailed:
-            return OMSWalletError(
-                code: .requestFailed,
-                message: localizedDescription,
-                operation: operation,
-                retryable: false,
-                underlyingError: self
-            )
         }
     }
 }
@@ -488,14 +581,58 @@ private extension WebRPCTransportError {
         return detail.isEmpty ? "WaaS attestation verification failed" : detail
     }
 
-    func toWaasUpstreamError() -> OMSWalletUpstreamError {
+    func toWaasUpstreamError(status: Int?) -> OMSWalletUpstreamError {
         OMSWalletUpstreamError(
             service: .waas,
             name: "WebrpcRequestFailed",
             code: String(WebRPCErrorKind.webrpcRequestFailed.code),
             message: message,
-            status: nil
+            status: status
         )
+    }
+}
+
+/// `error`, when it is WaaS's own word that it refused the request: codes of 0 and up come from WaaS
+/// (negative ones are the client's own failures), and a 5xx settles nothing.
+func waasRefusal(_ error: any Error) -> WebRPCError? {
+    (error as? WebRPCError).flatMap { $0.code >= 0 && $0.status < 500 ? $0 : nil }
+}
+
+/// A request that creates something on WaaS and failed without saying whether it did.
+struct WalletOutcomeUnconfirmedError: Error {
+    let message: String
+    let underlying: any Error
+}
+
+/// Sends a request that creates something. Unless it was refused or never received, a failure is
+/// thrown as `WalletOutcomeUnconfirmedError` with `message`. A refusal is WaaS's own word or any
+/// HTTP 4xx, which the edge answers before WaaS. A 7206 is not one: WaaS stores a wallet before it
+/// grants the caller access, and that grant can fail with 7206. An answer that fails attestation
+/// keeps that error.
+func reportingUnconfirmedOutcome<T>(_ message: String, _ send: () async throws -> T) async throws -> T {
+    let sendRecord = RequestSendRecord()
+    do {
+        return try await RequestSendRecord.$current.withValue(sendRecord) {
+            try await send()
+        }
+    } catch let error as CancellationError {
+        throw error
+    } catch let error as WebRPCTransportError where error.attestationVerificationMessage != nil {
+        throw error
+    } catch {
+        let webRPCError = error as? WebRPCError
+        let status = webRPCError?.status
+            ?? (error as? WebRPCTransportError).flatMap(UnattestedFailure.status(of:))
+        let isRefused = webRPCError?.kind != .preconditionFailed
+            && (waasRefusal(error) != nil || status.map { (400..<500).contains($0) } == true)
+        guard isRefused || sendRecord.neverSent else {
+            throw WalletOutcomeUnconfirmedError(message: message, underlying: error)
+        }
+        // A 4xx that is not WaaS's own answer is reported as on an attested call.
+        if let webRPCError, webRPCError.code < 0, (400..<500).contains(webRPCError.status) {
+            throw UnattestedFailure.error(status: webRPCError.status)
+        }
+        throw error
     }
 }
 
